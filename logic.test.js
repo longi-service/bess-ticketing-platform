@@ -811,6 +811,54 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
   // empty/garbage input is safe
   eq('assemble empty input', L.assembleRecipients({}), []);
   eq('assemble null input', L.assembleRecipients(null), []);
+
+  // nodeOwnerIds — DESIGN_EMAIL_NOTIFICATIONS.md
+  var DISP = ['d1', 'd2'], ADM = ['a1'];
+  var NTK = function (status, extra) {
+    return Object.assign({ status: status, created_by: 'u1', assigned_to: 'u2',
+      assigned_group_id: null }, extra || {});
+  };
+  eq('node open -> dispatchers',
+    L.nodeOwnerIds(NTK('open'), 'ticket_created', { dispatchers: DISP, admins: ADM }), DISP);
+  eq('node assigned -> assignee',
+    L.nodeOwnerIds(NTK('assigned'), 'ticket_assigned', { dispatchers: DISP, admins: ADM }), ['u2']);
+  eq('node in_progress -> assignee',
+    L.nodeOwnerIds(NTK('in_progress'), 'status_changed', { dispatchers: DISP, admins: ADM }), ['u2']);
+  eq('node hq_approval -> admins',
+    L.nodeOwnerIds(NTK('hq_approval'), 'status_changed', { dispatchers: DISP, admins: ADM }), ADM);
+  eq('node pending -> assignee',
+    L.nodeOwnerIds(NTK('pending'), 'status_changed', { dispatchers: DISP, admins: ADM }), ['u2']);
+  eq('node pending_customer -> creator',
+    L.nodeOwnerIds(NTK('pending_customer'), 'status_changed', { dispatchers: DISP, admins: ADM }), ['u1']);
+  eq('node resolved -> creator',
+    L.nodeOwnerIds(NTK('resolved'), 'status_changed', { dispatchers: DISP, admins: ADM }), ['u1']);
+  eq('node closed -> nobody',
+    L.nodeOwnerIds(NTK('closed'), 'status_changed', { dispatchers: DISP, admins: ADM }), []);
+  eq('node group assign -> group members',
+    L.nodeOwnerIds(NTK('assigned', { assigned_to: null, assigned_group_id: 'g1' }), 'ticket_assigned',
+      { dispatchers: DISP, admins: ADM, groupMemberIds: ['u2', 'u5'] }), ['u2', 'u5']);
+  eq('node sla adds dispatchers',
+    L.nodeOwnerIds(NTK('in_progress'), 'sla_breach', { dispatchers: DISP, admins: ADM }), ['u2', 'd1', 'd2']);
+  eq('node sla open -> dispatchers only (dedup)',
+    L.nodeOwnerIds(NTK('open'), 'sla_warning', { dispatchers: DISP, admins: ADM }), DISP);
+  eq('node empty input safe', L.nodeOwnerIds(null, 'ticket_created', null), []);
+  eq('node no ctx safe', L.nodeOwnerIds(NTK('open'), 'ticket_created'), []);
+
+  // assembleRecipients — node-owner path (only the given ids are mailed)
+  var nr = L.assembleRecipients(Object.assign({}, base, { nodeOwnerIds: ['u2'] }));
+  eq('node-owner only assignee', nr.map(function (r) { return r.email; }), ['eng@longi.com']);
+  eq('node-owner kind', nr[0].kind, 'node_owner');
+  var nr2 = L.assembleRecipients(Object.assign({}, base,
+    { nodeOwnerIds: ['u1', 'u2', 'u3'], customerNotifyEnabled: true }));
+  eq('node-owner keeps customer when enabled',
+    nr2.map(function (r) { return r.email; }),
+    ['Creator@Longi.com', 'eng@longi.com', 'cust@client.com']);
+  var nr3 = L.assembleRecipients(Object.assign({}, base,
+    { nodeOwnerIds: ['u2'], actorId: 'u2' }));
+  eq('node-owner actor excluded', nr3.length, 0);
+  var nr4 = L.assembleRecipients(Object.assign({}, base,
+    { nodeOwnerIds: ['u2'], prefsByUser: { u2: { ticket_created: false } } }));
+  eq('node-owner pref off respected', nr4.length, 0);
 })();
 
 /* ---------------- v8: permissions / roles ---------------- */

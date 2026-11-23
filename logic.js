@@ -1504,6 +1504,36 @@
   }
 
   /**
+   * nodeOwnerIds(ticket, eventKey, ctx) → [profileId]
+   * DESIGN_EMAIL_NOTIFICATIONS.md — real-time mail goes ONLY to the person
+   * who must act at the ticket's current stage (the "node owner").
+   * ticket.status is the status AFTER the event: callers pass the patched
+   * ticket for status_changed / ticket_assigned, the fresh ticket (open)
+   * for ticket_created, and the current ticket otherwise.
+   * ctx: { dispatchers: [id], admins: [id], groupMemberIds: [id] }.
+   * SLA events also include the dispatchers (escalation — otherwise a
+   * breach would only surface in the evening digest).
+   */
+  function nodeOwnerIds(ticket, eventKey, ctx) {
+    var t = ticket || {};
+    var c = ctx || {};
+    var out = [];
+    function add(id) { if (id && out.indexOf(id) === -1) out.push(id); }
+    function addAll(ids) { (ids || []).forEach(add); }
+    var st = t.status;
+    if (st === 'open') addAll(c.dispatchers);
+    else if (st === 'assigned' || st === 'in_progress' || st === 'pending') {
+      if (t.assigned_to) add(t.assigned_to);
+      else addAll(c.groupMemberIds);
+    }
+    else if (st === 'hq_approval') addAll(c.admins);
+    else if (st === 'pending_customer' || st === 'resolved') add(t.created_by);
+    /* 'closed' → nobody real-time (digest only). */
+    if (eventKey === 'sla_warning' || eventKey === 'sla_breach') addAll(c.dispatchers);
+    return out;
+  }
+
+  /**
    * assembleRecipients(input) → [{ email, user_id, lang, kind }]
    *
    * input:
@@ -1520,6 +1550,11 @@
    *                            only staff profiles, no contacts/remote.
    *   actorId / actorEmail — the user who triggered the event never
    *                            mails themselves.
+   *   nodeOwnerIds  [id] — when given, ONLY these profiles are mailed
+   *                            (DESIGN_EMAIL_NOTIFICATIONS.md); the legacy
+   *                            creator/assignee/group/remote-owner fan-out
+   *                            below is skipped. When absent, the legacy
+   *                            fan-out runs (backward compatibility).
    *
    * Order is stable (creator → assignee → group → remote owner) and
    * de-duplicated by lowercased email; first occurrence wins.
@@ -1552,6 +1587,14 @@
       var pu = prefs[p.id];
       if (pu && pu[o.eventKey] === false) return;
       push(p.email, p.id, p.language, kind);
+    }
+
+    /* Node-owner routing: only the given ids, nothing else. */
+    if (o.nodeOwnerIds) {
+      (o.nodeOwnerIds || []).forEach(function (id) {
+        pushProfile(profiles[id], 'node_owner');
+      });
+      return out;
     }
 
     pushProfile(profiles[ticket.created_by], 'creator');
@@ -1693,6 +1736,7 @@
     renderEmailTemplate: renderEmailTemplate,
     renderEmailSubject: renderEmailSubject,
     assembleRecipients: assembleRecipients,
+    nodeOwnerIds: nodeOwnerIds,
     MAX_VIDEO_BYTES: MAX_VIDEO_BYTES,
     MAX_VIDEOS_PER_TICKET: MAX_VIDEOS_PER_TICKET,
     MAX_FILES_PER_TICKET: MAX_FILES_PER_TICKET,

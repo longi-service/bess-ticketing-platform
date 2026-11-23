@@ -751,43 +751,65 @@
 
   /** collectRecipients(ticket, eventKey, opts) → L.assembleRecipients input,
    *  resolved against live state (profiles fetched on demand). */
+  /* Node-owner routing (DESIGN_EMAIL_NOTIFICATIONS.md): a real-time mail
+     goes ONLY to the person who must act at the ticket's current stage.
+     Role owners (dispatchers for open/SLA, admins for hq_approval) are
+     resolved by a profiles-by-role query, only when the event needs one;
+     staff RLS allows it. If that query comes back empty (e.g. a customer
+     session cannot SELECT profiles), fall back to the site remote_owner
+     so a new ticket never goes unnoticed. */
   async function collectRecipients(ticket, eventKey, opts) {
     opts = opts || {};
-    var ids = [];
-    function need(id) { if (id && ids.indexOf(id) === -1) ids.push(id); }
-    need(ticket.created_by); need(ticket.assigned_to);
+    var needRoles = (eventKey === 'ticket_created') ||
+      (ticket.status === 'hq_approval') ||
+      (eventKey === 'sla_warning' || eventKey === 'sla_breach');
+    var dispatchers = [], admins = [];
+    if (needRoles && sb) {
+      try {
+        var rr = await sb.from('profiles')
+          .select('id,role').in('role', ['dispatcher', 'admin']).eq('is_active', true);
+        if (!rr.error) (rr.data || []).forEach(function (p) {
+          if (p.role === 'dispatcher') dispatchers.push(p.id);
+          else if (p.role === 'admin') admins.push(p.id);
+        });
+      } catch (e) { /* fall back below */ }
+    }
+    var groupMemberIds = [];
+    if (!ticket.assigned_to && ticket.assigned_group_id) {
+      (state.groupMembers || []).forEach(function (m) {
+        if (m.group_id === ticket.assigned_group_id && m.member_type === 'profile')
+          groupMemberIds.push(m.member_id);
+      });
+    }
+    var nodeIds = L.nodeOwnerIds(ticket, eventKey,
+      { dispatchers: dispatchers, admins: admins, groupMemberIds: groupMemberIds });
     var site = ticket.site_id
       ? (state.sites || []).filter(function (s) { return s.id === ticket.site_id; })[0]
       : null;
-    if (site) need(site.remote_owner_id);
-    (state.groupMembers || []).forEach(function (m) {
-      if (m.group_id === ticket.assigned_group_id && m.member_type === 'profile') need(m.member_id);
-    });
+    if (!nodeIds.length && needRoles && site && site.remote_owner_id) {
+      nodeIds = [site.remote_owner_id];
+    }
     var profilesById = {};
-    if (ids.length) {
+    if (nodeIds.length) {
       try {
         var pr = await sb.from('profiles')
-          .select('id,email,role,language,is_active').in('id', ids);
+          .select('id,email,role,language,is_active').in('id', nodeIds);
         if (!pr.error) (pr.data || []).forEach(function (p) { profilesById[p.id] = p; });
-      } catch (e) { /* recipients degrade to remote emails only */ }
+      } catch (e) { /* recipients degrade to none */ }
     }
     var prefsByUser = {};
-    if (state.v62 && ids.length) {
+    if (state.v62 && nodeIds.length) {
       try {
-        var nr = await sb.from('notification_preferences').select('*').in('user_id', ids);
+        var nr = await sb.from('notification_preferences').select('*').in('user_id', nodeIds);
         if (!nr.error) (nr.data || []).forEach(function (r) {
           (prefsByUser[r.user_id] = prefsByUser[r.user_id] || {})[r.event_key] = !!r.enabled;
         });
       } catch (e) { /* absent row = enabled */ }
     }
-    var contactsById = {};
-    (state.contacts || []).forEach(function (c) { contactsById[c.id] = c; });
     return L.assembleRecipients({
       ticket: ticket,
       profilesById: profilesById,
-      groupMembers: state.groupMembers || [],
-      contactsById: contactsById,
-      site: site,
+      nodeOwnerIds: nodeIds,
       prefsByUser: prefsByUser,
       eventKey: eventKey,
       customerNotifyEnabled: state.appSettings.customer_email_notifications === 'true',
