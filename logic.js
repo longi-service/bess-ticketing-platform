@@ -1520,7 +1520,11 @@
     var out = [];
     function add(id) { if (id && out.indexOf(id) === -1) out.push(id); }
     function addAll(ids) { (ids || []).forEach(add); }
-    var st = t.status;
+    /* A missing status means "new ticket" — the creation call site passes
+       the insert payload, which has no status (the DB defaults it to
+       'open'). Default it here so creation routes to the dispatchers
+       instead of falling back to the site remote owner. */
+    var st = t.status || 'open';
     if (st === 'open') addAll(c.dispatchers);
     else if (st === 'assigned' || st === 'in_progress' || st === 'pending') {
       if (t.assigned_to) add(t.assigned_to);

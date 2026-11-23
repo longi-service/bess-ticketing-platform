@@ -843,6 +843,9 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
     L.nodeOwnerIds(NTK('open'), 'sla_warning', { dispatchers: DISP, admins: ADM }), DISP);
   eq('node empty input safe', L.nodeOwnerIds(null, 'ticket_created', null), []);
   eq('node no ctx safe', L.nodeOwnerIds(NTK('open'), 'ticket_created'), []);
+  eq('node missing status defaults to open',
+    L.nodeOwnerIds({ created_by: 'u1', assigned_to: null }, 'ticket_created',
+      { dispatchers: DISP, admins: ADM }), DISP);
 
   // assembleRecipients — node-owner path (only the given ids are mailed)
   var nr = L.assembleRecipients(Object.assign({}, base, { nodeOwnerIds: ['u2'] }));
