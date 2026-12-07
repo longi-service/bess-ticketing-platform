@@ -1,0 +1,13 @@
+# Project zones and ticket intake
+
+Apply [migration v15](../migrations/migration_v15.sql) to the Supabase database after v14, then deploy the static frontend. The migration creates EU BESS Support, Italia and the INBOX project. Existing projects retain their identifiers and current SLA behavior until configured. Use **Move to Zone** or edit the project to place an existing plant in the hierarchy. Set its support category, plant SLA and component service matrix in **Edit project**.
+
+## Automatic intake
+
+An authorized integration that already creates tickets can set `tickets.intake_channel` to `ai`, `call_center`, `email` or `automation` on insert. Keep supplying the normal ticket payload and creator. The database places the ticket in INBOX in the existing open state, displayed as **NEW**. Integrations can supply `first_notified_at` as a timestamp with time zone. The creation timestamp is the default.
+
+Help Desk dispatchers and admins can open the INBOX queue and use **Route to project**. Routing preserves the ticket ID, files, and comments and records the destination in the ticket history. It calculates the project SLA from the original notification time. The channel integrations must be configured on their respective systems.
+
+## Time calculations
+
+The first response deadline uses the matching band in the plant time zone or the base response time. Bands can span midnight and cannot overlap. **Take charge** stops the first response counter. Moving an assigned ticket to **In progress** also records take-charge for tickets created under v15. For working-day deadlines, the calendar skips weekends and configured holidays for the plant country. Calendar days use the plant's local time. Ticket deadlines are stored when the ticket enters the destination project.

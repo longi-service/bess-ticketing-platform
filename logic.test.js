@@ -1154,5 +1154,19 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
 })();
 
 /* ------------------------------------------------------------------ */
+{
+  const notified = '2026-12-07T08:00:00Z';
+  const reply = '2026-12-07T08:15:00Z';
+  const acknowledged = '2026-12-07T09:05:00Z';
+  eq('legacy first response uses first public reply', L.responseStoppedAt({ responded_at: reply }), reply);
+  eq('new first response waits for acknowledgement',
+    L.responseStoppedAt({ first_notified_at: notified, responded_at: reply }), null);
+  eq('new first response stops on acknowledgement',
+    L.responseStoppedAt({ first_notified_at: notified, responded_at: reply, taken_in_charge_at: acknowledged }), acknowledged);
+  eq('acknowledgement elapsed time in HH:mm', L.elapsedHHMM(notified, acknowledged), '01:05');
+  eq('elapsed time preserves hours beyond one day',
+    L.elapsedHHMM(notified, null, Date.parse('2026-12-08T11:05:00Z')), '27:05');
+  eq('elapsed time clamps a timestamp in the future', L.elapsedHHMM(notified, null, Date.parse('2026-12-07T07:59:00Z')), '00:00');
+}
 console.log(`\nlogic.test.js: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('Failed:', failures.join(' | ')); process.exit(1); }

@@ -243,13 +243,24 @@
   /**
    * ticketSla(ticket, now) → per-clock states for the three independent
    * SLA clocks. Clock stoppers per contract:
-   *   response → ticket.responded_at (first PUBLIC comment)
+   *   response → take-charge for new tickets, first public reply for legacy tickets
    *   onsite   → ticket.visited_at   (actual on-site time)
    *   resolution → ticket.resolved_at (set by the app on resolve)
    */
+  function responseStoppedAt(ticket) {
+    return ticket.taken_in_charge_at || (ticket.first_notified_at ? null : ticket.responded_at);
+  }
+
+  function elapsedHHMM(start, stop, now) {
+    var end = stop ? Date.parse(stop) : now == null ? Date.now() : Number(now);
+    var minutes = Math.floor(Math.max(0, end - Date.parse(start)) / 60000);
+    if (!Number.isFinite(minutes)) return '—';
+    return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+  }
+
   function ticketSla(ticket, now) {
     return {
-      response:   slaState(ticket.sla_response_at, ticket.responded_at, now),
+      response:   slaState(ticket.sla_response_at, responseStoppedAt(ticket), now),
       onsite:     slaState(ticket.sla_onsite_at,   ticket.visited_at,   now),
       resolution: slaState(ticket.sla_resolve_at,  ticket.resolved_at,  now)
     };
@@ -1645,6 +1656,8 @@
     computeSlaDeadlines: computeSlaDeadlines,
     slaState: slaState,
     ticketSla: ticketSla,
+    responseStoppedAt: responseStoppedAt,
+    elapsedHHMM: elapsedHHMM,
     isSlaBreached: isSlaBreached,
     slaAlertLevel: slaAlertLevel,
     canViewTicket: canViewTicket,

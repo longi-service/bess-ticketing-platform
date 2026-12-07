@@ -318,6 +318,12 @@
       if (!sr.error) state.sites = sr.data || [];
       else apiError(sr.error);
     } catch (e) {}
+    state.zones = [];
+    state.v15 = false;
+    try {
+      var zones = await sb.from('project_zones').select('id,name,parent_id').order('name');
+      if (!zones.error) { state.zones = zones.data || []; state.v15 = true; }
+    } catch (e) {}
     // LTSA contracts (v2; table may not exist until migration_v2 is applied).
     try {
       var cr = await sb.from('ltsa_contracts').select('*');
@@ -1086,6 +1092,7 @@
     return dictName(it, 'source.' + key);
   }
   function segmentLabel(key) {
+    if (state.v15 && key === 'ci') return 'C&I (AIO)';
     var it = null;
     (state.segments || []).forEach(function (s) { if (s.key === key) it = s; });
     return dictName(it, 'sites.segment.' + key);
@@ -1389,12 +1396,13 @@
       return x.closed_at && new Date(x.closed_at).getTime() >= d30;
     });
     var responded30 = tickets.filter(function (x) {
-      return x.responded_at && x.created_at && new Date(x.responded_at).getTime() >= d30;
+      var stopped = L.responseStoppedAt(x);
+      return stopped && x.created_at && new Date(stopped).getTime() >= d30;
     });
     var avgRespHrs = null;
     if (responded30.length) {
       var sum = responded30.reduce(function (a, x) {
-        return a + (new Date(x.responded_at).getTime() - new Date(x.created_at).getTime());
+        return a + (new Date(L.responseStoppedAt(x)).getTime() - new Date(x.first_notified_at || x.created_at).getTime());
       }, 0);
       avgRespHrs = sum / responded30.length / 3600000;
     }
@@ -1556,7 +1564,7 @@
       /* v7.13: TechCRM-style master data KPIs + SLA risk list. */
       '<div class="grid-4" style="margin-top:16px">' +
         counter(t('dash.activeProjects'),
-                state.sites.filter(function (s) { return (s.status || 'active') === 'active'; }).length,
+                state.sites.filter(function (s) { return !s.is_inbox && (s.status || 'active') === 'active'; }).length,
                 false, '#/sites') +
         counter(t('dash.activeUsers'), state._activeUserCount || '—', false, '#/users') +
         counter(t('dash.plannedMaint'),
@@ -1697,7 +1705,7 @@
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
         (state.v7 ? '<td>' + trackerBadge(x.tracker) + '</td>' : '') +
         '<td>' + esc(x.title) + '</td>' +
-        '<td>' + statusBadge(x.status) + '</td>' +
+        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -1719,7 +1727,7 @@
         (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
         '<td>' + esc(x.title) + '</td>' +
-        '<td>' + statusBadge(x.status) + '</td>' +
+        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -2208,25 +2216,34 @@
     var p = state.profile, role = p.role;
     var ctx = L.transitionCtx(ticket, p);
     var transitions = ticketTransitions(ticket, role, ctx);
-    var canAssign = L.can('ticket.assign', role);
+    var inboxTicket = state.v15 && state.sites.some(function (site) { return site.id === ticket.site_id && site.is_inbox; });
+    var canAssign = !inboxTicket && L.can('ticket.assign', role);
+    if (inboxTicket) transitions = [];
     var canFieldReport = L.can('ticket.fieldreport', role) && ((role !== 'engineer' && role !== 'tech_manager') || ctx.isAssignee);
-    var canEditCore = L.can('ticket.edit.core', role) ||
-                      (role === 'customer' && ctx.isCreator && ticket.status === 'open');
+    var canEditCore = !inboxTicket && (L.can('ticket.edit.core', role) ||
+                      (role === 'customer' && ctx.isCreator && ticket.status === 'open'));
     var canUpload = L.canUploadPhoto(ticket, p);
+    var ticketSite = state.sites.find(function (site) { return site.id === ticket.site_id; });
+    var canRoute = state.v15 && ticket.status === 'open' && L.can('ticket.edit.core', role);
+    var canTakeCharge = state.v15 && !L.responseStoppedAt(ticket) && ticketSite && !ticketSite.is_inbox &&
+      !['resolved', 'closed'].includes(ticket.status) &&
+      ((ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)) || L.can('ticket.edit.core', role));
     var isCustomer = role === 'customer';
 
     /* ----- SLA badges ----- */
     var clocks = L.ticketSla(ticket);
     function clockCard(key) {
       var c = clocks[key];
-      var stopped = key === 'response' ? ticket.responded_at :
+      var stopped = key === 'response' ? L.responseStoppedAt(ticket) :
                     key === 'onsite' ? ticket.visited_at : ticket.resolved_at;
       var cls = c.state === 'breached' ? 'sla-breached' :
                 c.state === 'warning' ? 'sla-warning' : 'sla-ok';
       var label = c.state === 'breached' ? t('detail.sla.breached') :
                   c.state === 'warning' ? t('detail.sla.warning') : t('detail.sla.ok');
       var sub = stopped ? t('detail.sla.stopped') + ' · ' + fmtDate(stopped) : slaCountdown(c);
-      return '<div class="sla-clock"><div class="clock-name">' + esc(t('detail.sla.' + key)) + '</div>' +
+      var deadline = { response: ticket.sla_response_at, onsite: ticket.sla_onsite_at, resolution: ticket.sla_resolve_at }[key];
+      if (!deadline) return '';
+      return '<div class="sla-clock"><div class="clock-name">'  + esc(t('detail.sla.' + key)) + '</div>' +
         '<div class="clock-line">' + badge(cls, label) +
         '<span class="clock-time">' + esc(sub) + '</span></div></div>';
     }
@@ -2242,19 +2259,26 @@
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
-        statusBadge(ticket.status) + priBadge(ticket.priority) +
+        (inboxTicket ? badge('status-open', 'NEW') : statusBadge(ticket.status)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
         badge('status-open', sourceLabel(ticket.source)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      (canRoute ? '<button class="btn btn-sm" id="route-ticket">Route to project</button> ' : '') +
+      (canTakeCharge ? '<button class="btn btn-primary btn-sm" id="take-charge">Take charge</button>' : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
+          (state.v15 ? '<p>First response <strong id="first-response-elapsed"></strong>' +
+            (ticket.sla_response_at ? ' · Due ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
+          (state.v15 && ticket.sla_reaction_minutes > 0 && ticket.taken_in_charge_at
+            ? '<p>Reaction due ' + esc(fmtDate(new Date(Date.parse(ticket.taken_in_charge_at) +
+              ticket.sla_reaction_minutes * 60000))) + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
-          (ticket.is_ltsa && state.contracts[ticket.site_id]
+          (ticket.is_ltsa && ticket.sla_reaction_minutes == null && state.contracts[ticket.site_id]
             ? '<div class="hint" style="margin-top:8px">' + esc(t('ticket.contractReq')) + '： ' +
               esc(t('ticket.contractReqLine', {
                 resp: state.contracts[ticket.site_id].response_hours != null
@@ -2413,6 +2437,28 @@
       '</div></div>';
 
     view.innerHTML = html;
+    if (state.v15) {
+      var elapsed = document.getElementById('first-response-elapsed');
+      var updateElapsed = function () {
+        elapsed.textContent = L.elapsedHHMM(ticket.first_notified_at || ticket.created_at, L.responseStoppedAt(ticket));
+      };
+      updateElapsed();
+      if (!L.responseStoppedAt(ticket)) {
+        var clockId = setInterval(function () {
+          if (!elapsed.isConnected) { clearInterval(clockId); return; }
+          updateElapsed();
+        }, 1000);
+      }
+    }
+    if (canRoute) document.getElementById('route-ticket').onclick = function () { openTicketRouting(ticket); };
+    if (canTakeCharge) document.getElementById('take-charge').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.rpc('take_ticket_in_charge', { p_ticket_id: ticket.id });
+        if (result.error) throw result.error;
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
     document.getElementById('back-btn').onclick = function () { nav('#/tickets'); };
     /* v3 F9: print report (staff only). */
     var prBtn = document.getElementById('print-report-btn');
@@ -2508,7 +2554,7 @@
           }
           // v2: closed_at is set when entering closed.
           if (to === 'closed') patch.closed_at = new Date().toISOString();
-          var r = await sb.from('tickets').update(patch).eq('id', ticket.id);
+          var r = await sb.from('tickets').update(patch).eq('id', ticket.id).eq('status', ticket.status).select('id').single();
           if (r.error) throw r.error;
           /* v12 (M9-06, §6.8): approval sub-ticket inventory linkage.
              Status first, inventory second: if the finalize/release RPC
@@ -2626,7 +2672,7 @@
         notifyTicketEvent('comment_added', ticket, { comment: body },
           { staffOnly: isInternal });
         // First PUBLIC comment stops the response clock (contract §4).
-        if (!isInternal && !ticket.responded_at) {
+        if (!isInternal && !ticket.first_notified_at && !ticket.responded_at) {
           var up = await sb.from('tickets')
             .update({ responded_at: new Date().toISOString() }).eq('id', ticket.id);
           if (!up.error) toast(t('detail.comments.firstPublic'), 'ok');
@@ -3107,7 +3153,7 @@
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
         if (ticket.status === 'open') patch.status = 'assigned';
-        var r = await sb.from('tickets').update(patch).eq('id', ticket.id);
+        var r = await sb.from('tickets').update(patch).eq('id', ticket.id).select('id').single();
         if (r.error) throw r.error;
         /* v6.2 item 15: notify assignment (single event — the implied
            open→assigned status change does not send a second mail). */
@@ -3288,7 +3334,7 @@
     var ev = [];
     function add(ts, label, kind) { if (ts) ev.push({ ts: ts, label: label, kind: kind || 'created' }); }
     add(ticket.created_at, t('detail.tl.created'), 'created');
-    add(ticket.responded_at, t('detail.tl.responded'), 'responded');
+    add(L.responseStoppedAt(ticket), t('detail.tl.responded'), 'responded');
     add(ticket.visited_at, t('detail.tl.visited'), 'visited');
     add(ticket.escalated_at, t('detail.tl.escalated'), 'escalated');
     add(ticket.resolved_at || (ticket.status === 'closed' ? ticket.updated_at : null), t('detail.tl.resolved'), 'resolved');
@@ -3365,7 +3411,7 @@
     var hist = [];
     function hadd(ts, label) { if (ts) hist.push({ ts: ts, label: label }); }
     hadd(ticket.created_at, t('detail.tl.created'));
-    hadd(ticket.responded_at, t('detail.tl.responded'));
+    hadd(L.responseStoppedAt(ticket), t('detail.tl.responded'));
     hadd(ticket.visited_at, t('detail.tl.visited'));
     hadd(ticket.resolved_at || (ticket.status === 'closed' ? ticket.updated_at : null), t('detail.tl.resolved'));
     hadd(ticket.closed_at, t('detail.tl.closed'));
@@ -3755,12 +3801,12 @@
             return '<option value="' + pr + '"' + (ticket.priority === pr ? ' selected' : '') + '>' +
               esc(t('priority.' + pr)) + '</option>';
           }).join('') + '</select></div>' +
-        '<div class="field"><label>' + esc(t('new.field.site')) + '</label>' +
+        (state.v15 && ticket.status === 'open' ? '' : '<div class="field"><label>' + esc(t('new.field.site')) + '</label>' +
           '<select id="et-site"><option value="">' + esc(t('common.none')) + '</option>' +
-          state.sites.map(function (s) {
+          state.sites.filter(function (s) { return !s.is_inbox; }).map(function (s) {
             return '<option value="' + s.id + '"' + (ticket.site_id === s.id ? ' selected' : '') + '>' +
               esc(s.code + ' — ' + s.name) + '</option>';
-          }).join('') + '</select></div>' +
+          }).join('') + '</select></div>') +
       '</div>' +
       '<div class="field"><label>' + esc(t('new.field.description')) + '</label>' +
         '<textarea id="et-desc">' + esc(ticket.description || '') + '</textarea></div>' +
@@ -3782,7 +3828,7 @@
           title: title,
           description: document.getElementById('et-desc').value,
           priority: document.getElementById('et-priority').value,
-          site_id: document.getElementById('et-site').value || null
+          site_id: document.getElementById('et-site') ? document.getElementById('et-site').value || null : ticket.site_id
         };
         if (state.v3) {
           var etTags = document.getElementById('et-tags');
@@ -3842,7 +3888,9 @@
        (serial/fw/error/actions) become optional with an "if known" hint. */
     var isCustomer = (role === 'customer');
     var reqIds = L.requiredNewTicketFields(role);
-    if (isCustomer && !state.sites.length) {
+    if (state.v15 && state.sites.some(function (site) { return !site.is_inbox; })) {
+      if (reqIds.indexOf('nt-site') === -1) reqIds.push('nt-site');
+    } else if (isCustomer && !state.sites.length) {
       /* Edge: a customer with no sites in scope must not be dead-ended. */
       reqIds = reqIds.filter(function (id) { return id !== 'nt-site'; });
     }
@@ -3851,6 +3899,15 @@
     var reqAttr = function (id) { return need(id) ? ' required' : ''; };
     var ifKnown = isCustomer
       ? '<div class="hint">' + esc(t('new.hint.ifKnown')) + '</div>' : '';
+    var projectField = '<div class="field"><label>' + esc(t('new.field.site')) + star('nt-site') + '</label>' +
+          '<select id="nt-site"' + reqAttr('nt-site') + '><option value="">' + esc(t('common.none')) + '</option>' +
+          state.sites.filter(function (site) { return !site.is_inbox; }).map(function (s) {
+            return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
+          }).join('') + '</select>' +
+          '<div class="inline-err" id="nt-contract-notice" style="display:none;margin-top:8px;margin-bottom:0">' +
+            esc(t('new.contractNotice')) + '</div>' +
+          /* v9.1 (#15, R4): the selected project's business line, read-only. */
+          '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>';
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('new.title')) + '</h1></div>' +
       /* v4: banner when launched from the planning cell workbench. */
@@ -3862,6 +3919,7 @@
         : '') +
       '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
+        (state.v15 ? projectPickerHtml('nt-route') + projectField : '') +
         '<div class="field span2"><label>' + esc(t('new.field.title')) + star('nt-title') + '</label>' +
           '<input type="text" id="nt-title"' + reqAttr('nt-title') + '></div>' +
         '<div class="field"><label>' + esc(t('new.field.priority')) + '</label>' +
@@ -3883,15 +3941,7 @@
                 esc(trackerName(tr.key)) + '</option>';
             }).join('') + '</select></div>'
           : '') +
-        '<div class="field"><label>' + esc(t('new.field.site')) + star('nt-site') + '</label>' +
-          '<select id="nt-site"' + reqAttr('nt-site') + '><option value="">' + esc(t('common.none')) + '</option>' +
-          state.sites.map(function (s) {
-            return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
-          }).join('') + '</select>' +
-          '<div class="inline-err" id="nt-contract-notice" style="display:none;margin-top:8px;margin-bottom:0">' +
-            esc(t('new.contractNotice')) + '</div>' +
-          /* v9.1 (#15, R4): the selected project's business line, read-only. */
-          '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>' +
+        (state.v15 ? '' : projectField) +
         /* v6.1: support group assignment — defaults to the site's
            default group (Massimo's dispatch rule). */
         (state.v61
@@ -4020,7 +4070,9 @@
     }
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
-      var active = c && L.isContractActive(c);
+      var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var active = selectedSite && selectedSite.support_type
+        ? selectedSite.support_type === 'ltsa' : c && L.isContractActive(c);
       var notice = document.getElementById('nt-contract-notice');
       if (active) {
         priSel.value = 'urgent'; priSel.disabled = true;
@@ -4040,8 +4092,13 @@
       }
       refreshTrackerOptions();
     }
-    siteSel.onchange = refreshContractState;
-    refreshContractState();
+    if (state.v15) {
+      var initialSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      bindProjectPicker('nt-route', siteSel, initialSite, refreshContractState, true);
+    } else {
+      siteSel.onchange = refreshContractState;
+      refreshContractState();
+    }
     /* v9.1 (#3, R4): the photo-required star follows the source. */
     var srcSel = document.getElementById('nt-source');
     if (srcSel) srcSel.onchange = function () {
@@ -4553,11 +4610,329 @@
     return '<span class="muted">—</span>';
   }
 
+  var SUPPORT_TYPES = {
+    ltsa: 'LTSA', std_sla: 'STD support with SLA', std_no_sla: 'STD support (NO SLA)'
+  };
+  var COMPONENT_FAMILIES = {
+    bess: 'BESS / DC', pcs: 'PCS / AC', scada: 'SCADA', ppc: 'PPC / PPM'
+  };
+  var PLANT_SERVICES = {
+    remote: 'Standard remote support (09:00–17:00, 5/7)',
+    warranty: 'Product warranty spares',
+    corrective: 'On-site corrective maintenance',
+    performance: 'Performance guarantee',
+    availability: 'Availability guarantee',
+    monitoring: 'Monitoring',
+    preventive: 'Preventive maintenance',
+    strategic: 'Strategic spares on site',
+    extended: 'Extended remote support (08:00–20:00, 7/7)',
+    h24: '24-hour remote support (7/7)',
+    annual: 'Annual visit',
+    training: 'Training'
+  };
+
+  function selectOptions(options, selected) {
+    return Object.keys(options).map(function (key) {
+      return '<option value="' + esc(key) + '"' + (key === selected ? ' selected' : '') + '>' +
+        esc(options[key]) + '</option>';
+    }).join('');
+  }
+
+  function zonePath(zone) {
+    var path = [];
+    var visited = new Set();
+    while (zone && !visited.has(zone.id)) {
+      visited.add(zone.id);
+      path.unshift(zone.name);
+      var parent = zone.parent_id;
+      zone = state.zones.find(function (item) { return item.id === parent; });
+    }
+    return path.join(' / ');
+  }
+
+  function zoneOptions(selected, emptyLabel) {
+    var options = { '': emptyLabel };
+    state.zones.slice().sort(function (a, b) { return zonePath(a).localeCompare(zonePath(b)); })
+      .forEach(function (zone) { options[zone.id] = zonePath(zone); });
+    return selectOptions(options, selected || '');
+  }
+
+  function openZoneModal(done) {
+    var close = openModal('Create Zone',
+      '<div class="field"><label for="zone-name">Name</label><input id="zone-name" required></div>' +
+      '<div class="field"><label for="zone-parent">Parent zone</label><select id="zone-parent">' +
+        zoneOptions('', 'Root') + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('zone-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      try {
+        var result = await sb.from('project_zones').insert({
+          name: name, parent_id: document.getElementById('zone-parent').value || null
+        });
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        done();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function openMoveToZone(site, done) {
+    var close = openModal('Move to Zone',
+      '<div class="field"><label for="move-zone">Destination zone</label><select id="move-zone">' +
+      zoneOptions(site.zone_id, 'Select zone') + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">Move</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var zoneId = document.getElementById('move-zone').value;
+      if (!zoneId) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      try {
+        var result = await sb.from('sites').update({ zone_id: zoneId, parent_site_id: null })
+          .eq('id', site.id).select('id').single();
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        done();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function projectPickerHtml(prefix) {
+    return '<div class="field"><label for="' + prefix + '-zone">Zone</label><select id="' + prefix + '-zone"></select></div>' +
+      '<div class="field"><label for="' + prefix + '-segment">Category</label><select id="' + prefix + '-segment">' +
+      selectOptions({ '': 'Select category', ci: 'C&I (AIO)', utility: 'Utility' }, '') + '</select></div>';
+  }
+
+  function openTicketRouting(ticket) {
+    var close = openModal('Route to project', projectPickerHtml('route') +
+      '<div class="field"><label for="route-project">Project</label><select id="route-project"></select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">Route ticket</button>');
+    var projectSelect = document.getElementById('route-project');
+    var initial = state.sites.find(function (site) { return site.id === ticket.site_id && !site.is_inbox && site.zone_id; });
+    bindProjectPicker('route', projectSelect, initial, null, false);
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var project = state.sites.find(function (site) { return site.id === projectSelect.value; });
+      if (!project) { toast(t('new.fillRequired'), 'error'); return; }
+      if (state.v9pt && !L.availableTrackers(state.trackers, state.projectTrackers[project.id] || null)
+        .some(function (tracker) { return tracker.key === (ticket.tracker || 'support'); })) {
+        toast('The destination project does not accept this ticket tracker.', 'error');
+        return;
+      }
+      this.disabled = true;
+      try {
+        var result = await sb.rpc('route_new_ticket', {
+          p_ticket_id: ticket.id, p_current_site: ticket.site_id,
+          p_target_site: project.id,
+          p_workflow: L.resolveWorkflowKey(trackerByKey(ticket.tracker), project.segment, state.segments)
+        });
+        if (result.error) throw result.error;
+        close();
+        toast(t('common.saved'), 'ok');
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function bindProjectPicker(prefix, projectSelect, initial, changed, allowLegacy) {
+    var zoneSelect = document.getElementById(prefix + '-zone');
+    var segmentSelect = document.getElementById(prefix + '-segment');
+    var projects = state.sites.filter(function (site) {
+      return !site.is_inbox && (site.status === 'active' || !site.status || (initial && site.id === initial.id)) &&
+        ((site.zone_id && site.support_type) || allowLegacy);
+    });
+    zoneSelect.innerHTML = zoneOptions(initial && initial.zone_id, 'Select zone');
+    if (allowLegacy && projects.some(function (site) { return !site.zone_id; })) {
+      zoneSelect.add(new Option('Projects awaiting a zone', 'legacy'));
+    }
+    if (initial) {
+      zoneSelect.value = initial.zone_id || 'legacy';
+      segmentSelect.value = initial.segment || 'ci';
+    }
+    function refresh(selected) {
+      segmentSelect.disabled = !zoneSelect.value;
+      var matches = projects.filter(function (site) {
+        return zoneSelect.value && segmentSelect.value &&
+          (site.zone_id || 'legacy') === zoneSelect.value &&
+          (site.segment || 'ci') === segmentSelect.value;
+      });
+      var groups = Object.assign({}, SUPPORT_TYPES, { legacy: 'Projects awaiting SLA configuration' });
+      projectSelect.innerHTML = '<option value="">Select project</option>' +
+        Object.keys(groups).map(function (key) {
+          var options = Object.create(null);
+          matches.filter(function (site) {
+            var contract = state.contracts[site.id];
+            return (site.support_type || (contract && L.isContractActive(contract) ? 'ltsa' : 'legacy')) === key;
+          }).forEach(function (site) { options[site.id] = site.name; });
+          return Object.keys(options).length
+            ? '<optgroup label="' + esc(groups[key]) + '">' + selectOptions(options, selected) + '</optgroup>'
+            : '';
+        }).join('');
+      projectSelect.disabled = !matches.length;
+      if (changed) changed();
+    }
+    zoneSelect.onchange = function () { segmentSelect.value = ''; refresh(''); };
+    segmentSelect.onchange = function () { refresh(''); };
+    projectSelect.onchange = changed || null;
+    refresh(initial && initial.id);
+  }
+
+  function plantServiceForm(site) {
+    var sla = site.plant_sla || {};
+    var scope = site.service_scope || {};
+    var yesNo = { '': 'Select', yes: 'Yes', no: 'No' };
+    function booleanField(id, label, value) {
+      return '<label for="' + id + '">' + label + '</label><select id="' + id + '">' +
+        selectOptions(yesNo, value == null ? '' : value ? 'yes' : 'no') + '</select>';
+    }
+    function numberField(id, label, value, step) {
+      return '<label for="' + id + '">' + label + '</label><input type="number" id="' + id +
+        '" min="0" step="' + step + '" value="' + esc(value == null ? '' : value) + '">';
+    }
+    function termFields(key, label) {
+      var term = sla[key] || {};
+      return '<div class="form-row"><div class="field">' +
+        booleanField('plant-' + key + '-enabled', label + ' in contract', term.enabled) +
+        '</div><div class="field">' + numberField('plant-' + key + '-value', 'Time', term.value, 'any') +
+        '</div><div class="field"><label for="plant-' + key + '-unit">Unit</label><select id="plant-' + key + '-unit">' +
+        selectOptions({ hours: 'Hours', working_days: 'Working days', calendar_days: 'Calendar days' }, term.unit) +
+        '</select></div></div>';
+    }
+    var familyKeys = Object.keys(COMPONENT_FAMILIES);
+    return '<h3>Support and SLA</h3><div class="field"><label for="plant-support">Support category</label>' +
+      '<select id="plant-support">' +
+      selectOptions(Object.assign({ '': 'Select support category' }, SUPPORT_TYPES), site.support_type ||
+        (site.id && state.contracts[site.id] && L.isContractActive(state.contracts[site.id]) ? 'ltsa' : '')) +
+      '</select></div><p id="plant-no-sla" hidden>Availability: No. SLA times: 0. Response time bands: disabled.</p>' +
+      '<div id="plant-terms"><div class="form-row"><div class="field">' +
+      booleanField('plant-availability', 'Availability guarantee', sla.availability) +
+      '</div><div class="field"><label for="plant-pct">Availability</label><select id="plant-pct">' +
+      selectOptions({ '': 'Select', 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
+      '</select></div></div><div class="field"><label for="plant-timezone">Plant time zone</label>' +
+      '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || '') + '"></div>' +
+      '<div class="form-row"><div class="field">' +
+      numberField('plant-response', 'First response (minutes)', sla.response_minutes, '1') +
+      '</div><div class="field">' + numberField('plant-reaction', 'Reaction after taking charge (minutes)', sla.reaction_minutes, '1') +
+      '</div></div>' +
+      [0, 1, 2].map(function (i) {
+        var band = (sla.bands || [])[i] || {};
+        var prefix = 'plant-band-' + i;
+        return '<div class="form-row"><div class="field">' +
+          booleanField(prefix + '-enabled', 'Response band ' + (i + 1), !!band.enabled) +
+          '</div><div class="field"><label for="' + prefix + '-start">From</label><input type="time" id="' + prefix +
+          '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
+          '-end">To</label><input type="time" id="' + prefix + '-end" value="' + esc(band.end || '') +
+          '"></div><div class="field">' + numberField(prefix + '-minutes', 'Response (minutes)', band.minutes, '1') + '</div></div>';
+      }).join('') + termFields('onsite', 'Boot on site') + termFields('resolution', 'Resolution time') +
+      '</div><h3>Service level</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">Service</th>' +
+      familyKeys.map(function (family) {
+        return '<th scope="col"><label for="plant-family-' + family + '">' + COMPONENT_FAMILIES[family] +
+          ' supplied</label><br><input type="checkbox" id="plant-family-' + family + '"' + (scope[family] ? ' checked' : '') + '></th>';
+      }).join('') + '</tr></thead><tbody>' + Object.keys(PLANT_SERVICES).map(function (service) {
+        return '<tr><th scope="row">' + PLANT_SERVICES[service] + '</th>' + familyKeys.map(function (family) {
+          var choices = { no: 'No', yes: 'Yes', na: 'N/A – not applicable', outside: 'N/A – outside scope' };
+          if (service === 'remote') choices = { yes: 'Yes – mandatory', outside: 'N/A – outside scope' };
+          if (service === 'strategic') choices.quote = 'Mandatory – to be quoted';
+          if (service === 'extended') choices.included = 'Included – availability';
+          return '<td><select id="plant-service-' + family + '-' + service + '" aria-label="' +
+            esc(COMPONENT_FAMILIES[family] + ' – ' + PLANT_SERVICES[service]) + '">' +
+            selectOptions(choices, (scope[family] || {})[service]) + '</select></td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function bindPlantServiceForm() {
+    var el = function (id) { return document.getElementById('plant-' + id); };
+    function refresh() {
+      var off = el('support').value === 'std_no_sla';
+      el('no-sla').hidden = !off;
+      el('terms').hidden = off;
+      el('terms').querySelectorAll('input, select').forEach(function (field) { field.disabled = off; });
+      el('pct').disabled = off || el('availability').value !== 'yes';
+      ['onsite', 'resolution'].forEach(function (term) {
+        var enabled = !off && el(term + '-enabled').value === 'yes';
+        el(term + '-value').disabled = !enabled;
+        el(term + '-unit').disabled = !enabled;
+      });
+      [0, 1, 2].forEach(function (i) {
+        var key = 'band-' + i;
+        ['start', 'end', 'minutes'].forEach(function (field) {
+          el(key + '-' + field).disabled = off || el(key + '-enabled').value !== 'yes';
+        });
+      });
+      Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+        Object.keys(PLANT_SERVICES).forEach(function (service) {
+          var sel = el('service-' + family + '-' + service);
+          var outside = !el('family-' + family).checked;
+          var noAvailability = service === 'availability' && (off || el('availability').value !== 'yes');
+          if (!sel.disabled && sel.value !== 'outside') sel.dataset.previous = sel.value;
+          if (outside) sel.value = 'outside';
+          else if (noAvailability) sel.value = 'no';
+          else if (sel.disabled) sel.value = sel.dataset.previous || (service === 'remote' ? 'yes' : 'no');
+          Array.from(sel.options).forEach(function (option) { if (option.value === 'outside') option.hidden = !outside; });
+          sel.disabled = outside || noAvailability || service === 'remote';
+        });
+      });
+    }
+    el('terms').onchange = refresh;
+    el('support').onchange = refresh;
+    Object.keys(COMPONENT_FAMILIES).forEach(function (family) { el('family-' + family).onchange = refresh; });
+    refresh();
+  }
+
+  function readPlantService() {
+    var el = function (id) { return document.getElementById('plant-' + id); };
+    var value = function (id) { return el(id).value; };
+    function term(key) {
+      var enabled = value(key + '-enabled');
+      if (!enabled) throw new Error('Specify whether ' + key + ' is in the contract.');
+      return { enabled: enabled === 'yes', value: enabled === 'yes' ? Number(value(key + '-value')) : 0, unit: value(key + '-unit') };
+    }
+    var type = value('support');
+    if (!type) throw new Error('Select a support category.');
+    var serviceScope = {};
+    Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+      if (!el('family-' + family).checked) return;
+      serviceScope[family] = {};
+      Object.keys(PLANT_SERVICES).forEach(function (service) {
+        serviceScope[family][service] = value('service-' + family + '-' + service);
+      });
+    });
+    var sla = null;
+    if (type !== 'std_no_sla') {
+      if (!value('availability')) throw new Error('Specify whether availability is guaranteed.');
+      sla = {
+        availability: value('availability') === 'yes',
+        availability_pct: value('availability') === 'yes' ? Number(value('pct')) : 0,
+        timezone: value('timezone').trim(),
+        response_minutes: Number(value('response')),
+        reaction_minutes: Number(value('reaction')),
+        onsite: term('onsite'),
+        resolution: term('resolution'),
+        bands: [0, 1, 2].map(function (i) {
+          var key = 'band-' + i;
+          return {
+            enabled: value(key + '-enabled') === 'yes', start: value(key + '-start'),
+            end: value(key + '-end'), minutes: Number(value(key + '-minutes'))
+          };
+        })
+      };
+    }
+    return { support_type: type, plant_sla: sla, service_scope: serviceScope };
+  }
+
   async function viewSites(view) {
     var q = (state.siteSearch || '').trim().toLowerCase();
     var children = {};
     state.sites.forEach(function (s) {
-      var k = s.parent_site_id || '__root';
+      var k = s.zone_id || s.parent_site_id || '__root';
       (children[k] = children[k] || []).push(s);
     });
     Object.keys(children).forEach(function (k) {
@@ -4583,7 +4958,8 @@
         '<span class="tcode">' + esc(s.code) + '</span>' +
         '<span class="tname">' + esc(s.name) + '</span>' +
         '<span class="grow"></span>' + statusBadge +
-        contractBadgeFor(contract) +
+        (s.support_type ? badge('status-open', SUPPORT_TYPES[s.support_type]) : contractBadgeFor(contract)) +
+        (state.v15 && !s.is_inbox ? '<span class="muted">' + (s.segment === 'utility' ? 'Utility' : 'C&amp;I (AIO)') + '</span>' : '') +
         '<span class="badge status-open">' + (counts[s.id] || 0) + ' ' + esc(t('sites.openTickets')) + '</span>' +
         '<span class="muted" style="font-size:12px">' +
           esc(s.remote_owner_group_id ? ('👥 ' + groupName(s.remote_owner_group_id)) : displayName(s.remote_owner_id)) + '</span>' +
@@ -4601,13 +4977,44 @@
     } else {
       var out = [];
       var seenWalk = {};
-      (function walk(k, depth) {
-        (children[k] || []).forEach(function (s) {
-          if (seenWalk[s.id]) return; // corrupted data guard: never loop
-          seenWalk[s.id] = true;
-          out.push(nodeHtml(s, depth)); walk(s.id, depth + 1);
+      function treeLabel(label, depth) {
+        return '<div class="tree-node" style="padding-left:' + (12 + depth * 26) +
+          'px"><strong>' + esc(label) + '</strong></div>';
+      }
+      function addSite(site, depth) {
+        if (seenWalk[site.id]) return;
+        seenWalk[site.id] = true;
+        out.push(nodeHtml(site, depth));
+        walk(site.id, depth + 1);
+      }
+      function walk(key, depth) {
+        var sites = children[key] || [];
+        sites.filter(function (site) { return site.is_inbox; }).forEach(function (site) {
+          addSite(site, depth);
         });
-      })('__root', 0);
+        if (state.v15) state.zones.filter(function (zone) {
+          return (zone.parent_id || '__root') === key;
+        }).forEach(function (zone) {
+          out.push(treeLabel(zone.name, depth));
+          walk(zone.id, depth + 1);
+        });
+        var grouped = sites.filter(function (site) { return site.zone_id && site.support_type && !site.is_inbox; });
+        ['ci', 'utility'].forEach(function (segment) {
+          var category = grouped.filter(function (site) { return site.segment === segment; });
+          if (!category.length) return;
+          out.push(treeLabel(segment === 'ci' ? 'C&I (AIO)' : 'Utility', depth));
+          Object.keys(SUPPORT_TYPES).forEach(function (type) {
+            var members = category.filter(function (site) { return site.support_type === type; });
+            if (!members.length) return;
+            out.push(treeLabel(SUPPORT_TYPES[type], depth + 1));
+            members.forEach(function (site) { addSite(site, depth + 2); });
+          });
+        });
+        sites.filter(function (site) {
+          return !site.is_inbox && (!site.zone_id || !site.support_type);
+        }).forEach(function (site) { addSite(site, depth); });
+      }
+      walk('__root', 0);
       bodyHtml = out.join('') || '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     }
     /* v8 (#9): engineers get this page read-only (site.view without
@@ -4616,7 +5023,9 @@
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('sites.title')) + '</h1>' +
       (canManageSites
-        ? '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button>'
+        ? '<div class="form-actions">' +
+          (state.v15 ? '<button class="btn" id="zone-new">+ Create Zone</button>' : '') +
+          '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button></div>'
         : '<span class="muted">' + esc(t('sites.readOnly')) + '</span>') + '</div>' +
       '<div class="card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
@@ -4639,6 +5048,8 @@
     };
     var segSel = document.getElementById('site-segment');
     if (segSel) segSel.onchange = function () { state.siteSegment = this.value; render(); };
+    var zoneNewBtn = document.getElementById('zone-new');
+    if (zoneNewBtn) zoneNewBtn.onclick = function () { openZoneModal(render); };
     var siteNewBtn = document.getElementById('site-new');
     if (siteNewBtn) siteNewBtn.onclick = function () {
       openSiteModal(null, function () { render(); });
@@ -5830,6 +6241,8 @@
       }
     }
     var body =
+      (state.v15 ? '<div class="field"><label for="s-zone">Zone</label><select id="s-zone">' +
+        zoneOptions(site.zone_id, 'Select zone') + '</select></div>' : '') +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('sites.code')) + '<span class="req">*</span></label>' +
           '<input type="text" id="s-code" placeholder="' + esc(t('sites.codePh')) +
@@ -5865,7 +6278,7 @@
           '<select id="s-segment">' +
           state.segments.map(function (sg) {
             return '<option value="' + esc(sg.key) + '"' + ((site.segment || 'ci') === sg.key ? ' selected' : '') + '>' +
-              esc(dictName(sg, 'sites.segment.' + sg.key)) + '</option>';
+              esc(segmentLabel(sg.key)) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
       '<div class="field"><label>' + esc(t('sites.workflowMode')) + '</label>' +
@@ -5884,12 +6297,12 @@
               esc(g.name) + '</option>';
           }).join('') + '</select></div>'
         : '') +
-      '<div class="field"><label>' + esc(t('sites.parentSite')) + '</label>' +
+      (state.v15 ? '' : '<div class="field"><label>' + esc(t('sites.parentSite')) + '</label>' +
         '<select id="s-parent"><option value="">' + esc(t('sites.noParent')) + '</option>' +
         state.sites.filter(function (x) { return !forbiddenParent[x.id]; }).map(function (x) {
           return '<option value="' + x.id + '"' + (site.parent_site_id === x.id ? ' selected' : '') + '>' +
             esc(x.code + ' — ' + x.name) + '</option>';
-        }).join('') + '</select></div>' +
+        }).join('') + '</select></div>') +
       '<div class="field"><label>' + esc(t('sites.remoteOwner')) + '</label>' +
         '<select id="s-owner"><option value="">' + esc(t('sites.noOwner')) + '</option>' +
         '<optgroup id="s-owner-people" label="' + esc(t('sites.ownerPeople')) + '"></optgroup>' +
@@ -5912,9 +6325,11 @@
              to be discoverable only at the bottom of the Projects page. */
           '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button></div></div>'
         : '');
+    if (state.v15) body += plantServiceForm(site);
     var close = openModal(site.id ? t('sites.edit') : t('sites.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', state.v15);
+    if (state.v15) bindPlantServiceForm();
     document.getElementById('m-cancel').onclick = close;
     /* v8 (#12): quick-create a customer from the site form. */
     var custNewBtn = document.getElementById('s-customer-new');
@@ -5968,7 +6383,7 @@
           country: (document.getElementById('s-country').value.trim() || null),
           city: document.getElementById('s-city').value.trim() || null,
           address: document.getElementById('s-addr').value.trim() || null,
-          parent_site_id: document.getElementById('s-parent').value || null,
+          parent_site_id: state.v15 ? null : document.getElementById('s-parent').value || null,
           /* v8 (#11): remote owner may be a group ("g:<id>") or a person. */
           remote_owner_id: ownerVal.indexOf('g:') === 0 ? null : (ownerVal || null),
           description: document.getElementById('s-desc').value.trim() || null,
@@ -5990,9 +6405,14 @@
           var grpSel = document.getElementById('s-group');
           fields.default_group_id = grpSel ? (grpSel.value || null) : (site.default_group_id || null);
         }
+        if (state.v15) {
+          fields.zone_id = document.getElementById('s-zone').value || null;
+          if (!fields.zone_id) throw new Error('Select a zone for this project.');
+          Object.assign(fields, readPlantService());
+        }
         if (fields.country) fields.country = fields.country.toUpperCase();
         var r = site.id
-          ? await sb.from('sites').update(fields).eq('id', site.id)
+          ? await sb.from('sites').update(fields).eq('id', site.id).select('id').single()
           : await sb.from('sites').insert(fields);
         if (r.error) throw r.error;
         toast(t('sites.saved'), 'ok');
@@ -7755,6 +8175,15 @@
     var canContract = L.can('contract.manage', state.profile.role);
     var canSite = L.can('site.manage', state.profile.role);
     var canPartManage = L.can('part.manage', state.profile.role);
+    if (state.v15 && site.is_inbox) {
+      view.innerHTML = '<div class="page-head"><h1>INBOX</h1></div><div class="card">' +
+        '<p>Incoming tickets</p><button class="btn btn-primary" id="inbox-tickets">Open queue</button></div>';
+      document.getElementById('inbox-tickets').onclick = function () {
+        state.listFilters = Object.assign(blankFilters(), { site: site.id, status: 'open' });
+        nav('#/tickets');
+      };
+      return;
+    }
     var parent = site.parent_site_id && state.sites.find(function (s) { return s.id === site.parent_site_id; });
     var children = state.sites.filter(function (s) { return s.parent_site_id === id; });
 
@@ -8166,6 +8595,14 @@
       };
     });
     document.getElementById('back-btn').onclick = function () { nav('#/sites'); };
+    if (state.v15 && !site.is_inbox && L.can('site.manage', state.profile.role)) {
+      var moveButton = document.createElement('button');
+      moveButton.className = 'btn btn-sm';
+      moveButton.textContent = 'Move to Zone';
+      document.getElementById('back-btn').after(moveButton);
+      moveButton.onclick = function () { openMoveToZone(site, render); };
+    }
+
     /* v8 (#8): member add/remove writes profiles.project_scope. */
     var memberAddBtn = document.getElementById('member-add-btn');
     if (memberAddBtn) memberAddBtn.onclick = async function () {
