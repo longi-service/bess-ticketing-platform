@@ -1,6 +1,6 @@
 # Project zones and ticket intake
 
-Apply [migration v15](../migrations/migration_v15.sql) to the Supabase database after v14, then apply [migration v16](../migrations/migration_v16.sql) and [migration v17](../migrations/migration_v17.sql) before deploying the static frontend. The migration creates EU BESS Support, Italia and the INBOX project. Existing projects retain their identifiers and current SLA behavior until configured. Use **Move to Zone** or edit the project to place an existing plant in the hierarchy. Set its support category, plant SLA and component service matrix in **Edit project**.
+Apply [migration v15](../migrations/migration_v15.sql) to the Supabase database after v14, then apply [migration v16](../migrations/migration_v16.sql), [v17](../migrations/migration_v17.sql) and [v18](../migrations/migration_v18.sql) before deploying the static frontend. The migration creates EU BESS Support, Italia and the INBOX project. Existing projects retain their identifiers and current SLA behavior until configured. Use **Move to Zone** or edit the project to place an existing plant in the hierarchy. Set its support category, plant SLA and component service matrix in **Edit project**.
 
 ## Automatic intake
 
