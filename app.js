@@ -6749,7 +6749,7 @@
         '<th>Available</th><th id="warehouse-owner-column">By owner</th><th>Physical locations</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>' +
       '<div class="card"><h2>Physical warehouses</h2>' +
         '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Warehouse</th><th>Location</th><th>Inventory owner</th>' +
-        '<th>Stock</th>' + (canManage ? '<th>' + esc(t('common.actions')) + '</th>' : '') +
+        '<th>Warehouse manager</th><th>Stock</th>' + (canManage ? '<th>' + esc(t('common.actions')) + '</th>' : '') +
         '</tr></thead><tbody id="warehouse-locations"></tbody></table></div></div>';
     var zoneSelect = document.getElementById('warehouse-zone');
     var plantSelect = document.getElementById('warehouse-plant');
@@ -6805,13 +6805,14 @@
       table.innerHTML = zoneWarehouses.map(function (warehouse) {
         var items = physicalStock(warehouse);
         var owner = ownerLabels[warehouse.inventory_owner || 'unspecified'];
-        return '<tr><td><strong>' + esc(warehouse.name) + '</strong></td><td>' + esc(location(warehouse)) +
-          '</td><td>' + esc(owner) + '</td><td>' + (items
+        return '<tr><td><strong>' + esc(warehouse.name) + '</strong><br><span class="muted">' +
+          esc(warehouse.code) + '</span></td><td>' + esc(location(warehouse)) +
+          '</td><td>' + esc(owner) + '</td><td>' + esc(warehouse.contact_name || '—') + '</td><td>' + (items
             ? '<details><summary>View stock</summary><ul>' + items + '</ul></details>'
             : esc(t('parts.noStock'))) + '</td>' +
           (canManage ? '<td><button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
             esc(t('common.edit')) + '</button></td>' : '') + '</tr>';
-      }).join('') || '<tr><td colspan="5"><div class="empty">No warehouses in this zone</div></td></tr>';
+      }).join('') || '<tr><td colspan="' + (canManage ? 6 : 5) + '"><div class="empty">No warehouses in this zone</div></td></tr>';
       table.querySelectorAll('[data-warehouse-edit]').forEach(function (button) {
         button.onclick = function () {
           var warehouse = warehouses.find(function (item) { return item.id === button.dataset.warehouseEdit; });
@@ -8139,7 +8140,74 @@
     };
   }
 
+  function openSiteWarehouseSetup(site, warehouses, done) {
+    var owners = { '': 'Select owner', longi: 'LONGi', customer: 'Customer' };
+    var close = openModal(t('parts.newWarehouse'),
+      '<div class="field"><label for="w-owner">Inventory owner</label><select id="w-owner">' +
+        selectOptions(owners, '') + '</select></div>' +
+      '<div class="field"><label for="w-cname">Warehouse manager</label>' +
+        '<input type="text" id="w-cname" required autocomplete="off"></div>' +
+      '<dl class="kv"><dt>' + esc(t('parts.name')) + '</dt><dd id="w-auto-name"></dd>' +
+        '<dt>' + esc(t('parts.code')) + '</dt><dd id="w-auto-code"></dd></dl>' +
+      '<p class="muted" id="w-existing-note" hidden></p>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save" disabled>' + esc(t('common.save')) + '</button>');
+    var ownerSelect = document.getElementById('w-owner');
+    var managerInput = document.getElementById('w-cname');
+    var saveButton = document.getElementById('m-save');
+    var note = document.getElementById('w-existing-note');
+    var codeOutput = document.getElementById('w-auto-code');
+    var nameOutput = document.getElementById('w-auto-name');
+    var existing;
+    function refreshWarehouseDetails() {
+      var owner = ownerSelect.value;
+      existing = warehouses.find(function (warehouse) {
+        return warehouse.created_from_project && warehouse.site_id === site.id && warehouse.inventory_owner === owner;
+      });
+      managerInput.disabled = !owner;
+      managerInput.value = existing ? existing.contact_name || '' : '';
+      codeOutput.textContent = existing ? existing.code : owner ? site.code + '-WH-' + owner.toUpperCase() : '—';
+      nameOutput.textContent = existing ? existing.name : owner ? site.name + ' ' + owners[owner] + ' Warehouse' : '—';
+      note.hidden = !existing;
+      note.textContent = existing ? 'This warehouse already exists. Save to update its manager.' : '';
+      saveButton.disabled = !owner || !managerInput.value.trim();
+    }
+    ownerSelect.onchange = refreshWarehouseDetails;
+    managerInput.oninput = function () { saveButton.disabled = !ownerSelect.value || !managerInput.value.trim(); };
+    document.getElementById('m-cancel').onclick = close;
+    refreshWarehouseDetails();
+    saveButton.onclick = async function () {
+      var owner = ownerSelect.value;
+      var manager = managerInput.value.trim();
+      if (!owner || !manager) return;
+      saveButton.disabled = true;
+      ownerSelect.disabled = true;
+      managerInput.disabled = true;
+      try {
+        var result = existing
+          ? await sb.from('warehouses').update({ contact_name: manager }).eq('id', existing.id).select('id').single()
+          : await sb.from('warehouses').insert({
+              code: codeOutput.textContent, name: nameOutput.textContent, site_id: site.id, type: 'on_site',
+              inventory_owner: owner, created_from_project: true, contact_name: manager
+            });
+        if (result.error) throw result.error;
+        close();
+        toast(t('parts.warehouseSaved'), 'ok');
+        done();
+      } catch (error) {
+        apiError(error);
+        saveButton.disabled = false;
+        ownerSelect.disabled = false;
+        managerInput.disabled = false;
+      }
+    };
+  }
+
   function openWarehouseModal(site, warehouse, allWarehouses, done) {
+    if (state.v19 && site && !warehouse) {
+      openSiteWarehouseSetup(site, allWarehouses || [], done);
+      return;
+    }
     warehouse = warehouse || {};
     allWarehouses = allWarehouses || [];
     var body =
