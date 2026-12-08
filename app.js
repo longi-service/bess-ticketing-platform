@@ -4993,22 +4993,29 @@
     } catch (e) {}
     await resolveNames(state.sites.map(function (s) { return s.remote_owner_id; }));
 
-    function nodeHtml(s, depth) {
+    function projectRow(type, depth) {
+      return '<div class="tree-node project-node project-node--' + type +
+        '" style="--project-depth:' + Math.min(depth, 6) + '">';
+    }
+
+    function nodeHtml(s, depth, showCategory) {
       var contract = (state.contracts || {})[s.id];
       var statusBadge = (s.status && s.status !== 'active')
-        ? '<span class="badge status-closed">' + esc(t('sites.status.' + s.status)) + '</span> '
-        : '';
-      return '<div class="tree-node clickable" data-site="' + s.id + '"' +
-        ' style="padding-left:' + (12 + depth * 26) + 'px">' +
-        '<span class="tcode">' + esc(s.code) + '</span>' +
-        '<span class="tname">' + esc(s.name) + '</span>' +
-        '<span class="grow"></span>' + statusBadge +
-        (s.support_type ? badge('status-open', SUPPORT_TYPES[s.support_type]) : contractBadgeFor(contract)) +
-        (state.v15 && !s.is_inbox ? '<span class="muted">' + (s.segment === 'utility' ? 'Utility' : 'C&amp;I (AIO)') + '</span>' : '') +
-        '<span class="badge status-open">' + (counts[s.id] || 0) + ' ' + esc(t('sites.openTickets')) + '</span>' +
-        '<span class="muted" style="font-size:12px">' +
-          esc(s.remote_owner_group_id ? ('👥 ' + groupName(s.remote_owner_group_id)) : displayName(s.remote_owner_id)) + '</span>' +
-      '</div>';
+        ? badge('status-closed', t('sites.status.' + s.status)) : '';
+      var owner = s.remote_owner_group_id ? groupName(s.remote_owner_group_id) :
+        (s.remote_owner_id ? displayName(s.remote_owner_id) : '');
+      return projectRow(s.is_inbox ? 'inbox' : 'plant', depth) +
+        '<a class="project-node__link" href="#/site/' + esc(s.id) + '">' +
+          '<strong>' + esc(s.name) + '</strong>' +
+          (s.is_inbox ? '' : '<span class="project-node__code">' + esc(s.code) + '</span>') +
+        '</a>' +
+        '<div class="project-node__meta">' + statusBadge +
+          (s.support_type ? badge('project-service project-service--' + s.support_type, SUPPORT_TYPES[s.support_type])
+            : s.is_inbox ? '' : contractBadgeFor(contract)) +
+          (showCategory && s.segment && !s.is_inbox ? '<span class="muted">' + esc(segmentLabel(s.segment)) + '</span>' : '') +
+          badge('status-open', (counts[s.id] || 0) + ' ' + t('sites.openTickets')) +
+          (owner ? '<span class="muted">' + esc(owner) + '</span>' : '') +
+        '</div></div>';
     }
     var canManageSites = L.can('site.manage', state.profile.role);
     var bodyHtml;
@@ -5018,14 +5025,15 @@
         var okQ = !q || ((s.code || '') + ' ' + (s.name || '')).toLowerCase().indexOf(q) !== -1;
         return okQ && (!segF || s.segment === segF);
       });
-      bodyHtml = hits.map(function (s) { return nodeHtml(s, 0); }).join('') ||
+      bodyHtml = hits.map(function (s) { return nodeHtml(s, 0, true); }).join('') ||
         '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     } else {
       var out = [];
       var seenWalk = {};
-      function treeLabel(label, depth) {
-        return '<div class="tree-node" style="padding-left:' + (12 + depth * 26) +
-          'px"><strong>' + esc(label) + '</strong></div>';
+      function treeLabel(label, depth, type, supportType) {
+        return projectRow(type, depth) + (supportType
+          ? badge('project-service project-service--' + supportType, label)
+          : '<strong class="project-node__title">' + esc(label) + '</strong>') + '</div>';
       }
       function addSite(site, depth) {
         if (seenWalk[site.id]) return;
@@ -5042,13 +5050,15 @@
           return (zone.parent_id || '__root') === key;
         }).forEach(function (zone) {
           var occupied = zoneHasChildren(zone);
-          out.push('<div class="tree-node" style="padding-left:' + (12 + depth * 26) +
-            'px"><strong>' + esc(zone.name) + '</strong><span class="grow"></span>' +
+          out.push(projectRow(zone.parent_id ? 'zone' : 'root', depth) +
+            '<strong class="project-node__title">' + esc(zone.name) + '</strong>' +
             (canManageSites
-              ? '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
+              ? '<div class="project-node__actions">' +
+                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
                 '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
-                (occupied ? ' disabled' : '') + '>Delete Zone</button>' +
-                (occupied ? '<span class="muted">Remove projects and subzones first</span>' : '')
+                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
+                '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
+                  esc(zone.id) + '">Remove projects and subzones first</small>' : '')
               : '') + '</div>');
           walk(zone.id, depth + 1);
         });
@@ -5056,11 +5066,11 @@
         ['ci', 'utility'].forEach(function (segment) {
           var category = grouped.filter(function (site) { return site.segment === segment; });
           if (!category.length) return;
-          out.push(treeLabel(segment === 'ci' ? 'C&I (AIO)' : 'Utility', depth));
+          out.push(treeLabel(segment === 'ci' ? 'C&I (AIO)' : 'Utility', depth, 'category'));
           Object.keys(SUPPORT_TYPES).forEach(function (type) {
             var members = category.filter(function (site) { return site.support_type === type; });
             if (!members.length) return;
-            out.push(treeLabel(SUPPORT_TYPES[type], depth + 1));
+            out.push(treeLabel(SUPPORT_TYPES[type], depth + 1, 'service', type));
             members.forEach(function (site) { addSite(site, depth + 2); });
           });
         });
@@ -5074,24 +5084,24 @@
     /* v8 (#9): engineers get this page read-only (site.view without
        site.manage) — creation and the customer register stay gated. */
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('sites.title')) + '</h1>' +
+      '<div class="page-head projects-header"><h1>' + esc(t('sites.title')) + '</h1>' +
       (canManageSites
-        ? '<div class="form-actions">' +
+        ? '<div class="projects-header__actions">' +
           (state.v15 ? '<button class="btn" id="zone-new">+ Create Zone</button>' : '') +
           '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button></div>'
         : '<span class="muted">' + esc(t('sites.readOnly')) + '</span>') + '</div>' +
-      '<div class="card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-      '<div class="field" style="max-width:360px;margin-bottom:0"><input type="text" id="site-q" placeholder="' +
+      '<div class="card projects-card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
+      '<div class="projects-filters">' +
+      '<div class="field"><input type="search" id="site-q" aria-label="Search projects" placeholder="' +
         esc(t('sites.searchPh')) + '" value="' + esc(state.siteSearch || '') + '"></div>' +
       /* v9.1 (#15, R4): business-line filter for the project list */
-      '<div class="field" style="max-width:220px;margin-bottom:0"><select id="site-segment">' +
+      '<div class="field"><select id="site-segment" aria-label="Project category">' +
         '<option value="">' + esc(t('common.all')) + ' · ' + esc(t('list.filter.segment')) + '</option>' +
         state.segments.map(function (sg) {
           return '<option value="' + esc(sg.key) + '"' + (segF === sg.key ? ' selected' : '') + '>' +
             esc(segmentLabel(sg.key)) + '</option>';
         }).join('') + '</select></div></div>' +
-      '<div id="site-tree">' + bodyHtml + '</div></div>' +
+      '<div id="site-tree" class="projects-tree">' + bodyHtml + '</div></div>' +
       (state.v3 && canManageSites ? '<div class="card" id="customers-card"></div>' : '');
     var deb = null;
     document.getElementById('site-q').oninput = function () {
@@ -5119,9 +5129,6 @@
     if (siteNewBtn) siteNewBtn.onclick = function () {
       openSiteModal(null, function () { render(); });
     };
-    view.querySelectorAll('[data-site]').forEach(function (el) {
-      el.onclick = function () { nav('#/site/' + el.getAttribute('data-site')); };
-    });
     if (state.v3 && canManageSites) renderCustomersCard();
   }
 
