@@ -4650,18 +4650,30 @@
     return path.join(' / ');
   }
 
-  function zoneOptions(selected, emptyLabel) {
+  function zoneOptions(selected, emptyLabel, excluded) {
     var options = { '': emptyLabel };
-    state.zones.slice().sort(function (a, b) { return zonePath(a).localeCompare(zonePath(b)); })
+    state.zones.filter(function (zone) { return !excluded || !excluded(zone); }).sort(function (a, b) { return zonePath(a).localeCompare(zonePath(b)); })
       .forEach(function (zone) { options[zone.id] = zonePath(zone); });
     return selectOptions(options, selected || '');
   }
 
-  function openZoneModal(done) {
-    var close = openModal('Create Zone',
-      '<div class="field"><label for="zone-name">Name</label><input id="zone-name" required></div>' +
+  function openZoneModal(zone, done) {
+    var current = zone || {};
+    function isDescendant(candidate) {
+      var seen = new Set();
+      while (candidate && !seen.has(candidate.id)) {
+        if (candidate.id === current.id) return true;
+        seen.add(candidate.id);
+        var parent = candidate.parent_id;
+        candidate = state.zones.find(function (item) { return item.id === parent; });
+      }
+      return false;
+    }
+    var close = openModal(zone ? 'Edit Zone' : 'Create Zone',
+      '<div class="field"><label for="zone-name">Name</label><input id="zone-name" required value="' +
+        esc(current.name || '') + '"></div>' +
       '<div class="field"><label for="zone-parent">Parent zone</label><select id="zone-parent">' +
-        zoneOptions('', 'Root') + '</select></div>',
+        zoneOptions(current.parent_id, 'Root', zone ? isDescendant : null) + '</select></div>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -4670,14 +4682,47 @@
       if (!name) { toast(t('new.fillRequired'), 'error'); return; }
       this.disabled = true;
       try {
-        var result = await sb.from('project_zones').insert({
-          name: name, parent_id: document.getElementById('zone-parent').value || null
-        });
+        var parent = document.getElementById('zone-parent').value || null;
+        var result = zone
+          ? await sb.rpc('edit_project_zone', { p_zone_id: zone.id, p_name: name, p_parent_id: parent })
+          : await sb.from('project_zones').insert({ name: name, parent_id: parent });
         if (result.error) throw result.error;
         await loadReferenceData();
         close();
         done();
       } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function zoneHasChildren(zone) {
+    return state.zones.some(function (child) { return child.parent_id === zone.id; }) ||
+      state.sites.some(function (site) { return site.zone_id === zone.id; });
+  }
+
+  function confirmDeleteZone(zone) {
+    var close = openModal('Delete Zone', '<p>Delete <strong>' + esc(zonePath(zone)) + '</strong>?</p>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-danger" id="m-save">' + esc(t('common.delete')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.from('project_zones').delete().eq('id', zone.id).select('id').single();
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        render();
+      } catch (error) {
+        if (error.code === '23503') {
+          close();
+          toast('Remove the projects and subzones before deleting this zone.', 'error');
+          await loadReferenceData();
+          render();
+        } else {
+          apiError(error);
+          this.disabled = false;
+        }
+      }
     };
   }
 
@@ -4965,6 +5010,7 @@
           esc(s.remote_owner_group_id ? ('👥 ' + groupName(s.remote_owner_group_id)) : displayName(s.remote_owner_id)) + '</span>' +
       '</div>';
     }
+    var canManageSites = L.can('site.manage', state.profile.role);
     var bodyHtml;
     var segF = state.siteSegment || '';
     if (q || segF) {
@@ -4995,7 +5041,15 @@
         if (state.v15) state.zones.filter(function (zone) {
           return (zone.parent_id || '__root') === key;
         }).forEach(function (zone) {
-          out.push(treeLabel(zone.name, depth));
+          var occupied = zoneHasChildren(zone);
+          out.push('<div class="tree-node" style="padding-left:' + (12 + depth * 26) +
+            'px"><strong>' + esc(zone.name) + '</strong><span class="grow"></span>' +
+            (canManageSites
+              ? '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
+                '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
+                (occupied ? ' disabled' : '') + '>Delete Zone</button>' +
+                (occupied ? '<span class="muted">Remove projects and subzones first</span>' : '')
+              : '') + '</div>');
           walk(zone.id, depth + 1);
         });
         var grouped = sites.filter(function (site) { return site.zone_id && site.support_type && !site.is_inbox; });
@@ -5019,7 +5073,6 @@
     }
     /* v8 (#9): engineers get this page read-only (site.view without
        site.manage) — creation and the customer register stay gated. */
-    var canManageSites = L.can('site.manage', state.profile.role);
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('sites.title')) + '</h1>' +
       (canManageSites
@@ -5049,7 +5102,19 @@
     var segSel = document.getElementById('site-segment');
     if (segSel) segSel.onchange = function () { state.siteSegment = this.value; render(); };
     var zoneNewBtn = document.getElementById('zone-new');
-    if (zoneNewBtn) zoneNewBtn.onclick = function () { openZoneModal(render); };
+    if (zoneNewBtn) zoneNewBtn.onclick = function () { openZoneModal(null, render); };
+    view.querySelectorAll('[data-zone-edit]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneEdit; });
+        if (zone) openZoneModal(zone, render);
+      };
+    });
+    view.querySelectorAll('[data-zone-delete]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneDelete; });
+        if (zone && !zoneHasChildren(zone)) confirmDeleteZone(zone);
+      };
+    });
     var siteNewBtn = document.getElementById('site-new');
     if (siteNewBtn) siteNewBtn.onclick = function () {
       openSiteModal(null, function () { render(); });
