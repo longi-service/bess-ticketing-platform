@@ -862,9 +862,9 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .projects-tree .project-node--category { padding-block: 7px 2px; margin-block-start: 3px; }
 .projects-tree .project-node--service { padding-block: 2px; justify-items: start; }
 .project-service { border-radius: 6px; font-weight: 650; }
-.project-service--ltsa { background: #def1e8; color: #15533d; }
+.project-service--ltsa { background: #ffd9b5; color: #803407; }
 .project-service--std_sla { background: #fff0cc; color: #6a4106; }
-.project-service--std_no_sla { background: #e9edf4; color: #3c4c62; }
+.project-service--std_no_sla { background: #def1e8; color: #15533d; }
 .projects-tree .project-node--plant { background: #fff; border-bottom: 1px solid var(--border); }
 .projects-tree .project-node--inbox { background: #f0eafa; border-inline-start-color: #8859b4; }
 .project-node__title { align-self: center; }

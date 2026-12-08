@@ -324,6 +324,17 @@
       var zones = await sb.from('project_zones').select('id,name,parent_id').order('name');
       if (!zones.error) { state.zones = zones.data || []; state.v15 = true; }
     } catch (e) {}
+    state.zoneSupportCategories = [];
+    state.v17 = false;
+    if (state.v15) {
+      try {
+        var zoneCategories = await sb.from('zone_support_categories').select('zone_id,segment,support_type');
+        if (!zoneCategories.error) {
+          state.zoneSupportCategories = zoneCategories.data || [];
+          state.v17 = true;
+        }
+      } catch (e) {}
+    }
     // LTSA contracts (v2; table may not exist until migration_v2 is applied).
     try {
       var cr = await sb.from('ltsa_contracts').select('*');
@@ -4726,6 +4737,33 @@
     };
   }
 
+  function openZoneCategoryModal(zone) {
+    var close = openModal('Add support category',
+      '<p>' + esc(zonePath(zone)) + '</p>' +
+      '<div class="field"><label for="zone-category-segment">Project category</label>' +
+        '<select id="zone-category-segment">' +
+        selectOptions({ ci: 'C&I (AIO)', utility: 'Utility' }, 'utility') + '</select></div>' +
+      '<div class="field"><label for="zone-category-support">Support category</label>' +
+        '<select id="zone-category-support">' + selectOptions(SUPPORT_TYPES, '') + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.add')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.from('zone_support_categories').insert({
+          zone_id: zone.id,
+          segment: document.getElementById('zone-category-segment').value,
+          support_type: document.getElementById('zone-category-support').value
+        });
+        if (result.error && result.error.code !== '23505') throw result.error;
+        await loadReferenceData();
+        close();
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
   function openMoveToZone(site, done) {
     var close = openModal('Move to Zone',
       '<div class="field"><label for="move-zone">Destination zone</label><select id="move-zone">' +
@@ -5055,6 +5093,7 @@
             (canManageSites
               ? '<div class="project-node__actions">' +
                 '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
+                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + '">Add support category</button>' : '') +
                 '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
                 (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
                 '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
@@ -5063,13 +5102,16 @@
           walk(zone.id, depth + 1);
         });
         var grouped = sites.filter(function (site) { return site.zone_id && site.support_type && !site.is_inbox; });
+        var enabled = (state.zoneSupportCategories || []).filter(function (row) { return row.zone_id === key; });
         ['ci', 'utility'].forEach(function (segment) {
+          var enabledTypes = new Set(enabled.filter(function (row) { return row.segment === segment; })
+            .map(function (row) { return row.support_type; }));
           var category = grouped.filter(function (site) { return site.segment === segment; });
-          if (!category.length) return;
+          if (!category.length && !enabledTypes.size) return;
           out.push(treeLabel(segment === 'ci' ? 'C&I (AIO)' : 'Utility', depth, 'category'));
           Object.keys(SUPPORT_TYPES).forEach(function (type) {
             var members = category.filter(function (site) { return site.support_type === type; });
-            if (!members.length) return;
+            if (!members.length && !enabledTypes.has(type)) return;
             out.push(treeLabel(SUPPORT_TYPES[type], depth + 1, 'service', type));
             members.forEach(function (site) { addSite(site, depth + 2); });
           });
@@ -5117,6 +5159,12 @@
       button.onclick = function () {
         var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneEdit; });
         if (zone) openZoneModal(zone, render);
+      };
+    });
+    view.querySelectorAll('[data-zone-category]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneCategory; });
+        if (zone) openZoneCategoryModal(zone);
       };
     });
     view.querySelectorAll('[data-zone-delete]').forEach(function (button) {
