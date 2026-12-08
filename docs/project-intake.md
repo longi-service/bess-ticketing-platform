@@ -11,3 +11,9 @@ Help Desk dispatchers and admins can open the INBOX queue and use **Route to pro
 ## Time calculations
 
 The first response deadline uses the matching band in the plant time zone or the base response time. Bands can span midnight and cannot overlap. **Take charge** stops the first response counter. Moving an assigned ticket to **In progress** also records take-charge for tickets created under v15. For working-day deadlines, the calendar skips weekends and configured holidays for the plant country. Calendar days use the plant's local time. Ticket deadlines are stored when the ticket enters the destination project.
+
+## Spare parts warehouses
+
+Apply [migration v19](../migrations/migration_v19.sql) after v18. A zone can reference a shared warehouse or create its own LONGi warehouse. A plant can override the shared reference and create a dedicated LONGi or customer warehouse on site. Ticket spare-parts issues can use the warehouses physically attached to the plant and its configured shared warehouse.
+
+In **Warehouses**, use the zone filter to see LONGi stock by part, including stock at plants and in nested zones. The inventory shows on-hand, reserved, and available counts and lists each physical location. Customer stock and stock with unspecified ownership appear in the physical warehouse list. Use **Edit** to assign an owner and physical zone to an existing standalone warehouse before including it in zone totals.

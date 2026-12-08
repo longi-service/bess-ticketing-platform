@@ -321,7 +321,7 @@
     state.zones = [];
     state.v15 = false;
     try {
-      var zones = await sb.from('project_zones').select('id,name,parent_id').order('name');
+      var zones = await sb.from('project_zones').select('*').order('name');
       if (!zones.error) { state.zones = zones.data || []; state.v15 = true; }
     } catch (e) {}
     state.zoneSupportCategories = [];
@@ -333,6 +333,19 @@
           state.zoneSupportCategories = zoneCategories.data || [];
           state.v17 = true;
         }
+      } catch (e) {}
+    }
+    state.v19 = false;
+    state.warehouseReferences = [];
+    if (state.v15 && L.can('site.manage', state.profile.role)) {
+      try {
+        state.warehouseReferences = await inventoryRows('warehouses', ['name', 'id'], 'id,name,zone_id,inventory_owner,created_from_project');
+        state.v19 = true;
+      } catch (e) {}
+    } else if (state.v15 && L.can('part.view', state.profile.role)) {
+      try {
+        var warehouseProbe = await sb.from('warehouses').select('inventory_owner').limit(1);
+        state.v19 = !warehouseProbe.error;
       } catch (e) {}
     }
     // LTSA contracts (v2; table may not exist until migration_v2 is applied).
@@ -916,7 +929,7 @@
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'planning', 'calendar', 'users', 'sites', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
@@ -954,6 +967,7 @@
       else if (route.name === 'tickets') await viewTicketList(view);
       else if (route.name === 'detail') await viewTicketDetail(view, route.id);
       else if (route.name === 'new') viewNewTicket(view);
+      else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
       else if (route.name === 'parts') {
         /* v3 I3: explicit empty state instead of the generic guard denial. */
         if (L.can('part.view', state.profile.role)) await viewParts(view);
@@ -997,6 +1011,7 @@
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
         { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
+        ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: 'Warehouses', perm: 'part.view' }] : []),
         { id: 'planning',  href: '#/planning',  label: t('nav.planning'),  perm: 'plan.view' },
         { id: 'calendar',  href: '#/calendar',  label: t('nav.calendar'),  perm: 'plan.view' }
       ] },
@@ -4684,7 +4699,10 @@
       '<div class="field"><label for="zone-name">Name</label><input id="zone-name" required value="' +
         esc(current.name || '') + '"></div>' +
       '<div class="field"><label for="zone-parent">Parent zone</label><select id="zone-parent">' +
-        zoneOptions(current.parent_id, 'Root', zone ? isDescendant : null) + '</select></div>',
+        zoneOptions(current.parent_id, 'Root', zone ? isDescendant : null) + '</select></div>' +
+      (state.v19 ? warehouseReferenceField('zone', current.warehouse_ref_id) +
+        '<div class="field"><label><input id="zone-create-warehouse" type="checkbox"' +
+          (current.create_warehouse ? ' checked' : '') + '> Create a LONGi warehouse for this zone</label></div>' : ''),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -4694,9 +4712,17 @@
       this.disabled = true;
       try {
         var parent = document.getElementById('zone-parent').value || null;
+        var fields = { name: name, parent_id: parent };
+        var parameters = { p_zone_id: current.id, p_name: name, p_parent_id: parent };
+        if (state.v19) {
+          fields.warehouse_ref_id = document.getElementById('zone-warehouse-ref').value || null;
+          fields.create_warehouse = document.getElementById('zone-create-warehouse').checked;
+          parameters.p_warehouse_ref_id = fields.warehouse_ref_id;
+          parameters.p_create_warehouse = fields.create_warehouse;
+        }
         var result = zone
-          ? await sb.rpc('edit_project_zone', { p_zone_id: zone.id, p_name: name, p_parent_id: parent })
-          : await sb.from('project_zones').insert({ name: name, parent_id: parent });
+          ? await sb.rpc('edit_project_zone', parameters)
+          : await sb.from('project_zones').insert(fields);
         if (result.error) throw result.error;
         await loadReferenceData();
         close();
@@ -4707,7 +4733,8 @@
 
   function zoneHasChildren(zone) {
     return state.zones.some(function (child) { return child.parent_id === zone.id; }) ||
-      state.sites.some(function (site) { return site.zone_id === zone.id; });
+      state.sites.some(function (site) { return site.zone_id === zone.id; }) ||
+      (state.warehouseReferences || []).some(function (warehouse) { return warehouse.zone_id === zone.id; });
   }
 
   function confirmDeleteZone(zone) {
@@ -5136,7 +5163,7 @@
                 '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
                 (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
                 '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
-                  esc(zone.id) + '">Remove projects and subzones first</small>' : '')
+                  esc(zone.id) + '">Remove linked projects, subzones and any warehouses first</small>' : '')
               : '') + '</div>');
           walk(zone.id, depth + 1);
         });
@@ -6472,6 +6499,10 @@
              to be discoverable only at the bottom of the Projects page. */
           '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button></div></div>'
         : '');
+    if (state.v19) body += '<h3>Spare parts warehouses</h3>' + warehouseReferenceField('s', site.warehouse_ref_id) +
+      '<div class="field"><label for="s-dedicated-warehouse">Dedicated on-site warehouse</label>' +
+        '<select id="s-dedicated-warehouse">' + selectOptions({ '': 'None', customer: 'Customer', longi: 'LONGi' },
+          site.dedicated_warehouse_owner || '') + '</select></div>';
     if (state.v15) body += plantServiceForm(site);
     var close = openModal(site.id ? t('sites.edit') : t('sites.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
@@ -6556,6 +6587,10 @@
           fields.zone_id = document.getElementById('s-zone').value || null;
           if (!fields.zone_id) throw new Error('Select a zone for this project.');
           Object.assign(fields, readPlantService());
+          if (state.v19) {
+            fields.warehouse_ref_id = document.getElementById('s-warehouse-ref').value || null;
+            fields.dedicated_warehouse_owner = document.getElementById('s-dedicated-warehouse').value || null;
+          }
         }
         if (fields.country) fields.country = fields.country.toUpperCase();
         var r = site.id
@@ -6597,6 +6632,139 @@
         esc(t('parts.noAccessBtn')) + '</button></div></div>';
     document.getElementById('noaccess-sites').onclick = function () { nav('#/sites'); };
   }
+  async function inventoryRows(table, order, columns) {
+    var rows = [];
+    var pageSize = 500;
+    for (var start = 0; ; start += pageSize) {
+      var query = sb.from(table).select(columns || '*');
+      order.forEach(function (key) { query = query.order(key); });
+      var result = await query.range(start, start + pageSize - 1);
+      if (result.error) throw result.error;
+      var page = result.data || [];
+      rows = rows.concat(page);
+      if (page.length < pageSize) return rows;
+    }
+  }
+
+  function warehouseReferenceField(prefix, value) {
+    var options = { '': 'Use the warehouse configured for this zone or its parent' };
+    state.warehouseReferences.forEach(function (warehouse) {
+      if (warehouse.inventory_owner !== 'customer') options[warehouse.id] = warehouse.name;
+    });
+    return '<div class="field"><label for="' + prefix + '-warehouse-ref">Reference warehouse</label>' +
+      '<select id="' + prefix + '-warehouse-ref">' + selectOptions(options, value || '') + '</select></div>';
+  }
+
+  async function viewWarehouses(view) {
+    if (!state.v19) {
+      view.innerHTML = '<div class="inline-err">' + esc(t('common.migrationRequired', { v: 'v19' })) + '</div>';
+      return;
+    }
+    var data = await Promise.all([
+      inventoryRows('warehouses', ['code', 'id']),
+      inventoryRows('stock_levels', ['warehouse_id', 'part_id']),
+      inventoryRows('spare_parts', ['code', 'id'], 'id,code,name,unit')
+    ]);
+    var warehouses = data[0];
+    var stock = data[1];
+    var parts = new Map(data[2].map(function (part) { return [part.id, part]; }));
+    var sites = new Map(state.sites.map(function (site) { return [site.id, site]; }));
+    var zones = new Map(state.zones.map(function (zone) { return [zone.id, zone]; }));
+    var stockByWarehouse = new Map();
+    stock.forEach(function (row) {
+      if (!stockByWarehouse.has(row.warehouse_id)) stockByWarehouse.set(row.warehouse_id, []);
+      stockByWarehouse.get(row.warehouse_id).push(row);
+    });
+    var canManage = L.can('part.manage', state.profile.role);
+    var format = new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en', { maximumFractionDigits: 6 });
+
+    function location(warehouse) {
+      var site = sites.get(warehouse.site_id);
+      var zone = zones.get((site && site.zone_id) || warehouse.zone_id);
+      return [zonePath(zone), site && site.name].filter(Boolean).join(' / ') || warehouse.address || '—';
+    }
+
+    function inZone(warehouse, zoneId) {
+      if (!zoneId) return true;
+      var site = sites.get(warehouse.site_id);
+      var zone = zones.get((site && site.zone_id) || warehouse.zone_id);
+      var visited = new Set();
+      while (zone && !visited.has(zone.id)) {
+        if (zone.id === zoneId) return true;
+        visited.add(zone.id);
+        zone = zones.get(zone.parent_id);
+      }
+      return false;
+    }
+
+    function physicalStock(warehouse) {
+      return (stockByWarehouse.get(warehouse.id) || []).map(function (row) {
+        var part = parts.get(row.part_id) || {};
+        return '<li>' + esc([part.code, part.name].filter(Boolean).join(' · ') || row.part_id) +
+          ' · ' + esc(format.format(L.availableStock(row.qty, row.reserved_qty))) + ' ' + esc(part.unit || '') + ' available</li>';
+      }).join('');
+    }
+
+    view.innerHTML = '<div class="page-head projects-header"><h1>Warehouses</h1>' +
+      '<a class="btn" href="#/parts">' + esc(t('nav.parts')) + '</a></div>' +
+      '<div class="card"><div class="field"><label for="warehouse-zone">Zone</label>' +
+        '<select id="warehouse-zone">' + zoneOptions(state.warehouseZone, 'All zones') + '</select></div>' +
+        '<h2>LONGi stock by part</h2>' +
+        '<p class="muted">Available stock excludes reserved quantities. The zone total includes LONGi warehouses in its subzones and plants.</p>' +
+        '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Part</th><th>On hand</th><th>Reserved</th>' +
+        '<th>Available</th><th>Physical locations</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>' +
+      '<div class="card"><h2>Physical warehouses</h2>' +
+        '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Warehouse</th><th>Location</th><th>Inventory owner</th>' +
+        '<th>Stock</th>' + (canManage ? '<th>' + esc(t('common.actions')) + '</th>' : '') +
+        '</tr></thead><tbody id="warehouse-locations"></tbody></table></div></div>';
+    var zoneSelect = document.getElementById('warehouse-zone');
+    function refresh() {
+      state.warehouseZone = zoneSelect.value;
+      var zoneWarehouses = warehouses.filter(function (warehouse) { return inZone(warehouse, zoneSelect.value); });
+      var totals = new Map();
+      zoneWarehouses.forEach(function (warehouse) {
+        if (warehouse.inventory_owner !== 'longi') return;
+        (stockByWarehouse.get(warehouse.id) || []).forEach(function (row) {
+          if (!totals.has(row.part_id)) totals.set(row.part_id, { onHand: 0, reserved: 0, available: 0, locations: [] });
+          var total = totals.get(row.part_id);
+          var available = L.availableStock(row.qty, row.reserved_qty);
+          total.onHand += Number(row.qty) || 0;
+          total.reserved += Number(row.reserved_qty) || 0;
+          total.available += available;
+          total.locations.push('<li><strong>' + esc(warehouse.name) + '</strong> · ' + esc(location(warehouse)) +
+            ' · ' + esc(format.format(available)) + ' available</li>');
+        });
+      });
+      document.getElementById('warehouse-totals').innerHTML = Array.from(totals, function (entry) {
+        var part = parts.get(entry[0]) || {};
+        var total = entry[1];
+        return '<tr><td>' + esc([part.code, part.name].filter(Boolean).join(' · ') || entry[0]) + '</td>' +
+          [total.onHand, total.reserved, total.available].map(function (count) {
+            return '<td>' + esc(format.format(count)) + ' ' + esc(part.unit || '') + '</td>';
+          }).join('') + '<td><ul>' + total.locations.join('') + '</ul></td></tr>';
+      }).join('') || '<tr><td colspan="5"><div class="empty">No LONGi stock in this zone</div></td></tr>';
+      var table = document.getElementById('warehouse-locations');
+      table.innerHTML = zoneWarehouses.map(function (warehouse) {
+        var items = physicalStock(warehouse);
+        var owner = { longi: 'LONGi', customer: 'Customer' }[warehouse.inventory_owner] || 'Unspecified';
+        return '<tr><td><strong>' + esc(warehouse.name) + '</strong></td><td>' + esc(location(warehouse)) +
+          '</td><td>' + esc(owner) + '</td><td>' + (items
+            ? '<details><summary>View stock</summary><ul>' + items + '</ul></details>'
+            : esc(t('parts.noStock'))) + '</td>' +
+          (canManage ? '<td><button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
+            esc(t('common.edit')) + '</button></td>' : '') + '</tr>';
+      }).join('') || '<tr><td colspan="5"><div class="empty">No warehouses in this zone</div></td></tr>';
+      table.querySelectorAll('[data-warehouse-edit]').forEach(function (button) {
+        button.onclick = function () {
+          var warehouse = warehouses.find(function (item) { return item.id === button.dataset.warehouseEdit; });
+          openWarehouseModal(sites.get(warehouse.site_id), warehouse, warehouses, render);
+        };
+      });
+    }
+    zoneSelect.onchange = refresh;
+    refresh();
+  }
+
   async function viewParts(view) {
     var canManage = L.can('part.manage', state.profile.role);
     var pr = await sb.from('spare_parts').select('*').order('code');
@@ -7921,6 +8089,12 @@
         ? '<div class="field"><label>' + esc(t('parts.site')) + '</label>' +
           '<input type="text" value="' + esc(site.code + ' — ' + site.name) + '" disabled></div>'
         : '') +
+      (state.v19 && !warehouse.created_from_project
+        ? '<div class="field"><label for="w-owner">Inventory owner</label><select id="w-owner">' +
+          selectOptions({ '': 'Unspecified', longi: 'LONGi', customer: 'Customer' }, warehouse.inventory_owner || '') + '</select></div>' +
+          (!site && !warehouse.site_id ? '<div class="field"><label for="w-zone">Physical zone</label><select id="w-zone">' +
+            zoneOptions(warehouse.zone_id, 'No zone') + '</select></div>' : '')
+        : '') +
       '<div class="field"><label>' + esc(t('parts.parentWarehouse')) + '</label>' +
         '<select id="w-parent"><option value="">' + esc(t('common.none')) + '</option>' +
         allWarehouses.filter(function (w) { return w.id !== warehouse.id; }).map(function (w) {
@@ -7966,8 +8140,12 @@
                        contact_email: document.getElementById('w-cemail').value.trim() || null,
                        delivery_notes: document.getElementById('w-dnotes').value.trim() || null };
         if (site) fields.site_id = site.id;
+        var owner = document.getElementById('w-owner');
+        var zone = document.getElementById('w-zone');
+        if (owner) fields.inventory_owner = owner.value || null;
+        if (zone) fields.zone_id = zone.value || null;
         var r = warehouse.id
-          ? await sb.from('warehouses').update(fields).eq('id', warehouse.id)
+          ? await sb.from('warehouses').update(fields).eq('id', warehouse.id).select('id').single()
           : await sb.from('warehouses').insert(fields);
         if (r.error) throw r.error;
         close(); toast(t('parts.warehouseSaved'), 'ok'); done();
@@ -8100,10 +8278,21 @@
     var warehouses = [];
     if (ticket.site_id) {
       try {
-        var wr = await sb.from('warehouses').select('id,code,name')
-          .eq('site_id', ticket.site_id).order('code');
-        if (!wr.error) warehouses = wr.data || [];
-      } catch (e) {}
+        var query = sb.from('warehouses').select('id,code,name').order('code');
+        if (state.v19) {
+          var allowed = await sb.rpc('site_issue_warehouse_ids', { p_site_id: ticket.site_id });
+          if (allowed.error) throw allowed.error;
+          if ((allowed.data || []).length) query = query.in('id', allowed.data);
+          else query = null;
+        } else {
+          query = query.eq('site_id', ticket.site_id);
+        }
+        if (query) {
+          var wr = await query;
+          if (wr.error) throw wr.error;
+          warehouses = wr.data || [];
+        }
+      } catch (error) { apiError(error); return; }
     }
     var pr = await sb.from('spare_parts').select('id,code,name,unit').order('code');
     if (pr.error) { apiError(pr.error); return; }
@@ -8910,12 +9099,12 @@
       if (whLink) whLink.onclick = async function () {
         var all = [];
         try {
-          var ar = await sb.from('warehouses').select('id,code,name,site_id').order('code');
+          var ar = await sb.from('warehouses').select('*').order('code');
           if (!ar.error) all = ar.data || [];
         } catch (e) {}
         var mine = {};
         warehouses.forEach(function (w) { mine[w.id] = true; });
-        var cands = all.filter(function (w) { return !mine[w.id]; });
+        var cands = all.filter(function (w) { return !mine[w.id] && !w.zone_id && !w.created_from_project; });
         if (!cands.length) { toast(t('parts.noWarehouseToLink'), 'error'); return; }
         var siteName = function (sid) {
           if (!sid) return t('parts.noSite');
