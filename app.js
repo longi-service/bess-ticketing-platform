@@ -4739,7 +4739,7 @@
 
   function openZoneCategoryModal(zone) {
     var close = openModal('Add support category',
-      '<p>' + esc(zonePath(zone)) + '</p>' +
+      '<p>Destination zone <strong>' + esc(zonePath(zone)) + '</strong></p>' +
       '<div class="field"><label for="zone-category-segment">Project category</label>' +
         '<select id="zone-category-segment">' +
         selectOptions({ ci: 'C&I (AIO)', utility: 'Utility' }, 'utility') + '</select></div>' +
@@ -5099,23 +5099,6 @@
         sites.filter(function (site) { return site.is_inbox; }).forEach(function (site) {
           addSite(site, depth);
         });
-        if (state.v15) state.zones.filter(function (zone) {
-          return (zone.parent_id || '__root') === key;
-        }).forEach(function (zone) {
-          var occupied = zoneHasChildren(zone);
-          out.push(projectRow(zone.parent_id ? 'zone' : 'root', depth) +
-            '<strong class="project-node__title">' + esc(zone.name) + '</strong>' +
-            (canManageSites
-              ? '<div class="project-node__actions">' +
-                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
-                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + '">Add support category</button>' : '') +
-                '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
-                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
-                '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
-                  esc(zone.id) + '">Remove projects and subzones first</small>' : '')
-              : '') + '</div>');
-          walk(zone.id, depth + 1);
-        });
         var grouped = sites.filter(function (site) { return site.zone_id && site.support_type && !site.is_inbox; });
         var enabled = (state.zoneSupportCategories || []).filter(function (row) { return row.zone_id === key; });
         ['ci', 'utility'].forEach(function (segment) {
@@ -5140,6 +5123,23 @@
         sites.filter(function (site) {
           return !site.is_inbox && (!site.zone_id || !site.support_type);
         }).forEach(function (site) { addSite(site, depth); });
+        if (state.v15) state.zones.filter(function (zone) {
+          return (zone.parent_id || '__root') === key;
+        }).forEach(function (zone) {
+          var occupied = zoneHasChildren(zone);
+          out.push(projectRow(zone.parent_id ? 'zone' : 'root', depth) +
+            '<strong class="project-node__title">' + esc(zone.name) + '</strong>' +
+            (canManageSites
+              ? '<div class="project-node__actions">' +
+                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
+                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + '">Add support category</button>' : '') +
+                '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
+                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
+                '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
+                  esc(zone.id) + '">Remove projects and subzones first</small>' : '')
+              : '') + '</div>');
+          walk(zone.id, depth + 1);
+        });
       }
       walk('__root', 0);
       bodyHtml = out.join('') || '<div class="empty">' + esc(t('list.noResults')) + '</div>';
