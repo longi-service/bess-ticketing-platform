@@ -8180,6 +8180,8 @@
     return [contact.first_name, contact.last_name].filter(Boolean).join(' ');
   }
 
+  var WAREHOUSE_OPENING_PERIODS = { morning: 'Morning', afternoon: 'Afternoon' };
+
   function warehouseLogisticsForm(warehouse) {
     var details = warehouseLogistics(warehouse);
     function input(key, label, value, type, scope) {
@@ -8197,9 +8199,25 @@
       Object.keys(WAREHOUSE_ADDRESS_FIELDS).map(function (key) {
         return input(key, WAREHOUSE_ADDRESS_FIELDS[key], (details.address || {})[key], 'text', 'address');
       }).join('') + '</div></fieldset>' +
-      '<fieldset class="warehouse-logistics"><legend>Shipping and receiving</legend><div class="form-row">' +
-      input('shipping_hours', 'Dispatch hours', details.shipping_hours, 'text', 'hours') +
-      input('receiving_hours', 'Receiving hours', details.receiving_hours, 'text', 'hours') +
+      '<fieldset class="warehouse-logistics"><legend>Opening hours</legend>' +
+      Object.keys(WAREHOUSE_OPENING_PERIODS).map(function (period) {
+        var times = (details.opening_hours || {})[period] || {};
+        var label = WAREHOUSE_OPENING_PERIODS[period];
+        return '<div class="form-row">' +
+          input(period + '_from', label + ' opening', times.from, 'time', 'hours') +
+          input(period + '_to', label + ' closing', times.to, 'time', 'hours') + '</div>';
+      }).join('') + '<div class="form-row">' +
+      input('shipping_hours', 'Opening hours notes', details.shipping_hours, 'text', 'hours') +
+      input('receiving_hours', 'Receiving hours (if different)', details.receiving_hours, 'text', 'hours') +
+      '</div></fieldset><fieldset class="warehouse-logistics"><legend>Forklift</legend><div class="form-row">' +
+      '<label class="field"><span>Forklift available</span><select data-warehouse-forklift="availability">' +
+      selectOptions({ '': 'Not specified', yes: 'Yes', no: 'No' },
+        details.forklift_available === true ? 'yes' : details.forklift_available === false ? 'no' : '') +
+      '</select></label>' +
+      '<label class="field" data-warehouse-capacity' + (details.forklift_available === true ? '' : ' hidden') + '>' +
+      '<span>Rated capacity (tonnes)</span><input type="number" step="any" min="0" data-warehouse-forklift="capacity"' +
+      ' value="' + esc(details.forklift_capacity_tonnes || '') + '"' +
+      (details.forklift_available === true ? '' : ' disabled') + '></label>' +
       '</div></fieldset><div id="warehouse-contact-list">' +
       ((details.contacts || []).length ? details.contacts : [{}]).map(contactFields).join('') +
       '</div><template id="warehouse-contact-template">' + contactFields({}) + '</template>' +
@@ -8207,6 +8225,13 @@
   }
 
   function bindWarehouseLogisticsForm(container) {
+    container.onchange = function (event) {
+      if (!event.target.matches('[data-warehouse-forklift="availability"]')) return;
+      var enabled = event.target.value === 'yes';
+      var capacity = container.querySelector('[data-warehouse-capacity]');
+      capacity.hidden = !enabled;
+      capacity.querySelector('input').disabled = !enabled;
+    };
     container.onclick = function (event) {
       if (event.target.closest('[data-add-warehouse-contact]')) {
         var template = container.querySelector('#warehouse-contact-template');
@@ -8223,7 +8248,7 @@
     function read(scope, attribute) {
       var fields = {};
       scope.querySelectorAll('[data-warehouse-' + attribute + ']').forEach(function (field) {
-        if (!field.reportValidity()) throw new Error('Check the warehouse contact email address.');
+        if (!field.reportValidity()) throw new Error('Check the warehouse details.');
         fields[field.dataset['warehouse' + attribute[0].toUpperCase() + attribute.slice(1)]] = field.value.trim();
       });
       return fields;
@@ -8234,10 +8259,35 @@
     if ((requireContact && !contacts.length) || contacts.some(function (contact) { return !warehouseContactName(contact); })) {
       throw new Error('Enter a name for each warehouse contact.');
     }
+    var hours = read(container, 'hours');
+    var opening = {};
+    Object.keys(WAREHOUSE_OPENING_PERIODS).forEach(function (period) {
+      var from = hours[period + '_from'];
+      var to = hours[period + '_to'];
+      if (!from && !to) return;
+      if (!from || !to || from >= to) {
+        throw new Error('Enter both opening and closing times in order for the ' + period + ' period.');
+      }
+      opening[period] = { from: from, to: to };
+    });
+    if (opening.morning && opening.afternoon && opening.morning.to > opening.afternoon.from) {
+      throw new Error('Morning and afternoon opening hours must be in order and cannot overlap.');
+    }
+    var availability = container.querySelector('[data-warehouse-forklift="availability"]').value;
+    var capacity = container.querySelector('[data-warehouse-forklift="capacity"]').valueAsNumber;
+    if (availability === 'yes' && (!Number.isFinite(capacity) || capacity <= 0)) {
+      throw new Error('Enter a forklift capacity greater than zero in tonnes.');
+    }
+
     var address = read(container, 'address');
     var primary = contacts[0] || {};
     return {
-      logistics: Object.assign({ address: address, contacts: contacts }, read(container, 'hours')),
+      logistics: {
+        address: address, contacts: contacts, opening_hours: opening,
+        shipping_hours: hours.shipping_hours, receiving_hours: hours.receiving_hours,
+        forklift_available: availability ? availability === 'yes' : null,
+        forklift_capacity_tonnes: availability === 'yes' ? capacity : null
+      },
       address: warehouseAddressLine(address) || null,
       contact_name: warehouseContactName(primary) || null,
       contact_email: primary.email || null,
@@ -8251,11 +8301,20 @@
     var contacts = (details.contacts || []).map(function (contact) {
       return [warehouseContactName(contact), contact.email, contact.mobile].filter(Boolean).join(' · ');
     }).filter(Boolean);
+    var periods = Object.keys(WAREHOUSE_OPENING_PERIODS).map(function (period) {
+      var times = (details.opening_hours || {})[period];
+      return times && times.from && times.to ? WAREHOUSE_OPENING_PERIODS[period] + ' ' + times.from + '–' + times.to : '';
+    }).filter(Boolean);
+    var forklift = details.forklift_available === true
+      ? 'Yes' + (details.forklift_capacity_tonnes ? ' · ' + details.forklift_capacity_tonnes + ' t' : '')
+      : details.forklift_available === false ? 'No' : '';
     var content = [
       [warehouse.name, warehouse.code].filter(Boolean).join(' · '),
       address && 'Address: ' + address,
-      details.shipping_hours && 'Dispatch: ' + details.shipping_hours,
-      details.receiving_hours && 'Receiving: ' + details.receiving_hours,
+      periods.length && 'Opening hours: ' + periods.join(' / '),
+      details.shipping_hours && 'Opening hours notes: ' + details.shipping_hours,
+      details.receiving_hours && 'Receiving hours: ' + details.receiving_hours,
+      forklift && 'Forklift available: ' + forklift,
       contacts.length && 'Contacts:\n' + contacts.join('\n')
     ].filter(Boolean).join('\n');
     try {
