@@ -887,3 +887,13 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   .project-node__meta, .project-node__actions { justify-content: flex-start; }
   .project-node__actions .btn { min-height: 36px; }
 }
+
+.warehouse-logistics, .warehouse-logistics__contact {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.warehouse-logistics legend, .warehouse-logistics__contact legend { font-weight: 600; padding-inline: 5px; }
+#warehouse-copy-text { width: 100%; }

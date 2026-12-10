@@ -355,6 +355,13 @@
         state.v20 = !dedicatedProbe.error;
       } catch (e) {}
     }
+    state.v21 = false;
+    if (L.can('part.view', state.profile.role)) {
+      try {
+        var logisticsProbe = await sb.from('warehouses').select('logistics').limit(1);
+        state.v21 = !logisticsProbe.error;
+      } catch (e) {}
+    }
     // LTSA contracts (v2; table may not exist until migration_v2 is applied).
     try {
       var cr = await sb.from('ltsa_contracts').select('*');
@@ -6749,7 +6756,7 @@
         '<th>Available</th><th id="warehouse-owner-column">By owner</th><th>Physical locations</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>' +
       '<div class="card"><h2>Physical warehouses</h2>' +
         '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Warehouse</th><th>Location</th><th>Inventory owner</th>' +
-        '<th>Warehouse manager</th><th>Stock</th>' + (canManage ? '<th>' + esc(t('common.actions')) + '</th>' : '') +
+        '<th>Warehouse manager</th><th>Stock</th>' + '<th>' + esc(t('common.actions')) + '</th>' +
         '</tr></thead><tbody id="warehouse-locations"></tbody></table></div></div>';
     var zoneSelect = document.getElementById('warehouse-zone');
     var plantSelect = document.getElementById('warehouse-plant');
@@ -6807,12 +6814,19 @@
         var owner = ownerLabels[warehouse.inventory_owner || 'unspecified'];
         return '<tr><td><strong>' + esc(warehouse.name) + '</strong><br><span class="muted">' +
           esc(warehouse.code) + '</span></td><td>' + esc(location(warehouse)) +
-          '</td><td>' + esc(owner) + '</td><td>' + esc(warehouse.contact_name || '—') + '</td><td>' + (items
+          '</td><td>' + esc(owner) + '</td><td>' + esc((warehouseLogistics(warehouse).contacts || [])
+            .map(warehouseContactName).filter(Boolean).join(', ') || '—') + '</td><td>' + (items
             ? '<details><summary>View stock</summary><ul>' + items + '</ul></details>'
             : esc(t('parts.noStock'))) + '</td>' +
-          (canManage ? '<td><button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
-            esc(t('common.edit')) + '</button></td>' : '') + '</tr>';
-      }).join('') || '<tr><td colspan="' + (canManage ? 6 : 5) + '"><div class="empty">No warehouses in this zone</div></td></tr>';
+          '<td><button class="btn btn-sm" data-warehouse-copy="' + esc(warehouse.id) + '">Copy details</button> ' +
+          (canManage ? '<button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
+            esc(t('common.edit')) + '</button>' : '') + '</td></tr>';
+      }).join('') || '<tr><td colspan="6"><div class="empty">No warehouses in this zone</div></td></tr>';
+      table.querySelectorAll('[data-warehouse-copy]').forEach(function (button) {
+        button.onclick = function () {
+          copyWarehouseDetails(warehouses.find(function (item) { return item.id === button.dataset.warehouseCopy; }));
+        };
+      });
       table.querySelectorAll('[data-warehouse-edit]').forEach(function (button) {
         button.onclick = function () {
           var warehouse = warehouses.find(function (item) { return item.id === button.dataset.warehouseEdit; });
@@ -8140,19 +8154,140 @@
     };
   }
 
+  var WAREHOUSE_ADDRESS_FIELDS = {
+    country: 'Country', city: 'City', street: 'Street or square', postcode: 'Postal code', province: 'Province / region'
+  };
+  var WAREHOUSE_CONTACT_FIELDS = {
+    first_name: 'First name', last_name: 'Last name', email: 'Email', mobile: 'Mobile phone'
+  };
+
+  function warehouseLogistics(warehouse) {
+    if (warehouse.logistics) return warehouse.logistics;
+    return {
+      address: { street: warehouse.address || '' },
+      contacts: warehouse.contact_name || warehouse.contact_email || warehouse.contact_phone
+        ? [{ first_name: warehouse.contact_name, email: warehouse.contact_email, mobile: warehouse.contact_phone }]
+        : []
+    };
+  }
+
+  function warehouseAddressLine(address) {
+    return [address.street, [address.postcode, address.city].filter(Boolean).join(' '),
+      address.province, address.country].filter(Boolean).join(', ');
+  }
+
+  function warehouseContactName(contact) {
+    return [contact.first_name, contact.last_name].filter(Boolean).join(' ');
+  }
+
+  function warehouseLogisticsForm(warehouse) {
+    var details = warehouseLogistics(warehouse);
+    function input(key, label, value, type, scope) {
+      return '<label class="field"><span>' + esc(label) + '</span><input type="' + type +
+        '" data-warehouse-' + scope + '="' + key + '" value="' + esc(value || '') + '"></label>';
+    }
+    function contactFields(contact) {
+      return '<fieldset class="warehouse-logistics__contact"><legend>Warehouse contact</legend>' +
+        '<div class="form-row">' + Object.keys(WAREHOUSE_CONTACT_FIELDS).map(function (key) {
+          var type = key === 'email' ? 'email' : key === 'mobile' ? 'tel' : 'text';
+          return input(key, WAREHOUSE_CONTACT_FIELDS[key], contact[key], type, 'contact');
+        }).join('') + '</div><button type="button" class="btn btn-sm" data-remove-warehouse-contact>Remove contact</button></fieldset>';
+    }
+    return '<fieldset class="warehouse-logistics"><legend>Warehouse address</legend><div class="form-row">' +
+      Object.keys(WAREHOUSE_ADDRESS_FIELDS).map(function (key) {
+        return input(key, WAREHOUSE_ADDRESS_FIELDS[key], (details.address || {})[key], 'text', 'address');
+      }).join('') + '</div></fieldset>' +
+      '<fieldset class="warehouse-logistics"><legend>Shipping and receiving</legend><div class="form-row">' +
+      input('shipping_hours', 'Dispatch hours', details.shipping_hours, 'text', 'hours') +
+      input('receiving_hours', 'Receiving hours', details.receiving_hours, 'text', 'hours') +
+      '</div></fieldset><div id="warehouse-contact-list">' +
+      ((details.contacts || []).length ? details.contacts : [{}]).map(contactFields).join('') +
+      '</div><template id="warehouse-contact-template">' + contactFields({}) + '</template>' +
+      '<button type="button" class="btn btn-sm" data-add-warehouse-contact>+ Add contact</button>';
+  }
+
+  function bindWarehouseLogisticsForm(container) {
+    container.onclick = function (event) {
+      if (event.target.closest('[data-add-warehouse-contact]')) {
+        var template = container.querySelector('#warehouse-contact-template');
+        var list = container.querySelector('#warehouse-contact-list');
+        list.append(template.content.cloneNode(true));
+        list.lastElementChild.querySelector('input').focus();
+      } else if (event.target.closest('[data-remove-warehouse-contact]')) {
+        event.target.closest('.warehouse-logistics__contact').remove();
+      }
+    };
+  }
+
+  function readWarehouseLogistics(container, requireContact) {
+    function read(scope, attribute) {
+      var fields = {};
+      scope.querySelectorAll('[data-warehouse-' + attribute + ']').forEach(function (field) {
+        if (!field.reportValidity()) throw new Error('Check the warehouse contact email address.');
+        fields[field.dataset['warehouse' + attribute[0].toUpperCase() + attribute.slice(1)]] = field.value.trim();
+      });
+      return fields;
+    }
+    var contacts = Array.from(container.querySelectorAll('.warehouse-logistics__contact'), function (row) {
+      return read(row, 'contact');
+    }).filter(function (row) { return Object.values(row).some(Boolean); });
+    if ((requireContact && !contacts.length) || contacts.some(function (contact) { return !warehouseContactName(contact); })) {
+      throw new Error('Enter a name for each warehouse contact.');
+    }
+    var address = read(container, 'address');
+    var primary = contacts[0] || {};
+    return {
+      logistics: Object.assign({ address: address, contacts: contacts }, read(container, 'hours')),
+      address: warehouseAddressLine(address) || null,
+      contact_name: warehouseContactName(primary) || null,
+      contact_email: primary.email || null,
+      contact_phone: primary.mobile || null
+    };
+  }
+
+  async function copyWarehouseDetails(warehouse) {
+    var details = warehouseLogistics(warehouse);
+    var address = warehouseAddressLine(details.address || {});
+    var contacts = (details.contacts || []).map(function (contact) {
+      return [warehouseContactName(contact), contact.email, contact.mobile].filter(Boolean).join(' · ');
+    }).filter(Boolean);
+    var content = [
+      [warehouse.name, warehouse.code].filter(Boolean).join(' · '),
+      address && 'Address: ' + address,
+      details.shipping_hours && 'Dispatch: ' + details.shipping_hours,
+      details.receiving_hours && 'Receiving: ' + details.receiving_hours,
+      contacts.length && 'Contacts:\n' + contacts.join('\n')
+    ].filter(Boolean).join('\n');
+    try {
+      await navigator.clipboard.writeText(content);
+      toast('Warehouse details copied', 'ok');
+    } catch (e) {
+      var close = openModal('Copy warehouse details',
+        '<textarea id="warehouse-copy-text" class="input" rows="8" readonly>' + esc(content) + '</textarea>',
+        '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>');
+      var area = document.getElementById('warehouse-copy-text');
+      area.focus();
+      area.select();
+      document.getElementById('m-cancel').onclick = close;
+    }
+  }
+
   function openSiteWarehouseSetup(site, warehouses, done) {
     var owners = { '': 'Select owner', longi: 'LONGi', customer: 'Customer' };
     var close = openModal(t('parts.newWarehouse'),
       '<div class="field"><label for="w-owner">Inventory owner</label><select id="w-owner">' +
         selectOptions(owners, '') + '</select></div>' +
-      '<div class="field"><label for="w-cname">Warehouse manager</label>' +
-        '<input type="text" id="w-cname" required autocomplete="off"></div>' +
+      (state.v21 ? '' : '<div class="field"><label for="w-cname">Warehouse manager</label>' +
+        '<input type="text" id="w-cname" required autocomplete="off"></div>') +
       '<dl class="kv"><dt>' + esc(t('parts.name')) + '</dt><dd id="w-auto-name"></dd>' +
         '<dt>' + esc(t('parts.code')) + '</dt><dd id="w-auto-code"></dd></dl>' +
-      '<p class="muted" id="w-existing-note" hidden></p>',
+      '<p class="muted" id="w-existing-note" hidden></p>' +
+        (state.v21 ? '<div id="warehouse-logistics-fields" hidden></div>' : ''),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save" disabled>' + esc(t('common.save')) + '</button>');
     var ownerSelect = document.getElementById('w-owner');
+    var logisticsFields = document.getElementById('warehouse-logistics-fields');
+    if (logisticsFields) bindWarehouseLogisticsForm(logisticsFields);
     var managerInput = document.getElementById('w-cname');
     var saveButton = document.getElementById('m-save');
     var note = document.getElementById('w-existing-note');
@@ -8164,32 +8299,37 @@
       existing = warehouses.find(function (warehouse) {
         return warehouse.created_from_project && warehouse.site_id === site.id && warehouse.inventory_owner === owner;
       });
-      managerInput.disabled = !owner;
-      managerInput.value = existing ? existing.contact_name || '' : '';
+      if (logisticsFields) {
+        logisticsFields.hidden = !owner;
+        logisticsFields.innerHTML = owner ? warehouseLogisticsForm(existing || { address: site.address }) : '';
+      } else {
+        managerInput.disabled = !owner;
+        managerInput.value = existing ? existing.contact_name || '' : '';
+      }
       codeOutput.textContent = existing ? existing.code : owner ? site.code + '-WH-' + owner.toUpperCase() : '—';
       nameOutput.textContent = existing ? existing.name : owner ? site.name + ' ' + owners[owner] + ' Warehouse' : '—';
       note.hidden = !existing;
-      note.textContent = existing ? 'This warehouse already exists. Save to update its manager.' : '';
-      saveButton.disabled = !owner || !managerInput.value.trim();
+      note.textContent = existing ? 'This warehouse already exists. Save to update its details.' : '';
+      saveButton.disabled = !owner || (!logisticsFields && !managerInput.value.trim());
     }
     ownerSelect.onchange = refreshWarehouseDetails;
-    managerInput.oninput = function () { saveButton.disabled = !ownerSelect.value || !managerInput.value.trim(); };
+    if (managerInput) managerInput.oninput = function () { saveButton.disabled = !ownerSelect.value || !managerInput.value.trim(); };
     document.getElementById('m-cancel').onclick = close;
     refreshWarehouseDetails();
     saveButton.onclick = async function () {
       var owner = ownerSelect.value;
-      var manager = managerInput.value.trim();
-      if (!owner || !manager) return;
+      if (!owner || (!logisticsFields && !managerInput.value.trim())) return;
       saveButton.disabled = true;
       ownerSelect.disabled = true;
-      managerInput.disabled = true;
+      if (managerInput) managerInput.disabled = true;
       try {
+        var details = logisticsFields ? readWarehouseLogistics(logisticsFields, true) : { contact_name: managerInput.value.trim() };
         var result = existing
-          ? await sb.from('warehouses').update({ contact_name: manager }).eq('id', existing.id).select('id').single()
-          : await sb.from('warehouses').insert({
+          ? await sb.from('warehouses').update(details).eq('id', existing.id).select('id').single()
+          : await sb.from('warehouses').insert(Object.assign({
               code: codeOutput.textContent, name: nameOutput.textContent, site_id: site.id, type: 'on_site',
-              inventory_owner: owner, created_from_project: true, contact_name: manager
-            });
+              inventory_owner: owner, created_from_project: true
+            }, details));
         if (result.error) throw result.error;
         close();
         toast(t('parts.warehouseSaved'), 'ok');
@@ -8198,7 +8338,7 @@
         apiError(error);
         saveButton.disabled = false;
         ownerSelect.disabled = false;
-        managerInput.disabled = false;
+        if (managerInput) managerInput.disabled = false;
       }
     };
   }
@@ -8241,6 +8381,7 @@
               esc(t('parts.whType.' + k)) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
+      (state.v21 ? '<div id="warehouse-logistics-fields">' + warehouseLogisticsForm(warehouse) + '</div>' :
       '<div class="field"><label>' + esc(t('parts.whAddress')) + '</label>' +
         '<input type="text" id="w-addr" value="' + esc(warehouse.address || '') + '"></div>' +
       '<div class="form-row">' +
@@ -8250,12 +8391,14 @@
           '<input type="text" id="w-cphone" value="' + esc(warehouse.contact_phone || '') + '"></div>' +
       '</div>' +
       '<div class="field"><label>' + esc(t('parts.contactEmail')) + '</label>' +
-        '<input type="text" id="w-cemail" value="' + esc(warehouse.contact_email || '') + '"></div>' +
+        '<input type="text" id="w-cemail" value="' + esc(warehouse.contact_email || '') + '"></div>' ) +
       '<div class="field"><label>' + esc(t('parts.deliveryNotes')) + '</label>' +
         '<textarea id="w-dnotes" style="height:52px">' + esc(warehouse.delivery_notes || '') + '</textarea></div>';
     var close = openModal(warehouse.id ? t('parts.editWarehouse') : t('parts.newWarehouse'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var logisticsFields = document.getElementById('warehouse-logistics-fields');
+    if (logisticsFields) bindWarehouseLogisticsForm(logisticsFields);
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -8266,11 +8409,13 @@
         var fields = { code: code, name: name,
                        parent_warehouse_id: document.getElementById('w-parent').value || null,
                        type: document.getElementById('w-type').value || null,
-                       address: document.getElementById('w-addr').value.trim() || null,
-                       contact_name: document.getElementById('w-cname').value.trim() || null,
-                       contact_phone: document.getElementById('w-cphone').value.trim() || null,
-                       contact_email: document.getElementById('w-cemail').value.trim() || null,
                        delivery_notes: document.getElementById('w-dnotes').value.trim() || null };
+        Object.assign(fields, logisticsFields ? readWarehouseLogistics(logisticsFields, false) : {
+          address: document.getElementById('w-addr').value.trim() || null,
+          contact_name: document.getElementById('w-cname').value.trim() || null,
+          contact_phone: document.getElementById('w-cphone').value.trim() || null,
+          contact_email: document.getElementById('w-cemail').value.trim() || null
+        });
         if (site) fields.site_id = site.id;
         var owner = document.getElementById('w-owner');
         var zone = document.getElementById('w-zone');
@@ -8867,6 +9012,8 @@
         '<span class="tcode">' + esc(w.code) + '</span><span class="tname">' + esc(w.name) + '</span>' +
         (pw ? '<span class="muted" style="font-size:12px">← ' + esc(pw.code) + '</span>' : '') +
         '<span class="grow"></span>' +
+        (L.can('part.view', state.profile.role) ? '<button class="btn btn-sm" data-site-warehouse-copy="' +
+          esc(w.id) + '">Copy details</button>' : '') +
         (canPartManage ? '<button class="btn btn-sm" data-whedit="' + w.id + '">' + esc(t('common.edit')) + '</button> ' +
           '<button class="btn btn-sm btn-danger" data-whdel="' + w.id + '">' + esc(t('common.delete')) + '</button>' : '') +
       '</div>';
@@ -9221,6 +9368,11 @@
       var cdel = document.getElementById('contract-del');
       if (cdel) cdel.onclick = function () { deleteContract(site, function () { render(); }); };
     }
+    view.querySelectorAll('[data-site-warehouse-copy]').forEach(function (button) {
+      button.onclick = function () {
+        copyWarehouseDetails(warehouses.find(function (warehouse) { return warehouse.id === button.dataset.siteWarehouseCopy; }));
+      };
+    });
     if (canPartManage) {
       var whNew = document.getElementById('wh-new');
       if (whNew) whNew.onclick = function () {
