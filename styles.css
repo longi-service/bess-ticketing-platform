@@ -888,14 +888,14 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   .project-node__actions .btn { min-height: 36px; }
 }
 
-.warehouse-logistics, .warehouse-logistics__contact {
+.warehouse-logistics, .warehouse-logistics__contact, .tracker-rule-group {
   min-width: 0;
   margin: 0 0 14px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
 }
-.warehouse-logistics legend, .warehouse-logistics__contact legend { font-weight: 600; padding-inline: 5px; }
+.warehouse-logistics legend, .warehouse-logistics__contact legend, .tracker-rule-group legend { font-weight: 600; padding-inline: 5px; }
 #warehouse-copy-text { width: 100%; }
 
 .workflow-trackers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

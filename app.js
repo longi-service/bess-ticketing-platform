@@ -467,6 +467,13 @@
         }
       } catch (e) {}
     }
+    state.v23 = false;
+    if (state.v22) {
+      try {
+        var trackerRuleProbe = await sb.rpc('workflow_tracker_config', { p_tracker: 'support', p_workflow: 'ci' });
+        state.v23 = !trackerRuleProbe.error;
+      } catch (e) {}
+    }
     /* v6.1: feature probe — groups exists only after migration_v6_1.
        New-column writes (contacts.group_name, contact_projects.role,
        sites.default_group_id, tickets.assigned_group_id, spare_parts
@@ -609,7 +616,9 @@
    * logic.js; falls back to the legacy fixed flow when nothing is loaded.
    */
   function ticketTransitions(ticket, role, ctx) {
-    var map = wfTransitions(ticket && ticket.workflow_key);
+    var config = trackerWorkflowConfig(ticket);
+    var map = config && Array.isArray(config.transition_edges)
+      ? L.buildTransitions(config.transition_edges) : wfTransitions(ticket && ticket.workflow_key);
     if (state.v22) {
       var states = wfStateList(ticket.workflow_key);
       return L.allowedTransitionsWf(map, ticket.status, role, ctx, true).filter(function (target) {
@@ -624,14 +633,25 @@
     return L.allowedTransitions(ticket.status, role, ctx);
   }
 
-  function ticketTrackerAllows(ticket, target) {
-    if (!state.v22) return true;
+  function trackerWorkflowConfig(ticket) {
     var tracker = trackerByKey(ticket.tracker);
     if (!tracker && Array.isArray(state.appSettings.trackers)) {
       tracker = state.appSettings.trackers.find(function (item) { return item.key === ticket.tracker; });
     }
-    return !tracker || tracker.workflow_key !== ticket.workflow_key ||
-      !Array.isArray(tracker.state_keys) || tracker.state_keys.includes(target);
+    return tracker && tracker.workflow_key === ticket.workflow_key ? tracker : null;
+  }
+
+  function trackerTransitionAllows(ticket, target) {
+    var config = trackerWorkflowConfig(ticket);
+    return !config || !Array.isArray(config.transition_edges) || config.transition_edges.some(function (edge) {
+      return edge.from_key === ticket.status && edge.to_key === target;
+    });
+  }
+
+  function ticketTrackerAllows(ticket, target) {
+    if (!state.v22) return true;
+    var tracker = trackerWorkflowConfig(ticket);
+    return !tracker || !Array.isArray(tracker.state_keys) || tracker.state_keys.includes(target);
   }
 
   function ticketStatusName(status, workflow) {
@@ -677,14 +697,26 @@
     return m;
   }
 
-  /**
-   * fieldsForTracker(tracker) — active custom fields bound to a tracker.
-   */
-  function fieldsForTracker(tracker) {
+  function fieldsForTicketState(ticket, status) {
     if (!state.v7) return [];
-    return state.customFields.filter(function (f) {
-      return (f.trackers || []).indexOf(tracker) !== -1;
+    var tracker = state.v23 ? trackerWorkflowConfig(ticket) : null;
+    var rules = (tracker && tracker.field_rules && tracker.field_rules[status]) || {};
+    return state.customFields.flatMap(function (field) {
+      var mode = Object.hasOwn(rules, field.key) ? rules[field.key] : null;
+      if (mode === 'hidden') return [];
+      if (mode) {
+        return [Object.assign({}, field, {
+          required: mode === 'required', required_states: [], depends_on: null, workflow_mode: mode
+        })];
+      }
+      return (field.trackers || []).includes(ticket.tracker) && L.fieldVisibleIn(field, status) ? [field] : [];
     });
+  }
+
+  function missingTrackerFields(ticket, status, values) {
+    return L.validateCustomValues(fieldsForTicketState(ticket, status).filter(function (field) {
+      return field.workflow_mode === 'required';
+    }), values, status).length > 0;
   }
 
   /** Role-aware base ticket query (RLS is the real filter; this trims noise).
@@ -2634,7 +2666,15 @@
               btn.disabled = false; return;
             }
           }
+          var transitionValues = null;
+          if (missingTrackerFields(ticket, to, ticket.custom_values)) {
+            transitionValues = await new Promise(function (resolve) {
+              promptCustomTicketValues(ticket, to, function (values) { resolve(values); }, function () { resolve(null); });
+            });
+            if (!transitionValues) { btn.disabled = false; return; }
+          }
           var patch = { status: to };
+          if (transitionValues) patch.custom_values = transitionValues;
           // v2: resolved_at is set when entering resolved OR pending_customer
           // (customer confirmation); cleared when rework starts.
           if (to === 'resolved' || to === 'pending_customer') {
@@ -2915,15 +2955,15 @@
   function renderCustomFieldValues(ticket) {
     var box = document.getElementById('cf-list');
     if (!box) return;
-    var fields = fieldsForTracker(ticket.tracker);
+    var values = ticket.custom_values || {};
+    var fields = fieldsForTicketState(ticket, ticket.status).filter(function (field) {
+      return L.fieldDepVisible(field, values);
+    });
     if (!fields.length) {
       box.innerHTML = '<div class="empty muted">—</div>';
       return;
     }
-    var values = ticket.custom_values || {};
-    box.innerHTML = '<dl class="kv">' + fields.filter(function (f) {
-      return L.fieldVisibleIn(f, ticket.status);
-    }).map(function (f) {
+    box.innerHTML = '<dl class="kv">' + fields.map(function (f) {
       var v = values[f.key];
       var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
       var disp;
@@ -2931,116 +2971,118 @@
       else if (f.type === 'checklist') disp = Array.isArray(v) ? esc(v.join(', ')) : '—';
       else if (f.type === 'signature') disp = v ? '✓' : '—';
       else disp = v == null || v === '' ? '—' : esc(String(v));
-      return '<dt>' + esc(label) + (f.required ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd>';
+      return '<dt>' + esc(label) + (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd>';
     }).join('') + '</dl>';
   }
 
-  /** v7.14: edit custom-field values (per tracker), validated by logic.js. */
-  function openCustomFieldsModal(ticket, done) {
-    var fields = fieldsForTracker(ticket.tracker).filter(function (f) {
-      return L.fieldVisibleIn(f, ticket.status);
-    });
-    var values = Object.assign({}, ticket.custom_values || {});
-    function fldHtml(f) {
-      var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
-      var v = values[f.key];
-      var opts = Array.isArray(f.options) ? f.options : [];
-      var inner;
-      switch (f.type) {
-        case 'textarea':
-          inner = '<textarea id="cf-' + f.key + '" style="height:70px">' + esc(v || '') + '</textarea>';
-          break;
-        case 'number':
-          inner = '<input type="number" step="any" id="cf-' + f.key + '" value="' + esc(v == null ? '' : v) + '">';
-          break;
-        case 'date':
-          inner = '<input type="date" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-          break;
-        case 'url':
-          inner = '<input type="url" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-          break;
-        case 'dropdown':
-          inner = '<select id="cf-' + f.key + '"><option value=""></option>' + opts.map(function (o) {
-            return '<option value="' + esc(o) + '"' + (String(v) === String(o) ? ' selected' : '') + '>' +
-              esc(o) + '</option>';
-          }).join('') + '</select>';
-          break;
-        case 'checkbox':
-          inner = '<input type="checkbox" id="cf-' + f.key + '"' + (v ? ' checked' : '') + '>';
-          break;
-        case 'checklist':
-          inner = opts.map(function (o) {
-            var on = Array.isArray(v) && v.indexOf(o) !== -1;
-            return '<label style="display:block;font-weight:normal"><input type="checkbox" class="cf-cl-' +
-              f.key + '" value="' + esc(o) + '"' + (on ? ' checked' : '') + '> ' + esc(o) + '</label>';
-          }).join('');
-          break;
-        case 'signature':
-          inner = '<input type="text" id="cf-' + f.key + '" placeholder="data:…" value="' +
-            esc(v ? '✓' : '') + '" disabled>';
-          break;
-        default:
-          inner = '<input type="text" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-      }
-      return '<div class="field" id="cfw-' + f.key + '"><label>' + esc(label) +
-        (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</label>' + inner + '</div>';
+  function customFieldInput(f, values, status, prefix) {
+    var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+    var v = values[f.key];
+    if (f.workflow_mode === 'readonly') {
+      return '<div class="field"><label>' + esc(label) + ' · Read-only</label><div>' +
+        esc(Array.isArray(v) ? v.join(', ') : v == null || v === '' ? '—' : String(v)) + '</div></div>';
     }
-    var body = fields.map(fldHtml).join('');
-    var close = openModal(t('cf.title'), body,
-      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
-    document.getElementById('m-cancel').onclick = close;
-    /* v8 (#23): field dependencies — re-evaluate visibility on every
-       input; a field whose dependency fails is not rendered at all. */
-    function collectCfValues() {
-      var out = Object.assign({}, values);
-      fields.forEach(function (f) {
-        var el = document.getElementById('cf-' + f.key);
-        if (f.type === 'checkbox') { if (el) out[f.key] = el.checked; }
-        else if (f.type === 'checklist') {
-          out[f.key] = Array.prototype.map.call(
-            document.querySelectorAll('.cf-cl-' + f.key + ':checked'),
-            function (x) { return x.value; });
-        } else if (f.type === 'signature') { /* unchanged here */ }
-        else if (el) out[f.key] = el.value;
+    var opts = Array.isArray(f.options) ? f.options : [];
+    var inner;
+    switch (f.type) {
+      case 'textarea':
+        inner = '<textarea id="' + prefix + 'cf-' + esc(f.key) + '" style="height:70px">' + esc(v == null ? '' : v) + '</textarea>';
+        break;
+      case 'number':
+        inner = '<input type="number" step="any" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'date':
+        inner = '<input type="date" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'url':
+        inner = '<input type="url" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'dropdown':
+        inner = '<select id="' + prefix + 'cf-' + esc(f.key) + '"><option value=""></option>' + opts.map(function (o) {
+          return '<option value="' + esc(o) + '"' + (String(v) === String(o) ? ' selected' : '') + '>' +
+            esc(o) + '</option>';
+        }).join('') + '</select>';
+        break;
+      case 'checkbox':
+        inner = '<input type="checkbox" id="' + prefix + 'cf-' + esc(f.key) + '"' + (v ? ' checked' : '') + '>';
+        break;
+      case 'checklist':
+        inner = opts.map(function (o) {
+          var on = Array.isArray(v) && v.indexOf(o) !== -1;
+          return '<label style="display:block;font-weight:normal"><input type="checkbox" class="' + prefix + 'cf-cl-' +
+            esc(f.key) + '" value="' + esc(o) + '"' + (on ? ' checked' : '') + '> ' + esc(o) + '</label>';
+        }).join('');
+        break;
+      case 'signature':
+        inner = '<input type="text" id="' + prefix + 'cf-' + esc(f.key) + '" placeholder="data:…" value="' +
+          esc(v ? '✓' : '') + '" disabled>';
+        break;
+      default:
+        inner = '<input type="text" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+    }
+    return '<div class="field" id="' + prefix + 'cfw-' + esc(f.key) + '"><label>' + esc(label) +
+      (L.fieldRequiredIn(f, status) ? '<span class="req">*</span>' : '') + '</label>' + inner + '</div>';
+  }
+
+  function bindCustomTicketInputs(container, fields, values, prefix) {
+    function read() {
+      var out = Object.assign({}, values || {});
+      fields.forEach(function (field) {
+        if (field.workflow_mode === 'readonly' || field.type === 'signature') return;
+        var wrapper = container.querySelector('#' + prefix + 'cfw-' + CSS.escape(field.key));
+        var input = wrapper && wrapper.querySelector('#' + prefix + 'cf-' + CSS.escape(field.key));
+        if (field.type === 'checklist' && wrapper) {
+          out[field.key] = Array.from(wrapper.querySelectorAll('input:checked'), function (entry) { return entry.value; });
+        } else if (input) {
+          out[field.key] = field.type === 'checkbox' ? input.checked : input.value.trim();
+        }
       });
       return out;
     }
-    function applyDeps() {
-      var cur = collectCfValues();
-      fields.forEach(function (f) {
-        var w = document.getElementById('cfw-' + f.key);
-        if (w) w.style.display = L.fieldDepVisible(f, cur) ? '' : 'none';
+    function refresh() {
+      var current = read();
+      fields.forEach(function (field) {
+        var wrapper = container.querySelector('#' + prefix + 'cfw-' + CSS.escape(field.key));
+        if (wrapper) wrapper.hidden = !L.fieldDepVisible(field, current);
       });
     }
-    fields.forEach(function (f) {
-      var el = document.getElementById('cf-' + f.key);
-      if (el) { el.addEventListener('change', applyDeps); el.addEventListener('input', applyDeps); }
-      document.querySelectorAll('.cf-cl-' + f.key).forEach(function (c) {
-        c.addEventListener('change', applyDeps);
-      });
-    });
-    applyDeps();
+    container.oninput = refresh;
+    container.onchange = refresh;
+    refresh();
+    return read;
+  }
+
+  function promptCustomTicketValues(ticket, status, onSave, onCancel) {
+    var fields = fieldsForTicketState(ticket, status);
+    var values = ticket.custom_values || {};
+    var close = openModal(t('cf.title'), '<div id="cf-editor">' + fields.map(function (field) {
+      return customFieldInput(field, values, status, '');
+    }).join('') + '</div>',
+    '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+    '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var read = bindCustomTicketInputs(document.getElementById('cf-editor'), fields, values, '');
+    var cancel = function () { close(); if (onCancel) onCancel(); };
+    document.getElementById('m-cancel').onclick = cancel;
+    document.getElementById('m-x').onclick = cancel;
+    document.getElementById('m-back').onclick = function (event) { if (event.target === this) cancel(); };
     document.getElementById('m-save').onclick = async function () {
-      var btn = this; btn.disabled = true;
+      this.disabled = true;
       try {
-        var out = Object.assign({}, values);
-        fields.forEach(function (f) {
-          if (f.type === 'checkbox') out[f.key] = document.getElementById('cf-' + f.key).checked;
-          else if (f.type === 'checklist') {
-            out[f.key] = Array.prototype.map.call(
-              document.querySelectorAll('.cf-cl-' + f.key + ':checked'),
-              function (el) { return el.value; });
-          } else if (f.type === 'signature') { /* unchanged here */ }
-          else out[f.key] = document.getElementById('cf-' + f.key).value;
-        });
-        var errs = L.validateCustomValues(fields, out, ticket.status);
-        if (errs.length) { toast(t('cf.invalid'), 'error'); btn.disabled = false; return; }
-        var r = await sb.from('tickets').update({ custom_values: out }).eq('id', ticket.id);
-        if (r.error) throw r.error;
-        close(); done();
-      } catch (e) { apiError(e); btn.disabled = false; }
+        var out = read();
+        if (L.validateCustomValues(fields, out, status).length) throw new Error(t('cf.invalid'));
+        await onSave(out);
+        close();
+      } catch (error) { apiError(error); this.disabled = false; }
     };
+  }
+
+  function openCustomFieldsModal(ticket, done) {
+    promptCustomTicketValues(ticket, ticket.status, async function (values) {
+      var result = await sb.from('tickets').update({ custom_values: values }).eq('id', ticket.id)
+        .eq('status', ticket.status).select('id').single();
+      if (result.error) throw result.error;
+      done();
+    });
   }
 
   /* v7.10: load child tickets (parent_ticket_id) + show their status. */
@@ -3244,7 +3286,10 @@
         if (engId) patch.assigned_to = engId;
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
-        if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned')) patch.status = 'assigned';
+        if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned') &&
+            trackerTransitionAllows(ticket, 'assigned') && !missingTrackerFields(ticket, 'assigned', ticket.custom_values)) {
+          patch.status = 'assigned';
+        }
         var r = await sb.from('tickets').update(patch).eq('id', ticket.id).select('id').single();
         if (r.error) throw r.error;
         /* v6.2 item 15: notify assignment (single event — the implied
@@ -3525,10 +3570,10 @@
         if (!sg.error && sg.data) imgUrls.push(sg.data.signedUrl);
       } catch (e) {}
     }
-    var cfFields = state.v7 ? (state.customFields || []).filter(function (f) {
-      return f.trackers && f.trackers.indexOf(ticket.tracker) !== -1 && f.is_active !== false;
-    }) : [];
     var cfVals = ticket.custom_values || {};
+    var cfFields = fieldsForTicketState(ticket, ticket.status).filter(function (field) {
+      return L.fieldDepVisible(field, cfVals);
+    });
     function row(k, v) {
       return '<tr><th style="width:200px">' + esc(k) + '</th><td>' + esc(v) + '</td></tr>';
     }
@@ -4077,6 +4122,7 @@
             '<div class="field span2"><label>' + esc(t('new.watchers')) + '</label>' +
             '<div id="nt-watchers" class="check-list"><span class="muted">' + esc(t('common.loading')) + '</span></div></div>'
           : '') +
+        (state.v23 ? '<div class="span2" id="nt-custom-fields"></div>' : '') +
         '<div class="form-actions span2">' +
           '<button type="submit" class="btn btn-primary" id="nt-submit">' + esc(t('common.create')) + '</button>' +
           '<button type="button" class="btn" id="nt-cancel">' + esc(t('common.cancel')) + '</button>' +
@@ -4160,6 +4206,25 @@
       }).join('');
       if (cur && list.some(function (tr) { return tr.key === cur; })) tsel.value = cur;
     }
+    var newFields = [];
+    var newFieldReader = null;
+    function refreshNewCustomFields() {
+      var container = document.getElementById('nt-custom-fields');
+      if (!container) return;
+      var trackerSelect = document.getElementById('nt-tracker');
+      var tracker = trackerSelect ? trackerSelect.value : 'support';
+      var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var workflow = L.resolveWorkflowKey(trackerByKey(tracker), selectedSite && selectedSite.segment, state.segments);
+      var previous = container.dataset.tracker === tracker && newFieldReader ? newFieldReader() : {};
+      container.dataset.tracker = tracker;
+      newFields = fieldsForTicketState({ tracker: tracker, workflow_key: workflow }, 'open');
+      container.innerHTML = newFields.map(function (field) {
+        return customFieldInput(field, previous, 'open', 'nt-');
+      }).join('');
+      newFieldReader = bindCustomTicketInputs(container, newFields, previous, 'nt-');
+    }
+    var ntTracker = document.getElementById('nt-tracker');
+    if (ntTracker) ntTracker.onchange = refreshNewCustomFields;
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
@@ -4183,6 +4248,7 @@
           ? t('sites.segment') + (lang === 'zh' ? '：' : ': ') + segmentLabel(st.segment) : '';
       }
       refreshTrackerOptions();
+      refreshNewCustomFields();
     }
     if (state.v15) {
       var initialSite = state.sites.find(function (site) { return site.id === siteSel.value; });
@@ -4279,6 +4345,11 @@
           /* v8 (#22): tracker binding wins, then segment binding. */
           insData.workflow_key = L.resolveWorkflowKey(
             trackerByKey(trackerVal), siteRow && siteRow.segment, state.segments);
+          if (newFieldReader && newFields.length) {
+            var values = newFieldReader();
+            if (L.validateCustomValues(newFields, values, 'open').length) throw new Error(t('cf.invalid'));
+            insData.custom_values = values;
+          }
           if (newTicketPrefill && newTicketPrefill.parentTicketId) {
             insData.parent_ticket_id = newTicketPrefill.parentTicketId;
           }
@@ -5790,6 +5861,8 @@
             out.push({
               key: key,
               state_keys: previous && previous.workflow_key === workflow ? previous.state_keys : undefined,
+              transition_edges: previous && previous.workflow_key === workflow ? previous.transition_edges : undefined,
+              field_rules: previous && previous.workflow_key === workflow ? previous.field_rules : undefined,
               name_en: view.querySelector('.tk-en[data-i="' + i + '"]').value.trim(),
               name_zh: view.querySelector('.tk-zh[data-i="' + i + '"]').value.trim(),
               prefix: view.querySelector('.tk-prefix[data-i="' + i + '"]').value.trim().toUpperCase(),
@@ -6014,11 +6087,100 @@
       '<div class="field"><label for="wf-tracker-workflow">Workflow</label><select id="wf-tracker-workflow">' +
         workflowOptions(selectedWorkflow) + '</select></div>' +
       '<fieldset class="check-list"><legend>States available in this tracker</legend>' +
-      '<div id="wf-tracker-states"></div></fieldset>',
+      '<div id="wf-tracker-states"></div></fieldset>' +
+      (state.v23 ? '<div id="wf-tracker-rules"></div>' : ''),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     var workflowSelect = document.getElementById('wf-tracker-workflow');
     var choices = document.getElementById('wf-tracker-states');
+    var rulesPanel = document.getElementById('wf-tracker-rules');
+    var configuration = { field_rules: {}, transition_edges: null };
+    function resetTrackerRules() {
+      if (!rulesPanel) return;
+      var sameWorkflow = workflowSelect.value === existing.workflow_key;
+      configuration.field_rules = sameWorkflow ? structuredClone(existing.field_rules || {}) : {};
+      configuration.transition_edges = sameWorkflow && Array.isArray(existing.transition_edges)
+        ? structuredClone(existing.transition_edges) : null;
+      rulesPanel.innerHTML =
+        '<fieldset class="tracker-rule-group"><legend>Tracker transitions</legend>' +
+        '<label><input id="wf-tracker-inherit" type="checkbox"' +
+          (configuration.transition_edges === null ? ' checked' : '') + '> Use workflow transitions</label>' +
+        '<div id="wf-tracker-edges" style="overflow-x:auto"></div></fieldset>' +
+        '<fieldset class="tracker-rule-group"><legend>Custom fields by state</legend>' +
+        '<div class="field"><label for="wf-field-state">State</label><select id="wf-field-state"></select></div>' +
+        '<div id="wf-field-rules"></div></fieldset>';
+      var inherit = document.getElementById('wf-tracker-inherit');
+      function drawEdges() {
+        var matrix = document.getElementById('wf-tracker-edges');
+        matrix.hidden = inherit.checked;
+        var states = selectedTrackerStates();
+        var edges = L.buildTransitions(configuration.transition_edges || []);
+        matrix.innerHTML = '<table class="tbl"><thead><tr><th>From / to</th>' +
+          states.map(function (row) { return '<th>' + esc(wfStateName(row)) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' + states.map(function (from) {
+            return '<tr><th>' + esc(wfStateName(from)) + '</th>' + states.map(function (to) {
+              if (from.key === to.key) return '<td>—</td>';
+              return '<td><input type="checkbox" aria-label="' + esc(wfStateName(from) + ' → ' + wfStateName(to)) +
+                '" data-tracker-edge-from="' + esc(from.key) + '" data-tracker-edge-to="' + esc(to.key) + '"' +
+                ((edges[from.key] || []).includes(to.key) ? ' checked' : '') + '></td>';
+            }).join('') + '</tr>';
+          }).join('') + '</tbody></table>';
+      }
+      inherit.onchange = function () {
+        if (inherit.checked) configuration.transition_edges = null;
+        else {
+          var source = wfTransitions(workflowSelect.value);
+          configuration.transition_edges = Object.keys(source).flatMap(function (from) {
+            return source[from].map(function (to) { return { from_key: from, to_key: to }; });
+          });
+        }
+        drawEdges();
+      };
+      rulesPanel.querySelector('#wf-tracker-edges').onchange = function (event) {
+        var from = event.target.dataset.trackerEdgeFrom;
+        var to = event.target.dataset.trackerEdgeTo;
+        if (!from || !to) return;
+        configuration.transition_edges = (configuration.transition_edges || []).filter(function (edge) {
+          return edge.from_key !== from || edge.to_key !== to;
+        });
+        if (event.target.checked) configuration.transition_edges.push({ from_key: from, to_key: to });
+      };
+      var stateSelect = document.getElementById('wf-field-state');
+      function drawFieldRules() {
+        var modes = { '': 'Default', required: 'Required', editable: 'Editable', readonly: 'Read-only', hidden: 'Hidden' };
+        var current = configuration.field_rules[stateSelect.value] || {};
+        var container = document.getElementById('wf-field-rules');
+        container.innerHTML = state.customFields.map(function (field) {
+          return '<div class="field"><label>' + esc(lang === 'zh' ? field.label_zh || field.label_en : field.label_en || field.key) +
+            '<select data-tracker-field="' + esc(field.key) + '">' +
+            selectOptions(field.type === 'signature' ? { '': 'Default', readonly: 'Read-only', hidden: 'Hidden' } : modes,
+              (Object.hasOwn(current, field.key) ? current[field.key] : '')) + '</select></label></div>';
+        }).join('') || '<p class="muted">Create a custom field on the Fields page first.</p>';
+        container.onchange = function (event) {
+          var key = event.target.dataset.trackerField;
+          if (!key) return;
+          var row = configuration.field_rules[stateSelect.value] || {};
+          if (event.target.value) row[key] = event.target.value;
+          else delete row[key];
+          configuration.field_rules[stateSelect.value] = row;
+        };
+      }
+      function drawSelectedStates() {
+        var selected = stateSelect.value;
+        stateSelect.innerHTML = selectOptions(Object.fromEntries(selectedTrackerStates().map(function (row) {
+          return [row.key, wfStateName(row)];
+        })), selected);
+        drawEdges();
+        drawFieldRules();
+      }
+      stateSelect.onchange = drawFieldRules;
+      choices.onchange = drawSelectedStates;
+      drawSelectedStates();
+    }
+    function selectedTrackerStates() {
+      var selected = new Set(Array.from(choices.querySelectorAll('input:checked'), function (input) { return input.value; }));
+      return wfStateList(workflowSelect.value).filter(function (row) { return selected.has(row.key); });
+    }
     function showStates() {
       var included = workflowSelect.value === existing.workflow_key ? existing.state_keys : null;
       choices.innerHTML = wfStateList(workflowSelect.value).map(function (stateRow) {
@@ -6026,6 +6188,7 @@
           (stateRow.key === 'open' || !included || included.includes(stateRow.key) ? ' checked' : '') +
           (stateRow.key === 'open' ? ' disabled' : '') + '> ' + esc(wfStateName(stateRow)) + '</label>';
       }).join('');
+      resetTrackerRules();
     }
     workflowSelect.onchange = showStates;
     showStates();
@@ -6042,6 +6205,12 @@
         workflow_key: workflowSelect.value,
         state_keys: Array.from(choices.querySelectorAll('input:checked'), function (input) { return input.value; })
       });
+      if (rulesPanel) {
+        row.transition_edges = configuration.transition_edges && configuration.transition_edges.filter(function (edge) {
+          return row.state_keys.includes(edge.from_key) && row.state_keys.includes(edge.to_key);
+        });
+        row.field_rules = configuration.field_rules;
+      }
       try {
         var result = await sb.rpc('save_workflow_tracker', { p_tracker: row });
         if (result.error) throw result.error;
