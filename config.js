@@ -1,13 +1,7 @@
-/* ============================================================================
- * config.js — deployment configuration for the BESS ticketing frontend.
- *
- * Replace SUPABASE_ANON_KEY with your Supabase project's PUBLISHABLE
- * (anon) key. It is safe to ship in a static frontend: row-level security
- * policies on the database are the real access control.
- *
- * NEVER put a service_role key here.
- * ========================================================================== */
+/* Massimo VERSION uses its own Supabase project.
+ * Configure this file with the sandbox project URL and publishable key.
+ */
 window.APP_CONFIG = {
-  SUPABASE_URL: "https://qewxlbfmoumodkncrvny.supabase.co",
-  SUPABASE_ANON_KEY: "sb_publishable_F_ftZdJ-TCVfE40wC0tmkA_FoCd46iL"
+  SUPABASE_URL: "",
+  SUPABASE_ANON_KEY: "PASTE_PUBLISHABLE_KEY_HERE"
 };
