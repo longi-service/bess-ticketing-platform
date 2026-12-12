@@ -1168,5 +1168,16 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
     L.elapsedHHMM(notified, null, Date.parse('2026-12-08T11:05:00Z')), '27:05');
   eq('elapsed time clamps a timestamp in the future', L.elapsedHHMM(notified, null, Date.parse('2026-12-07T07:59:00Z')), '00:00');
 }
+{
+  const flow = { open: ['checking_stock'], checking_stock: ['closed'] };
+  eq('custom configured state available to dispatcher',
+    L.allowedTransitionsWf(flow, 'open', 'dispatcher', {}, true), ['checking_stock']);
+  eq('custom configured state unavailable to unassigned engineer',
+    L.allowedTransitionsWf(flow, 'open', 'engineer', {}, true), []);
+  eq('configured custom state can close via dispatcher',
+    L.allowedTransitionsWf(flow, 'checking_stock', 'dispatcher', {}, true), ['closed']);
+  eq('configured custom state cannot bypass engineer close restrictions',
+    L.allowedTransitionsWf(flow, 'checking_stock', 'engineer', { isAssignee: true }, true), []);
+}
 console.log(`\nlogic.test.js: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('Failed:', failures.join(' | ')); process.exit(1); }

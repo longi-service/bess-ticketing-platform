@@ -897,3 +897,7 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 }
 .warehouse-logistics legend, .warehouse-logistics__contact legend { font-weight: 600; padding-inline: 5px; }
 #warehouse-copy-text { width: 100%; }
+
+.workflow-trackers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-drag { display: inline-block; cursor: grab; padding-inline: 5px; font-size: 16px; }
+.wf-drag:active { cursor: grabbing; }

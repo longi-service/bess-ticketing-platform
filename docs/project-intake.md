@@ -21,3 +21,7 @@ In **Warehouses**, use the zone filter to see LONGi stock by part, including sto
 Apply [migration v20](../migrations/migration_v20.sql) after v19 to create both LONGi and customer dedicated warehouses for one plant. In **Warehouses**, select a plant under **Plant total warehouse** to see its on-site stock in one view, with available stock by owner and a breakdown by physical warehouse. The plant total is calculated from existing stock records.
 
 Apply [migration v21](../migrations/migration_v21.sql) after v20. Warehouse records support a structured address, multiple contacts, and separate morning and afternoon opening hours, receiving hours, and forklift availability and capacity. **Copy details** formats them for email or ticket notes. Existing unstructured addresses and contacts remain visible and can be completed in **Edit warehouse**.
+
+## Configurable ticket workflows
+
+Apply [migration v22](../migrations/migration_v22.sql) after v21. In **Workflow**, create a workflow from scratch or copy an existing one. Add states and reorder them by dragging the handle or using the arrow buttons. The order controls display. The transition matrix controls which moves are allowed. Create a tracker in the same page, choose its workflow and select the states it uses. **Open** is required when a ticket is created. **Closed** keeps the standard closure rules. Tickets already created keep their assigned workflow.

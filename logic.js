@@ -1292,7 +1292,7 @@
    * status→target pair. Extracted from allowedTransitions so DB-driven
    * workflows reuse the identical role gating.
    */
-  function transitionRuleAllowed(status, to, role, ctx) {
+  function transitionRuleAllowed(status, to, role, ctx, configurable) {
     ctx = ctx || {};
     var isAssignee = !!ctx.isAssignee;
     var isCreator = !!ctx.isCreator;
@@ -1322,7 +1322,11 @@
       case 'pending_customer->in_progress': return role === 'admin' || role === 'dispatcher' ||
                                          ((role === 'engineer' || role === 'tech_manager') && isAssignee);
       case 'closed->open': return role === 'admin' || role === 'dispatcher' || role === 'pm';
-      default: return false;
+      default:
+        if (!configurable || status === 'closed') return false;
+        if (role === 'admin' || role === 'dispatcher') return true;
+        return (role === 'engineer' || role === 'tech_manager') && isAssignee &&
+          to !== 'closed' && to !== 'hq_approval' && status !== 'hq_approval';
     }
   }
 
@@ -1330,10 +1334,10 @@
    * allowedTransitionsWf(transMap, status, role, ctx) — allowedTransitions
    * against a DB-driven transition map (v7 configurable workflow).
    */
-  function allowedTransitionsWf(transMap, status, role, ctx) {
+  function allowedTransitionsWf(transMap, status, role, ctx, configurable) {
     var targets = (transMap && transMap[status]) || [];
     return targets.filter(function (to) {
-      return transitionRuleAllowed(status, to, role, ctx);
+      return transitionRuleAllowed(status, to, role, ctx, configurable);
     });
   }
 

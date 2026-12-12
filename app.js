@@ -456,6 +456,17 @@
         }
       } catch (e) { /* v7 features fall back to logic.js templates */ }
     }
+    state.v22 = false;
+    state.ticketWorkflows = [];
+    if (state.v7) {
+      try {
+        var workflowRegistry = await sb.from('ticket_workflows').select('key,name').order('name');
+        if (!workflowRegistry.error) {
+          state.v22 = true;
+          state.ticketWorkflows = workflowRegistry.data || [];
+        }
+      } catch (e) {}
+    }
     /* v6.1: feature probe — groups exists only after migration_v6_1.
        New-column writes (contacts.group_name, contact_projects.role,
        sites.default_group_id, tickets.assigned_group_id, spare_parts
@@ -492,7 +503,13 @@
        it affected admins exactly like dispatchers). */
     try {
       var sr = await sb.from('app_settings').select('*');
-      if (!sr.error) (sr.data || []).forEach(function (r) { state.appSettings[r.key] = r.value; });
+      if (!sr.error) (sr.data || []).forEach(function (r) {
+        var value = r.value;
+        if (r.key === 'trackers' && typeof value === 'string') {
+          try { value = JSON.parse(value); } catch (e) {}
+        }
+        state.appSettings[r.key] = value;
+      });
     } catch (e) { /* defaults apply */ }
     /* v8: dictionaries + tracker registry live in app_settings and merge
        over the logic.js defaults, so behavior is unchanged until an admin
@@ -577,6 +594,9 @@
     /* v8: any workflow key may be bound (tracker/segment settings); the
        legacy rule forced everything except 'utility' onto 'ci'. */
     var k = workflowKey || 'ci';
+    if (state.v22 && state.ticketWorkflows.some(function (workflow) { return workflow.key === k; })) {
+      return state.wfTrans[k] || {};
+    }
     if (state.v7 && state.wfTrans[k] && Object.keys(state.wfTrans[k]).length)
       return state.wfTrans[k];
     var tpl = L.WORKFLOW_TEMPLATES[k] || L.WORKFLOW_TEMPLATES.ci;
@@ -590,9 +610,41 @@
    */
   function ticketTransitions(ticket, role, ctx) {
     var map = wfTransitions(ticket && ticket.workflow_key);
+    if (state.v22) {
+      var states = wfStateList(ticket.workflow_key);
+      return L.allowedTransitionsWf(map, ticket.status, role, ctx, true).filter(function (target) {
+        return ticketTrackerAllows(ticket, target);
+      }).sort(function (a, b) {
+        return states.findIndex(function (item) { return item.key === a; }) -
+          states.findIndex(function (item) { return item.key === b; });
+      });
+    }
     if (map && Object.keys(map).length)
       return L.allowedTransitionsWf(map, ticket.status, role, ctx);
     return L.allowedTransitions(ticket.status, role, ctx);
+  }
+
+  function ticketTrackerAllows(ticket, target) {
+    if (!state.v22) return true;
+    var tracker = trackerByKey(ticket.tracker);
+    if (!tracker && Array.isArray(state.appSettings.trackers)) {
+      tracker = state.appSettings.trackers.find(function (item) { return item.key === ticket.tracker; });
+    }
+    return !tracker || tracker.workflow_key !== ticket.workflow_key ||
+      !Array.isArray(tracker.state_keys) || tracker.state_keys.includes(target);
+  }
+
+  function ticketStatusName(status, workflow) {
+    var label = t('status.' + status);
+    if (label !== 'status.' + status) return label;
+    var definition = (state.wfStates || []).find(function (item) {
+      return item.key === status && (!workflow || item.workflow_key === workflow);
+    });
+    return definition ? wfStateName(definition) : status;
+  }
+
+  function ticketStatusKeys() {
+    return Array.from(new Set(L.STATUSES.concat((state.wfStates || []).map(function (item) { return item.key; }))));
   }
 
   /**
@@ -785,7 +837,7 @@
       site_name: site ? (site.name || site.code || '') : '',
       actor_name: state.profile
         ? (state.profile.display_name || state.profile.email || '') : '',
-      status: ticket.status ? t('status.' + ticket.status) : '',
+      status: ticket.status ? ticketStatusName(ticket.status, ticket.workflow_key) : '',
       priority: ticket.priority ? t('priority.' + ticket.priority) : '',
       app_url: appBaseUrl() + '#/ticket/' + ticket.id
     };
@@ -1711,7 +1763,7 @@
 
   /* ---------------------------- ticket table ---------------------------- */
   function badge(cls, text) { return '<span class="badge ' + cls + '">' + esc(text) + '</span>'; }
-  function statusBadge(s) { return badge('status-' + s, t('status.' + s)); }
+  function statusBadge(s, workflow) { return badge('status-' + s, ticketStatusName(s, workflow)); }
   function priBadge(p) { return badge('pri-' + p, t('priority.' + p)); }
 
   /* v3 F3: tags — comma-separated input -> string array; pills renderer. */
@@ -1745,7 +1797,7 @@
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
         (state.v7 ? '<td>' + trackerBadge(x.tracker) + '</td>' : '') +
         '<td>' + esc(x.title) + '</td>' +
-        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status)) + '</td>' +
+        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -1767,7 +1819,7 @@
         (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
         '<td>' + esc(x.title) + '</td>' +
-        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status)) + '</td>' +
+        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -1963,7 +2015,7 @@
         '<div class="f search"><label>' + esc(t('common.search')) + '</label>' +
           '<input type="text" id="f-q" placeholder="' + esc(t('list.searchPh')) + '" value="' + esc(f.q) + '"></div>' +
         '<div class="f"><label>' + esc(t('list.filter.status')) + '</label>' +
-          '<select id="f-status">' + selectOpts(L.STATUSES, 'status.', f.status) + '</select></div>' +
+          '<select id="f-status">' + selectOptions(Object.assign({ '': t('common.all') }, Object.fromEntries(ticketStatusKeys().map(function (status) { return [status, ticketStatusName(status)]; }))), f.status) + '</select></div>' +
         /* v7.7: tracker filter */
         (state.v7
           ? '<div class="f"><label>' + esc(t('tickets.tracker')) + '</label>' +
@@ -2299,7 +2351,7 @@
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
-        (inboxTicket ? badge('status-open', 'NEW') : statusBadge(ticket.status)) + priBadge(ticket.priority) +
+        (inboxTicket ? badge('status-open', 'NEW') : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
         badge('status-open', sourceLabel(ticket.source)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
@@ -2441,7 +2493,7 @@
           ? '<div class="card"><h2>' + esc(t('detail.transitions')) + '</h2>' +
             '<div class="status-btns">' + transitions.map(function (to) {
               return '<button class="btn btn-sm" data-transition="' + to + '">' +
-                esc(t('detail.transition.to')) + ' “' + esc(t('status.' + to)) + '”</button>';
+                esc(t('detail.transition.to')) + ' “' + esc(ticketStatusName(to, ticket.workflow_key)) + '”</button>';
             }).join('') + '</div></div>'
           : '') +
         '<div class="card"><h2>' + esc(t('detail.timeline')) + '</h2><ul class="timeline" id="timeline"></ul></div>' +
@@ -3192,7 +3244,7 @@
         if (engId) patch.assigned_to = engId;
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
-        if (ticket.status === 'open') patch.status = 'assigned';
+        if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned')) patch.status = 'assigned';
         var r = await sb.from('tickets').update(patch).eq('id', ticket.id).select('id').single();
         if (r.error) throw r.error;
         /* v6.2 item 15: notify assignment (single event — the implied
@@ -3486,7 +3538,7 @@
       '<h2>' + esc(ticket.title) + '</h2>' +
       '<table><tbody>' +
         row(t('detail.site'), siteLabel(ticket.site_id)) +
-        row(t('common.status'), t('status.' + ticket.status)) +
+        row(t('common.status'), ticketStatusName(ticket.status, ticket.workflow_key)) +
         row(t('common.priority'), t('priority.' + ticket.priority)) +
         row(t('detail.source'), sourceLabel(ticket.source)) +
         row(t('detail.assignee'), displayName(ticket.assigned_to)) +
@@ -5602,13 +5654,13 @@
    * tracker binds a status workflow and the custom fields already
    * bind per tracker on the Fields page. */
   async function viewSettings(view) {
-    var wfKeys = ['ci', 'utility'];
+    var wfKeys = state.v22 ? state.ticketWorkflows.map(function (row) { return row.key; }) : ['ci', 'utility'];
     (state.wfStates || []).forEach(function (s) {
       if (wfKeys.indexOf(s.workflow_key) === -1) wfKeys.push(s.workflow_key);
     });
     function wfOptions(sel) {
       return '<option value="">' + esc(t('common.none')) + '</option>' + wfKeys.map(function (k) {
-        return '<option value="' + esc(k) + '"' + (sel === k ? ' selected' : '') + '>' + esc(k) + '</option>';
+        return '<option value="' + esc(k) + '"' + (sel === k ? ' selected' : '') + '>' + esc(state.v22 ? state.ticketWorkflows.find(function (row) { return row.key === k; })?.name || k : k) + '</option>';
       }).join('');
     }
     function dictRows(kind, items, withWorkflow) {
@@ -5733,8 +5785,11 @@
             var i = inp.getAttribute('data-i');
             var key = inp.value.trim();
             if (!key) return;
+            var previous = trackerByKey(key);
+            var workflow = view.querySelector('.tk-wf[data-i="' + i + '"]').value || '';
             out.push({
               key: key,
+              state_keys: previous && previous.workflow_key === workflow ? previous.state_keys : undefined,
               name_en: view.querySelector('.tk-en[data-i="' + i + '"]').value.trim(),
               name_zh: view.querySelector('.tk-zh[data-i="' + i + '"]').value.trim(),
               prefix: view.querySelector('.tk-prefix[data-i="' + i + '"]').value.trim().toUpperCase(),
@@ -5916,17 +5971,101 @@
     };
   }
 
+  function workflowOptions(selected, first) {
+    var options = first ? { '': first } : {};
+    (state.ticketWorkflows || []).forEach(function (workflow) { options[workflow.key] = workflow.name; });
+    return selectOptions(options, selected);
+  }
+
+  function openWorkflowCreate(view) {
+    var close = openModal('New workflow',
+      '<div class="field"><label for="wf-new-name">Workflow name</label><input id="wf-new-name"></div>' +
+      '<div class="field"><label for="wf-new-template">Start from</label><select id="wf-new-template">' +
+      workflowOptions('', 'Blank workflow') + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('wf-new-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      var key = 'wf_' + crypto.randomUUID().replace(/-/g, '');
+      try {
+        var result = await sb.rpc('create_ticket_workflow', {
+          p_key: key, p_name: name, p_template: document.getElementById('wf-new-template').value || null
+        });
+        if (result.error) throw result.error;
+        viewWorkflow._wf = key;
+        await loadReferenceData();
+        close();
+        viewWorkflow(view);
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function openWorkflowTracker(view, tracker, currentWorkflow) {
+    var existing = tracker || {};
+    var selectedWorkflow = existing.workflow_key || currentWorkflow;
+    var close = openModal(tracker ? 'Edit tracker workflow' : 'New tracker',
+      '<div class="form-row"><div class="field"><label for="wf-tracker-name">Tracker name</label>' +
+        '<input id="wf-tracker-name" value="' + esc(existing.name_en || '') + '"></div>' +
+      '<div class="field"><label for="wf-tracker-prefix">Ticket prefix</label>' +
+        '<input id="wf-tracker-prefix" value="' + esc(existing.prefix || '') + '"></div></div>' +
+      '<div class="field"><label for="wf-tracker-workflow">Workflow</label><select id="wf-tracker-workflow">' +
+        workflowOptions(selectedWorkflow) + '</select></div>' +
+      '<fieldset class="check-list"><legend>States available in this tracker</legend>' +
+      '<div id="wf-tracker-states"></div></fieldset>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var workflowSelect = document.getElementById('wf-tracker-workflow');
+    var choices = document.getElementById('wf-tracker-states');
+    function showStates() {
+      var included = workflowSelect.value === existing.workflow_key ? existing.state_keys : null;
+      choices.innerHTML = wfStateList(workflowSelect.value).map(function (stateRow) {
+        return '<label><input type="checkbox" value="' + esc(stateRow.key) + '"' +
+          (stateRow.key === 'open' || !included || included.includes(stateRow.key) ? ' checked' : '') +
+          (stateRow.key === 'open' ? ' disabled' : '') + '> ' + esc(wfStateName(stateRow)) + '</label>';
+      }).join('');
+    }
+    workflowSelect.onchange = showStates;
+    showStates();
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('wf-tracker-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      var generatedPrefix = name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'TRK';
+      var key = existing.key || 'tr_' + crypto.randomUUID().replace(/-/g, '');
+      var row = Object.assign({ color: '#4f8ef7', is_active: true }, existing, {
+        key: key, name_en: name, name_zh: existing.name_zh || name,
+        prefix: document.getElementById('wf-tracker-prefix').value.trim().toUpperCase() || generatedPrefix,
+        workflow_key: workflowSelect.value,
+        state_keys: Array.from(choices.querySelectorAll('input:checked'), function (input) { return input.value; })
+      });
+      try {
+        var result = await sb.rpc('save_workflow_tracker', { p_tracker: row });
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        viewWorkflow(view);
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
   async function viewWorkflow(view) {
     if (!state.v7) {
       view.innerHTML = '<div class="page"><div class="inline-err">migration_v7 required</div></div>';
       return;
     }
+    var workflows = state.v22 ? state.ticketWorkflows : Object.keys(L.WORKFLOW_TEMPLATES).map(function (key) {
+      return { key: key, name: t('workflow.template.' + key) };
+    });
     var wfKey = viewWorkflow._wf || 'ci';
+    if (!workflows.some(function (workflow) { return workflow.key === wfKey; })) wfKey = 'ci';
     var states = wfStateList(wfKey);
     var map = wfTransitions(wfKey);
-    var tpl = L.WORKFLOW_TEMPLATES[wfKey];
     var matHtml = states.map(function (fs) {
-      return '<tr><td><b>' + esc(wfStateName(fs.key)) + '</b><div class="muted" style="font-size:11px">' +
+      return '<tr><td><b>' + esc(wfStateName(fs)) + '</b><div class="muted" style="font-size:11px">' +
         esc(fs.key) + '</div></td>' + states.map(function (ts) {
         if (fs.key === ts.key) return '<td class="muted" style="text-align:center">—</td>';
         var on = map[fs.key] && map[fs.key].indexOf(ts.key) !== -1;
@@ -5935,26 +6074,41 @@
       }).join('') + '</tr>';
     }).join('');
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('workflow.title')) + '</h1></div>' +
-      '<p class="muted">' + esc(t('workflow.sub')) + '</p>' +
-      '<div class="tabs">' + Object.keys(L.WORKFLOW_TEMPLATES).map(function (k) {
-        return '<button data-wf="' + k + '"' + (wfKey === k ? ' class="active"' : '') + '>' +
-          esc(t('workflow.template.' + k)) + '</button>';
-      }).join('') + '</div>' +
+      '<div class="page-head projects-header"><h1>' + esc(t('workflow.title')) + '</h1>' +
+        (state.v22 ? '<div class="projects-header__actions"><button class="btn" id="wf-new">+ New workflow</button>' +
+          '<button class="btn btn-primary" id="wf-tracker-new">+ New tracker</button></div>' : '') + '</div>' +
+      '<div class="field"><label for="wf-select">Workflow</label><select id="wf-select">' +
+        selectOptions(Object.fromEntries(workflows.map(function (workflow) { return [workflow.key, workflow.name]; })), wfKey) +
+      '</select></div>' +
+      (state.v22 ? '<div class="card"><h2>Trackers</h2><div class="workflow-trackers">' +
+        state.trackers.map(function (tracker) {
+          var binding = workflows.find(function (workflow) { return workflow.key === tracker.workflow_key; });
+          return '<button class="btn btn-sm" data-wf-tracker="' + esc(tracker.key) + '">' +
+            esc(trackerName(tracker.key)) + '<span class="muted">' + esc(binding ? binding.name : 'Project default') +
+            '</span></button>';
+        }).join('') + '</div></div>' : '') +
       '<div class="card"><div class="page-head"><h2>' + esc(t('workflow.states')) + '</h2>' +
         '<button class="btn btn-primary btn-sm" id="wf-state-new">+ ' + esc(t('workflow.newState')) + '</button></div>' +
       '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
         '<th>' + esc(t('workflow.key')) + '</th><th>' + esc(t('workflow.labelEn')) + '</th>' +
         '<th>' + esc(t('workflow.labelZh')) + '</th><th>' + esc(t('workflow.isTerminal')) + '</th>' +
         '<th>' + esc(t('workflow.color')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
-      '</tr></thead><tbody>' + states.map(function (s) {
-        return '<tr><td><b>' + esc(s.key) + '</b></td><td>' + esc(s.label_en || '—') + '</td>' +
-          '<td>' + esc(s.label_zh || '—') + '</td>' +
-          '<td>' + (s.is_terminal ? '✓' : '—') + '</td>' +
-          '<td><span class="badge" style="background:' + (s.color || '#eef1f4') + '22">&nbsp;</span> ' +
-            esc(s.color || '—') + '</td>' +
-          '<td><button class="btn btn-sm" data-wfedit="' + esc(s.key) + '">' + esc(t('common.edit')) + '</button> ' +
-          '<button class="btn btn-sm btn-danger" data-wfdel="' + esc(s.key) + '">' + esc(t('common.delete')) + '</button></td></tr>';
+      '</tr></thead><tbody>' + states.map(function (s, index) {
+        return '<tr data-wf-state="' + esc(s.key) + '"><td>' +
+          (state.v22 ? '<span class="wf-drag" draggable="true" data-wf-drag="' + esc(s.key) + '" title="Drag to reorder">⠿</span> ' : '') +
+          '<b>' + esc(s.key) + '</b></td><td>' + esc(s.name_en || '—') + '</td>' +
+          '<td>' + esc(s.name_zh || '—') + '</td>' +
+          '<td>' + (s.kind === 'end' ? '✓' : '—') + '</td>' +
+          '<td><input type="color" disabled value="' + esc(s.color_bg || '#f1f5f9') + '" aria-label="State color"></td>' +
+          '<td><div class="workflow-trackers">' + (state.v22
+            ? '<button class="btn btn-sm" data-wf-up="' + index + '" aria-label="Move ' + esc(s.name_en) + ' up"' +
+              (index === 0 ? ' disabled' : '') + '>↑</button>' +
+              '<button class="btn btn-sm" data-wf-down="' + index + '" aria-label="Move ' + esc(s.name_en) + ' down"' +
+              (index === states.length - 1 ? ' disabled' : '') + '>↓</button>'
+            : '') +
+          '<button class="btn btn-sm" data-wfedit="' + esc(s.key) + '">' + esc(t('common.edit')) + '</button>' +
+          (s.key !== 'open' ? '<button class="btn btn-sm btn-danger" data-wfdel="' + esc(s.key) + '">' +
+            esc(t('common.delete')) + '</button>' : '') + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>' +
       '<div class="card"><h2>' + esc(t('workflow.matrix')) + '</h2>' +
       '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('workflow.fromTo')) + '</th>' +
@@ -5962,9 +6116,52 @@
       '</tr></thead><tbody>' + matHtml + '</tbody></table></div>' +
       '<div style="margin-top:10px"><button class="btn btn-primary" id="wf-save">' +
         esc(t('workflow.saveMatrix')) + '</button></div></div>';
-    view.querySelectorAll('[data-wf]').forEach(function (b) {
-      b.onclick = function () { viewWorkflow._wf = b.getAttribute('data-wf'); viewWorkflow(view); };
-    });
+    document.getElementById('wf-select').onchange = function () { viewWorkflow._wf = this.value; viewWorkflow(view); };
+    if (state.v22) {
+      document.getElementById('wf-new').onclick = function () { openWorkflowCreate(view); };
+      document.getElementById('wf-tracker-new').onclick = function () { openWorkflowTracker(view, null, wfKey); };
+      view.querySelectorAll('[data-wf-tracker]').forEach(function (button) {
+        button.onclick = function () { openWorkflowTracker(view, trackerByKey(button.dataset.wfTracker), wfKey); };
+      });
+      var reordering = false;
+      async function moveState(from, to) {
+        if (from === to || reordering || from < 0 || to < 0 || to >= states.length) return;
+        reordering = true;
+        var keys = states.map(function (item) { return item.key; });
+        keys.splice(to, 0, keys.splice(from, 1)[0]);
+        try {
+          var result = await sb.rpc('save_ticket_workflow_order', { p_workflow: wfKey, p_states: keys });
+          if (result.error) throw result.error;
+          await loadReferenceData();
+          if (view.isConnected) viewWorkflow(view);
+        } catch (error) { apiError(error); }
+        reordering = false;
+      }
+      view.querySelectorAll('[data-wf-up], [data-wf-down]').forEach(function (button) {
+        button.onclick = function () {
+          var up = button.hasAttribute('data-wf-up');
+          var index = Number(up ? button.dataset.wfUp : button.dataset.wfDown);
+          moveState(index, index + (up ? -1 : 1));
+        };
+      });
+      view.querySelectorAll('[data-wf-drag]').forEach(function (handle) {
+        handle.ondragstart = function (event) {
+          event.dataTransfer.setData('text/plain', handle.dataset.wfDrag);
+          event.dataTransfer.effectAllowed = 'move';
+        };
+      });
+      view.querySelectorAll('[data-wf-state]').forEach(function (row, index) {
+        row.ondragover = function (event) { event.preventDefault(); };
+        row.ondrop = function (event) {
+          event.preventDefault();
+          var from = states.findIndex(function (item) { return item.key === event.dataTransfer.getData('text/plain'); });
+          if (from < 0) return;
+          var rect = row.getBoundingClientRect();
+          var target = index + (event.clientY >= rect.top + rect.height / 2 ? 1 : 0);
+          moveState(from, target > from ? target - 1 : target);
+        };
+      });
+    }
     document.getElementById('wf-state-new').onclick = function () {
       openWfStateModal(wfKey, null, function () { loadReferenceData().then(function () { viewWorkflow(view); }); });
     };
@@ -5988,13 +6185,18 @@
       try {
         var edges = [];
         view.querySelectorAll('.wf-edge:checked').forEach(function (el) {
-          edges.push({ workflow_key: wfKey, from_state: el.getAttribute('data-from'), to_state: el.getAttribute('data-to') });
+          edges.push({ workflow_key: wfKey, from_key: el.getAttribute('data-from'), to_key: el.getAttribute('data-to') });
         });
-        var del = await sb.from('workflow_transitions').delete().eq('workflow_key', wfKey);
-        if (del.error) throw del.error;
-        if (edges.length) {
-          var ins = await sb.from('workflow_transitions').insert(edges);
-          if (ins.error) throw ins.error;
+        if (state.v22) {
+          var result = await sb.rpc('save_ticket_workflow_edges', { p_workflow: wfKey, p_edges: edges });
+          if (result.error) throw result.error;
+        } else {
+          var del = await sb.from('workflow_transitions').delete().eq('workflow_key', wfKey);
+          if (del.error) throw del.error;
+          if (edges.length) {
+            var ins = await sb.from('workflow_transitions').insert(edges);
+            if (ins.error) throw ins.error;
+          }
         }
         toast(t('workflow.matrixSaved'), 'ok');
         await loadReferenceData(); viewWorkflow(view);
@@ -6009,14 +6211,12 @@
         '<input type="text" id="' + id + '" value="' + esc(val || '') + '"></div>';
     }
     var body = fld('wfs-key', t('workflow.key'), st.key) +
-      fld('wfs-len', t('workflow.labelEn'), st.label_en) +
-      fld('wfs-lzh', t('workflow.labelZh'), st.label_zh) +
+      fld('wfs-len', t('workflow.labelEn'), st.name_en) +
+      fld('wfs-lzh', t('workflow.labelZh'), st.name_zh) +
       '<div class="field"><label>' + esc(t('workflow.color')) + '</label>' +
-        '<input type="color" id="wfs-color" value="' + esc(st.color || '#64748b') + '"></div>' +
-      '<div class="field"><label style="font-weight:normal"><input type="checkbox" id="wfs-term"' +
-        (st.is_terminal ? ' checked' : '') + '> ' + esc(t('workflow.isTerminal')) + '</label></div>' +
+        '<input type="color" id="wfs-color" value="' + esc(st.color_bg || '#64748b') + '"></div>' +
       '<div class="field"><label>' + esc(t('workflow.sortOrder')) + '</label>' +
-        '<input type="number" id="wfs-sort" value="' + esc(st.sort_order != null ? st.sort_order : 0) + '"></div>';
+        '<input type="number" id="wfs-sort" value="' + esc(st.sort != null ? st.sort : Math.max(0, ...wfStateList(wfKey).map(function (item) { return item.sort; })) + 10) + '"></div>';
     var close = openModal(t('workflow.newState'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
@@ -6028,13 +6228,16 @@
         var row = {
           workflow_key: wfKey,
           key: document.getElementById('wfs-key').value.trim(),
-          label_en: document.getElementById('wfs-len').value.trim() || null,
-          label_zh: document.getElementById('wfs-lzh').value.trim() || null,
-          color: document.getElementById('wfs-color').value || null,
-          is_terminal: document.getElementById('wfs-term').checked,
-          sort_order: Number(document.getElementById('wfs-sort').value) || 0
+          name_en: document.getElementById('wfs-len').value.trim(),
+          name_zh: document.getElementById('wfs-lzh').value.trim(),
+          color_bg: document.getElementById('wfs-color').value,
+          kind: st.kind || (document.getElementById('wfs-key').value.trim() === 'closed' ? 'end' : 'normal'),
+          sort: Number(document.getElementById('wfs-sort').value) || 0
         };
-        if (!row.key) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
+        if (!/^[a-z][a-z0-9_]*$/.test(row.key) || !row.name_en) {
+          throw new Error('Enter a state name and a key such as awaiting_parts.');
+        }
+        row.name_zh = row.name_zh || row.name_en;
         var r = st.key
           ? await sb.from('workflow_states').update(row).eq('workflow_key', wfKey).eq('key', st.key)
           : await sb.from('workflow_states').insert(row);
@@ -9353,7 +9556,8 @@
           var ins = await sb.from('tickets').insert({
             title: t('tracker.maintenance') + ' — ' + site.code + ' ' + plan[mi].slice(0, 7),
             description: '', status: 'open', priority: 'medium', source: 'internal_discovery',
-            tracker: 'maintenance', workflow_key: site.segment === 'utility' ? 'utility' : 'ci',
+            tracker: 'maintenance',
+            workflow_key: L.resolveWorkflowKey(trackerByKey('maintenance'), site.segment, state.segments),
             site_id: site.id, planned_date: plan[mi], custom_values: cv,
             created_by: state.profile.id, is_ltsa: !!(c9 && L.isContractActive(c9))
           });
