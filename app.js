@@ -467,6 +467,11 @@
         }
       } catch (e) {}
     }
+    state.v24 = false;
+    try {
+      var operationsProbe = await sb.from('ticket_mail_messages').select('id', { head: true });
+      state.v24 = !operationsProbe.error;
+    } catch (e) {}
     state.v23 = false;
     if (state.v22) {
       try {
@@ -1027,7 +1032,7 @@
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
@@ -1074,6 +1079,7 @@
       else if (route.name === 'planning') { if (guard('plan.view')) await viewPlanning(view); }
       else if (route.name === 'calendar') { if (guard('plan.view')) await viewCalendar(view); }
       else if (route.name === 'site') { if (guard('site.view')) await viewSiteDetail(view, route.id); }
+      else if (route.name === 'contracts') { if (guard('site.view')) viewContracts(view); }
       else if (route.name === 'users') { if (guard('user.manage')) await viewUsers(view); }
       else if (route.name === 'sites') { if (guard('site.view')) await viewSites(view); }
       else if (route.name === 'contacts') { if (guard('contact.manage')) await viewContacts(view); }
@@ -1115,9 +1121,10 @@
       ] },
       { title: t('nav.group.manage'), links: [
         { id: 'sites',     href: '#/sites',     label: t('nav.sites'),     perm: 'site.view' },
+        { id: 'contracts', href: '#/contracts', label: 'LTSA Contracts', perm: 'site.view' },
         { id: 'contacts',  href: '#/contacts',  label: t('nav.contacts'),  perm: 'contact.manage' },
         /* v6.1: support groups (dispatch rules per Massimo) */
-        { id: 'groups',    href: '#/groups',    label: t('nav.groups'),    perm: 'group.manage' },
+        { id: 'groups',    href: '#/groups',    label: 'Engineers & Teams', perm: 'group.manage' },
         /* v6.2: email notifications admin (item 15) */
         { id: 'email',     href: '#/email',     label: t('nav.email'),     perm: 'email.manage' },
         { id: 'workflow',  href: '#/workflow',  label: t('nav.workflow'),  perm: 'workflow.manage' },
@@ -2647,6 +2654,7 @@
           '<div class="form-actions" style="margin-top:0"><button class="btn btn-primary btn-sm" id="comment-post">' +
             esc(t('detail.comments.post')) + '</button></div>' +
         '</div>' +
+        (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
       '</div>' +
       '<div>' + // right column: facts rail
         '<div class="card"><h2>' + esc(t('common.details')) + '</h2>' +
@@ -2973,6 +2981,7 @@
     /* v7.11: service reports + v7.14 custom fields */
     if (!isCustomer && state.v7) loadServiceReports(ticket);
     if (state.v7) renderCustomFieldValues(ticket);
+    if (state.v24 && !isCustomer) await renderTicketMail(ticket);
     var cfBtn = document.getElementById('cf-edit-btn');
     if (cfBtn) cfBtn.onclick = function () { openCustomFieldsModal(ticket, function () { render(); }); };
     var ruBtn = document.getElementById('report-upload-btn');
@@ -4566,6 +4575,226 @@
   }
 
   /* --------------------------- user management -------------------------- */
+  function viewContracts(view) {
+    var canEdit = L.can('contract.manage', state.profile.role);
+    var sites = state.sites.filter(function (site) {
+      return !site.is_inbox && (site.support_type === 'ltsa' || state.contracts[site.id]);
+    });
+    view.innerHTML = '<div class="page-head"><h1>LTSA Contracts</h1>' +
+      (canEdit && state.v15 ? '<button class="btn btn-primary" id="new-ltsa-project">New LTSA project</button>' : '') + '</div>' +
+      (sites.map(function (site) {
+        var c = state.contracts[site.id];
+        var details = c ? [c.contract_reference, c.contract_counterparty, c.valid_from, c.valid_to, c.coverage].filter(Boolean).join(' · ') : 'Contract terms pending';
+        return '<section class="card"><h2><a href="#/site/' + site.id + '">' + esc(site.name) +
+          '</a></h2><p>' + esc(details || 'Contract registered') + '</p>' +
+          (canEdit ? '<button class="btn" data-contract="' + site.id + '">' +
+            (c ? 'Edit terms' : 'Set up contract') + '</button>' : '') + '</section>';
+      }).join('') || '<div class="empty">Create an LTSA plant under Projects to set up its contract here.</div>');
+    var newProject = document.getElementById('new-ltsa-project');
+    if (newProject) newProject.onclick = function () {
+      openSiteModal({ support_type: 'ltsa' }, function () { viewContracts(view); }, true);
+    };
+    view.querySelectorAll('[data-contract]').forEach(function (b) {
+      b.onclick = function () {
+        var site = sites.find(function (s) { return s.id === b.dataset.contract; });
+        openContractModal(site, state.contracts[site.id], function () { viewContracts(view); });
+      };
+    });
+  }
+
+  async function openOperationsAssignments(user) {
+    var result = await sb.from('ltsa_profile_assignments').select('site_id').eq('profile_id', user.id);
+    if (result.error) { apiError(result.error); return; }
+    var groups = state.groupMembers.filter(function (m) {
+      return m.member_type === 'profile' && m.member_id === user.id;
+    }).map(function (m) { return m.group_id; });
+    var contracts = result.data.map(function (assignment) { return assignment.site_id; });
+    function checks(label, items, selected, key) {
+      return '<div class="field"><label>' + label + '</label><div class="check-list">' +
+        (items.map(function (item) {
+          return '<label><input type="checkbox" data-ops="' + key + '" value="' + item.id + '"' +
+            (selected.includes(item.id) ? ' checked' : '') + '> ' + esc(item.name) + '</label>';
+        }).join('') || '—') + '</div></div>';
+    }
+    var close = openModal('Teams & LTSA — ' + (user.display_name || user.email),
+      checks('Teams', state.groups, groups, 'group') +
+      checks('LTSA contracts', state.sites.filter(function (s) { return state.contracts[s.id]; }), contracts, 'site'),
+      '<button class="btn btn-primary" id="ops-save">Save</button>');
+    document.getElementById('ops-save').onclick = async function () {
+      var button = this;
+      button.disabled = true;
+      function selected(key) {
+        return Array.from(document.querySelectorAll('[data-ops="' + key + '"]:checked'), function (e) { return e.value; });
+      }
+      try {
+        var saved = await sb.rpc('save_operations_user_assignments', {
+          p_profile: user.id, p_groups: selected('group'), p_ltsa_sites: selected('site')
+        });
+        if (saved.error) throw saved.error;
+        close();
+        await loadReferenceData();
+        await render();
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  function ticketMailField(id, label, value, type) {
+    return '<div class="field"><label for="' + id + '">' + label + '</label>' +
+      (type === 'textarea'
+        ? '<textarea id="' + id + '" rows="8">' + esc(value || '') + '</textarea>'
+        : '<input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(value || '') + '">') +
+      '</div>';
+  }
+
+  async function renderTicketMail(ticket) {
+    var panel = document.getElementById('ticket-mail-panel');
+    if (!panel) return;
+    if (!['admin', 'dispatcher', 'pm', 'engineer', 'tech_manager'].includes(state.profile.role)) {
+      panel.remove();
+      return;
+    }
+    var result = await sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id)
+      .order('created_at', { ascending: false });
+    if (result.error) { panel.textContent = result.error.message; return; }
+    var messages = result.data || [];
+    function known(email) {
+      return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
+    }
+    panel.innerHTML = '<h2>Ticket email</h2><div class="mail-actions">' +
+      '<button class="btn btn-primary" data-mail-action="compose">Compose email</button>' +
+      '<button class="btn" data-mail-action="received">Record incoming email</button></div>' +
+      (messages.map(function (m) {
+        var inbound = m.direction === 'inbound';
+        var heading = inbound ? 'From ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
+          'To ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
+        return '<details class="ticket-mail-message"><summary><strong>' + esc(m.subject) + '</strong> · ' +
+          esc(m.status) + ' · ' + esc(fmtDate(m.created_at)) + '</summary><p>' + esc(heading) +
+          '</p><div class="ticket-mail-body">' + esc(m.body) + '</div><div class="mail-actions">' +
+          (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + '">Edit draft</button>' : '') +
+          (inbound ? '<button class="btn" data-mail-reply="' + m.id + '">Reply</button>' : '') +
+          (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
+            ? '<button class="btn" data-mail-contact="' + m.id + '">Create contact</button>' : '') + '</div></details>';
+      }).join('') || '<p class="muted">No email on this ticket.</p>');
+    panel.querySelector('[data-mail-action="compose"]').onclick = function () { openTicketMailComposer(ticket); };
+    panel.querySelector('[data-mail-action="received"]').onclick = function () { openTicketMailReceipt(ticket); };
+    panel.querySelectorAll('[data-mail-draft],[data-mail-reply],[data-mail-contact]').forEach(function (button) {
+      button.onclick = function () {
+        var message = messages.find(function (m) {
+          return m.id === (button.dataset.mailDraft || button.dataset.mailReply || button.dataset.mailContact);
+        });
+        if (button.dataset.mailContact) {
+          openContactModal({ first_name: message.sender_name || message.sender_email.split('@')[0], email: message.sender_email },
+            async function () { await loadReferenceData(); await renderTicketMail(ticket); });
+        } else {
+          openTicketMailComposer(ticket, button.dataset.mailDraft ? message : null, button.dataset.mailReply ? message : null)
+            .catch(apiError);
+        }
+      };
+    });
+  }
+
+  async function openTicketMailComposer(ticket, draft, reply) {
+    var bcc = [];
+    if (draft) {
+      var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
+      if (result.error) throw result.error;
+      if (result.data) bcc = result.data.recipients;
+    }
+    var options = { '': 'Select contact' };
+    state.contacts.filter(function (c) { return c.email && c.is_active !== false; }).forEach(function (c) {
+      options[c.email] = [c.first_name, c.last_name, c.email].filter(Boolean).join(' ');
+    });
+    var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
+    var close = openModal('Compose ticket email',
+      '<div class="field"><label for="mail-address-book">Address book</label><select id="mail-address-book">' +
+      selectOptions(options, '') + '</select></div><div class="mail-actions">' +
+      ['To', 'CC', 'BCC'].map(function (kind) {
+        return '<button class="btn" data-mail-add="' + kind.toLowerCase() + '">Add to ' + kind + '</button>';
+      }).join('') + '</div>' +
+      ticketMailField('mail-to', 'To', draft ? draft.recipients_to.join(', ') : reply && reply.sender_email) +
+      ticketMailField('mail-cc', 'CC', draft && draft.recipients_cc.join(', ')) +
+      ticketMailField('mail-bcc', 'BCC', bcc.join(', ')) +
+      ticketMailField('mail-subject', 'Subject', subject) + ticketMailField('mail-body', 'Message', draft && draft.body, 'textarea'),
+      '<button class="btn" id="mail-cancel">Cancel</button><button class="btn" id="mail-draft">Save draft</button>' +
+      '<button class="btn btn-primary" id="mail-send">Send email</button>', true);
+    function field(key) { return document.getElementById('mail-' + key); }
+    function addresses(key) {
+      return field(key).value.split(/[,;\s]+/).filter(Boolean);
+    }
+    document.querySelectorAll('[data-mail-add]').forEach(function (button) {
+      button.onclick = function () {
+        var email = field('address-book').value;
+        var key = button.dataset.mailAdd;
+        var list = addresses(key);
+        if (email && !list.includes(email)) field(key).value = list.concat(email).join(', ');
+      };
+    });
+    field('cancel').onclick = close;
+    var activeDraft = draft && draft.id;
+    async function save(send) {
+      var buttons = [field('draft'), field('send')];
+      buttons.forEach(function (b) { b.disabled = true; });
+      try {
+        if (!addresses('to').length || !field('subject').value.trim() || !field('body').value.trim()) {
+          toast('Enter a To address, subject and message.', 'error');
+          return;
+        }
+        var saved = await sb.rpc('save_ticket_mail_draft', {
+          p_ticket: ticket.id, p_draft: activeDraft || null, p_to: addresses('to'), p_cc: addresses('cc'),
+          p_bcc: addresses('bcc'), p_subject: field('subject').value.trim(), p_body: field('body').value,
+          p_reply: (draft && draft.reply_to_message_id) || (reply && reply.id) || null
+        });
+        if (saved.error) throw saved.error;
+        activeDraft = saved.data;
+        if (send) {
+          var sent = await sb.functions.invoke('send-email', { body: { ticket_mail_id: activeDraft } });
+          if (sent.error || !sent.data || !sent.data.ok) {
+            var detail = sent.data && sent.data.error;
+            if (!detail && sent.error && sent.error.context) {
+              try { detail = (await sent.error.context.json()).error; } catch (e) {}
+            }
+            close();
+            await renderTicketMail(ticket);
+            toast(detail || 'Could not confirm sending. Check the email status.', 'error');
+            return;
+          }
+          toast(sent.data.simulated ? 'Demo email simulated' : 'Email accepted by the mail server', 'ok');
+        }
+        close();
+        await renderTicketMail(ticket);
+      } catch (e) { apiError(e); }
+      finally { buttons.forEach(function (b) { b.disabled = false; }); }
+    }
+    field('draft').onclick = function () { save(false); };
+    field('send').onclick = function () { save(true); };
+  }
+
+  function openTicketMailReceipt(ticket) {
+    var close = openModal('Record incoming email',
+      '<p class="muted">Paste an email received in your mailbox.</p>' +
+      ticketMailField('mail-from', 'Sender email', '', 'email') +
+      ticketMailField('mail-name', 'Sender name') + ticketMailField('mail-subject', 'Subject') +
+      ticketMailField('mail-body', 'Message', '', 'textarea'),
+      '<button class="btn" id="mail-cancel">Cancel</button><button class="btn btn-primary" id="mail-record">Record email</button>', true);
+    document.getElementById('mail-cancel').onclick = close;
+    document.getElementById('mail-record').onclick = async function () {
+      var button = this;
+      button.disabled = true;
+      function value(key) { return document.getElementById('mail-' + key).value.trim(); }
+      try {
+        var result = await sb.rpc('record_ticket_mail_received', {
+          p_ticket: ticket.id, p_sender: value('from'), p_sender_name: value('name'),
+          p_subject: value('subject'), p_body: value('body')
+        });
+        if (result.error) throw result.error;
+        close();
+        await renderTicketMail(ticket);
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
   async function viewUsers(view) {
     var res = await sb.from('profiles').select('*').order('created_at', { ascending: false });
     if (res.error) {
@@ -4597,6 +4826,8 @@
         (u.is_active
           ? '<button class="btn btn-sm btn-danger" data-deact="' + u.id + '">' + esc(t('users.deactivate')) + '</button>'
           : '<button class="btn btn-sm" data-react="' + u.id + '">' + esc(t('users.active')) + '</button>') +
+        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + u.id + '">Teams &amp; LTSA</button>' : '') +
+        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + u.id + '">Notifications</button>' : '') +
         '</td></tr>';
       /* v4: inline-editable scheduling master data for engineers —
          country_code, remote_capable, skills, regions. Hidden when !v4
@@ -4644,6 +4875,12 @@
       '<th>' + esc(t('common.status')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
     document.getElementById('user-new').onclick = function () { openUserModal(null, users, function () { render(); }); };
+    view.querySelectorAll('[data-assign]').forEach(function (b) {
+      b.onclick = function () { openOperationsAssignments(users.find(function (u) { return u.id === b.dataset.assign; })); };
+    });
+    view.querySelectorAll('[data-user-notify]').forEach(function (b) {
+      b.onclick = function () { openMyNotificationsModal(b.dataset.userNotify); };
+    });
     /* v4: save inline scheduling master data (engineer rows). */
     view.querySelectorAll('[data-schedsave]').forEach(function (b) {
       b.onclick = async function () {
@@ -5672,7 +5909,8 @@
         .filter(function (gs) { return gs.group_id === g.id; })
         .map(function (gs) { return siteShort(gs.site_id); }).filter(Boolean).join(', ') || '—';
       return '<tr><td><b>' + esc(g.name) + '</b></td>' +
-        '<td class="muted">' + esc(g.description || '—') + '</td>' +
+        '<td class="muted">' + esc(g.description || '—') +
+        (g.zone_id ? '<br>' + esc(zonePath(state.zones.find(function (z) { return z.id === g.zone_id; }))) : '') + '</td>' +
         '<td class="muted">' + esc(gprojects) + '</td>' +
         '<td>' + (memByGroup[g.id] || []).length + '</td>' +
         '<td>' + badge(g.is_active === false ? 'status-closed' : 'sla-ok',
@@ -5682,7 +5920,7 @@
         '<button class="btn btn-sm btn-danger" data-gdel="' + g.id + '">' + esc(t('common.delete')) + '</button></td></tr>';
     }).join('');
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('groups.title')) + '</h1>' +
+      '<div class="page-head"><h1>' + 'Engineers &amp; Teams' + '</h1>' +
       '<button class="btn btn-primary" id="group-new">+ ' + esc(t('groups.new')) + '</button></div>' +
       '<p class="muted">' + esc(t('groups.sub')) + '</p>' +
       '<div class="card"><div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
@@ -5693,6 +5931,19 @@
       '</tr></thead><tbody>' +
       (rows || '<tr><td colspan="6"><div class="empty">' + esc(t('groups.none')) + '</div></td></tr>') +
       '</tbody></table></div></div>';
+    var directory = await sb.from('profiles').select('id,display_name,email,role,country,skills,cert_level,is_active')
+      .in('role', ['engineer', 'tech_manager']).order('display_name');
+    if (!directory.error) {
+      view.insertAdjacentHTML('beforeend', '<section class="card"><h2>Engineers</h2>' +
+        (directory.data || []).map(function (u) {
+          var teams = (state.groupMembers || []).filter(function (m) {
+            return m.member_type === 'profile' && m.member_id === u.id;
+          }).map(function (m) { return groupName(m.group_id); });
+          return '<div class="sf-row"><span><b>' + esc(u.display_name || u.email) + '</b><br>' +
+            esc([u.country, u.skills].filter(Boolean).join(' · ')) + '</span><span>' +
+            esc(teams.join(', ') || '—') + ' ' + certBadge(u.cert_level) + '</span></div>';
+        }).join('') + '<p><a href="#/planning">Planning</a></p></section>');
+    }
     function refresh() { loadReferenceData().then(function () { viewGroups(view); }); }
     document.getElementById('group-new').onclick = function () {
       openGroupModal(null, refresh);
@@ -5733,6 +5984,8 @@
         '<input type="text" id="g-name" value="' + esc(group.name || '') + '"></div>' +
       '<div class="field"><label>' + esc(t('groups.description')) + '</label>' +
         '<textarea id="g-desc" style="height:52px">' + esc(group.description || '') + '</textarea></div>' +
+      (state.v24 ? '<div class="field"><label for="g-zone">Coverage zone</label><select id="g-zone">' +
+        zoneOptions(group.zone_id, 'No zone assigned') + '</select></div>' : '') +
       (state.v8
         ? '<div class="field"><label>' + esc(t('groups.projects')) + '</label>' +
           '<div class="check-list">' +
@@ -5755,6 +6008,7 @@
           description: document.getElementById('g-desc').value.trim() || null,
           is_active: document.getElementById('g-active').checked
         };
+        if (state.v24) row.zone_id = document.getElementById('g-zone').value || null;
         if (!row.name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
         var gid = group.id;
         if (gid) {
@@ -6163,13 +6417,14 @@
 
   /* v6.2 item 15: personal notification preferences — every logged-in
      user toggles each event for themselves (absent row = enabled). */
-  async function openMyNotificationsModal() {
+  async function openMyNotificationsModal(target) {
+    var userId = typeof target === 'string' ? target : state.profile.id;
     if (!state.v62) { toast(t('nav.myNotifications') + ': ' +
       t('common.migrationRequired').replace('{v}', 'v6.2'), 'error'); return; }
     var mine = {};
     try {
       var r = await sb.from('notification_preferences').select('*')
-        .eq('user_id', state.profile.id);
+        .eq('user_id', userId);
       if (!r.error) (r.data || []).forEach(function (x) { mine[x.event_key] = !!x.enabled; });
     } catch (e) { /* defaults apply */ }
     var body = '<div class="muted" style="margin-bottom:8px">' + esc(t('email.prefsHint')) + '</div>' +
@@ -6183,7 +6438,7 @@
     document.getElementById('np-save').onclick = async function () {
       var rows = [];
       document.querySelectorAll('[data-ev]').forEach(function (cb) {
-        rows.push({ user_id: state.profile.id, event_key: cb.getAttribute('data-ev'),
+        rows.push({ user_id: userId, event_key: cb.getAttribute('data-ev'),
                     enabled: cb.checked,
                     updated_at: new Date().toISOString() });
       });
@@ -6932,7 +7187,7 @@
     };
   }
 
-  function openSiteModal(site, done) {
+  function openSiteModal(site, done, onlyLtsa) {
     site = site || {};
     // Cycle guard (UI): a site cannot be parented to itself or any of its
     // descendants — that would silently hide sites from the tree.
@@ -7056,6 +7311,7 @@
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', state.v15);
     if (state.v15) bindPlantServiceForm();
+    if (onlyLtsa) document.getElementById('plant-support').disabled = true;
     document.getElementById('m-cancel').onclick = close;
     /* v8 (#12): quick-create a customer from the site form. */
     var custNewBtn = document.getElementById('s-customer-new');
@@ -9334,6 +9590,8 @@
    * the 'high' policy. resolved_at/closed_at are never touched.
    */
   async function recomputeContractTickets(siteId, contract) {
+    var project = state.sites.find(function (site) { return site.id === siteId; });
+    if (state.v15 && project && project.support_type) return;
     try {
       var res = await sb.from('tickets').select('id,created_at')
         .eq('site_id', siteId).in('status', CONTRACT_TICKET_STATUSES);
@@ -10035,6 +10293,8 @@
         '<input type="' + (date ? 'date' : 'text') + '" id="' + id + '" value="' + esc(v || '') + '"></div>';
     }
     var body =
+      (state.v24 ? txt('c-ref', contract.contract_reference, 'Contract reference') +
+        txt('c-party', contract.contract_counterparty, 'Contracting customer') : '') +
       '<div class="form-row">' +
         '<div class="field"><label><input type="checkbox" id="c-phone"' +
           (contract.phone_enabled ? ' checked' : '') + ' style="width:auto;margin-right:6px">' +
@@ -10058,6 +10318,7 @@
               esc(nm + (c.company ? ' (' + c.company + ')' : '')) + '</label>';
           }).join('') + '</div></div>'
         : '') +
+      (site.support_type ? '<p class="muted">Ticket deadlines use the SLA settings configured on the project.</p>' : '') +
       '<div class="form-row">' +
         num('c-resp', contract.response_hours, t('contract.responseHours')) +
         num('c-onsite-h', contract.onsite_hours, t('contract.onsiteHours')) +
@@ -10105,6 +10366,10 @@
           valid_from: tv('c-from'),
           valid_to: tv('c-to')
         };
+        if (state.v24) {
+          row.contract_reference = tv('c-ref');
+          row.contract_counterparty = tv('c-party');
+        }
         var r = await sb.from('ltsa_contracts').upsert(row, { onConflict: 'site_id' });
         if (r.error) throw r.error;
         var re = await sb.from('ltsa_contracts').select('*').eq('site_id', site.id).single();

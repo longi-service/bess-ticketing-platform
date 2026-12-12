@@ -941,3 +941,17 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   .massimo-panels { grid-template-columns: minmax(0, 1fr); }
   .massimo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.mail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 8px;
+}
+.ticket-mail-message {
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  padding-block: 10px;
+}
+.ticket-mail-message summary { cursor: pointer; }
+.ticket-mail-body { white-space: pre-wrap; }

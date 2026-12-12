@@ -52,6 +52,7 @@ const SMTP_PASS = Deno.env.get("SMTP_PASS") || "";
 const SMTP_FROM = Deno.env.get("SMTP_FROM") || SMTP_USER;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
 /* ---------- small base64 (Deno has no Buffer) ---------- */
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -123,17 +124,28 @@ class Smtp {
       });
     }
   }
-  async sendMail(from: string, toList: string[], subject: string, html: string): Promise<void> {
+  async sendMail(
+    from: string, toList: string[], subject: string, html: string,
+    options: { cc?: string[]; bcc?: string[]; messageId?: string; replyId?: string } = {},
+  ): Promise<void> {
+    const cc = options.cc || [];
+    const recipients = [...new Set([...toList, ...cc, ...(options.bcc || [])])];
+    const validAddress = /^[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+$/;
+    if (![from, ...recipients].every((address) => validAddress.test(address)) || /[\r\n]/.test(subject)) {
+      throw new Error("Invalid email header");
+    }
     await this.cmd(`MAIL FROM:<${from}>`, [250]);
-    for (const to of toList) await this.cmd(`RCPT TO:<${to}>`, [250, 251]);
+    for (const to of recipients) await this.cmd(`RCPT TO:<${to}>`, [250, 251]);
     await this.cmd("DATA", [354]);
     const date = new Date().toUTCString();
-    const msgId = `<${crypto.randomUUID()}@${SMTP_HOST}>`;
+    const msgId = options.messageId || `<${crypto.randomUUID()}@${SMTP_HOST}>`;
     const subj = /[^\x00-\x7F]/.test(subject) ? `=?UTF-8?B?${b64(subject)}?=` : subject;
     // Dot-stuffing: a body line starting with '.' would terminate DATA early.
-    const stuffed = html.replace(/(^|\r\n)\./g, "$1..");
+    const stuffed = html.replace(/\r\n|\r|\n/g, "\r\n").replace(/(^|\r\n)\./g, "$1..");
     const msg =
       `From: ${from}\r\nTo: ${toList.join(", ")}\r\nSubject: ${subj}\r\n` +
+      (cc.length ? `Cc: ${cc.join(", ")}\r\n` : "") +
+      (options.replyId && /^<[^<>\s]+>$/.test(options.replyId) ? `In-Reply-To: ${options.replyId}\r\n` : "") +
       `Date: ${date}\r\nMessage-ID: ${msgId}\r\nMIME-Version: 1.0\r\n` +
       `Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n` +
       `${stuffed}\r\n.`;
@@ -150,11 +162,7 @@ async function callerId(req: Request): Promise<string | null> {
   const auth = req.headers.get("Authorization") || "";
   const jwt = auth.replace(/^Bearer\s+/i, "");
   if (!jwt) return null;
-  // service_role callers (e.g. future cron) are allowed.
-  try {
-    const payload = JSON.parse(atob(jwt.split(".")[1]));
-    if (payload && payload.role === "service_role") return "service_role";
-  } catch { /* not a parseable JWT — fall through to user check */ }
+  if (SERVICE_KEY && jwt === SERVICE_KEY) return "service_role";
   try {
     const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
       { global: { headers: { Authorization: auth } } });
@@ -164,6 +172,48 @@ async function callerId(req: Request): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+async function sendTicketMail(req: Request, id: string, uid: string): Promise<Response> {
+  if (uid === "service_role") return json(403, { ok: false, error: "A ticket user must send the draft" });
+  if (!SERVICE_KEY) return json(500, { ok: false, error: "Ticket mail service is not configured" });
+
+  const caller = createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
+    { global: { headers: { Authorization: req.headers.get("Authorization") || "" } } });
+  const service = createClient(SUPABASE_URL, SERVICE_KEY);
+  const claim = await caller.rpc("claim_ticket_mail", { p_message: id });
+  if (claim.error || !claim.data?.id) {
+    return json(409, { ok: false, error: "Draft is unavailable or has already been submitted" });
+  }
+  const message = claim.data;
+  const messageId = `<${id}@${SMTP_FROM.split("@").pop()}>`;
+  const smtp = new Smtp();
+  let accepted = false;
+  try {
+    const blind = await caller.from("ticket_mail_bcc").select("recipients").eq("message_id", id).single();
+    if (blind.error) throw blind.error;
+    let replyId: string | undefined;
+    if (message.reply_to_message_id) {
+      const parent = await caller.from("ticket_mail_messages").select("rfc_message_id")
+        .eq("id", message.reply_to_message_id).maybeSingle();
+      replyId = parent.data?.rfc_message_id || undefined;
+    }
+    await smtp.connect();
+    await smtp.login();
+    await smtp.sendMail(SMTP_FROM, message.recipients_to, message.subject,
+      `<div style="white-space:pre-wrap">${escapeHtml(message.body)}</div>`,
+      { cc: message.recipients_cc, bcc: blind.data.recipients, messageId, replyId });
+    accepted = true;
+  } catch {
+    // SMTP errors can contain private envelope recipients.
+  } finally { await smtp.quit(); }
+
+  const saved = await service.from("ticket_mail_messages").update(accepted
+    ? { status: "sent", sender_email: SMTP_FROM, sent_at: new Date().toISOString(), rfc_message_id: messageId }
+    : { status: "failed" }).eq("id", id).eq("status", "sending");
+  if (saved.error) return json(500, { ok: false, error: "Could not update the delivery status" });
+  if (!accepted) return json(502, { ok: false, error: "The mail server did not confirm delivery" });
+  return json(200, { ok: true });
 }
 
 /* ---------- handler ---------- */
@@ -183,6 +233,10 @@ Deno.serve(async (req: Request) => {
 
   let body: any;
   try { body = await req.json(); } catch { return json(400, { ok: false, error: "invalid JSON" }); }
+
+  if (typeof body?.ticket_mail_id === "string") {
+    return sendTicketMail(req, body.ticket_mail_id, uid);
+  }
 
   const toList: string[] = (Array.isArray(body.to) ? body.to : [body.to])
     .filter((x: unknown) => typeof x === "string" && /.+@.+\..+/.test(x as string));
