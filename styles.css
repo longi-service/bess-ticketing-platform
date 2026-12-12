@@ -901,3 +901,43 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .workflow-trackers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .wf-drag { display: inline-block; cursor: grab; padding-inline: 5px; font-size: 16px; }
 .wf-drag:active { cursor: grabbing; }
+
+.massimo-dashboard { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.massimo-dashboard .page-head { margin: 0; }
+.massimo-dashboard .card { min-width: 0; }
+.massimo-dashboard .card + .card { margin-top: 0; }
+.massimo-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.massimo-metric {
+  display: grid; gap: 5px; border: 1px solid #dfe7ef; border-radius: 12px;
+  padding: 14px; background: #fff; color: #233750; overflow-wrap: anywhere;
+}
+.massimo-metric strong { font-size: clamp(22px, 3vw, 35px); line-height: 1.1; }
+.massimo-metric small, .massimo-sla small, .massimo-queue small { color: #516276; }
+.massimo-metric.tone-amber { background: #fff6e2; color: #79500d; }
+.massimo-metric.tone-red { background: #fff0ef; color: #912d2c; }
+.massimo-metric.tone-blue { background: #eaf3ff; color: #1b4e83; }
+.massimo-panels { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+.massimo-queue, .massimo-tracker-list { padding: 0; margin: 0; list-style: none; }
+.massimo-queue li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; padding: 9px 0; border-top: 1px solid var(--border); }
+.massimo-queue li div { min-width: 0; }
+.massimo-queue a { font-weight: 650; color: #1b4e83; overflow-wrap: anywhere; }
+.massimo-queue small { display: block; overflow-wrap: anywhere; }
+.massimo-sla { display: grid; gap: 7px; }
+.massimo-sla div { display: grid; grid-template-columns: 1fr auto; gap: 2px 6px; padding: 8px; background: #f3f7fc; border-radius: 7px; }
+.massimo-sla strong { font-size: 19px; color: #1b4e83; }
+.massimo-sla small { grid-column: 1 / -1; }
+.massimo-trend { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; text-align: center; }
+.massimo-trend small { font-size: 10px; white-space: normal; }
+.massimo-trend-legend { display: flex; gap: 12px; font-size: 12px; margin-bottom: 12px; }
+.massimo-trend-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; background: #3779bb; }
+.massimo-trend-legend span + span::before { background: #31916e; }
+.massimo-bars { display: flex; align-items: end; justify-content: center; gap: 3px; height: 86px; }
+.massimo-bars span { width: min(17px, 43%); height: max(16px, var(--pct)); border-radius: 4px 4px 0 0; color: white; font-size: 10px; }
+.massimo-opened { background: #3779bb; }
+.massimo-closed { background: #31916e; }
+.massimo-tracker-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.massimo-tracker-list progress { grid-column: 1 / -1; width: 100%; accent-color: #3779bb; }
+@media (max-width: 780px) {
+  .massimo-panels { grid-template-columns: minmax(0, 1fr); }
+  .massimo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

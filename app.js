@@ -1501,6 +1501,157 @@
   }
 
   async function viewDashboard(view) {
+    if (new URLSearchParams(window.location.hash.split('?')[1] || '').get('view') === 'standard') {
+      await viewDashboardStandard(view);
+      return;
+    }
+    var tickets = [];
+    var pageSize = 500;
+    for (var offset = 0; ; offset += pageSize) {
+      var result = await baseTicketQuery().order('id').range(offset, offset + pageSize - 1);
+      if (result.error) throw result.error;
+      var rows = result.data || [];
+      tickets.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    await runEscalationJob(tickets);
+    await resolveNames(collectIds(tickets));
+    var now = Date.now();
+    var cutoff = now - 30 * 86400000;
+    var active = tickets.filter(function (ticket) { return !L.TERMINAL_STATUSES.includes(ticket.status); });
+    var closed = tickets.filter(function (ticket) { return Date.parse(ticket.closed_at) >= cutoff; });
+    var age = function (ticket) { return Math.max(0, now - Date.parse(ticket.created_at)); };
+    var clocks = [
+      { label: 'Prima risposta', due: 'sla_response_at', actual: L.responseStoppedAt },
+      { label: 'Arrivo in sito', due: 'sla_onsite_at', actual: function (ticket) { return ticket.visited_at; } },
+      { label: 'Risoluzione', due: 'sla_resolve_at', actual: function (ticket) { return ticket.resolved_at || ticket.closed_at; } }
+    ];
+    var overdue = active.filter(function (ticket) { return L.isSlaBreached(ticket, now); });
+    var unassigned = active.filter(function (ticket) { return !ticket.assigned_to; });
+    var closeHours = closed.map(function (ticket) {
+      return (Date.parse(ticket.closed_at) - Date.parse(ticket.created_at)) / 3600000;
+    }).filter(function (hours) { return Number.isFinite(hours) && hours >= 0; }).sort(function (a, b) { return a - b; });
+    var middle = Math.floor(closeHours.length / 2);
+    var median = closeHours.length % 2 ? closeHours[middle] :
+      closeHours.length ? (closeHours[middle - 1] + closeHours[middle]) / 2 : null;
+    var format = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+    var dayName = new Intl.DateTimeFormat('it-IT', { weekday: 'short', day: 'numeric' });
+    var trend = [];
+    for (var offsetDays = 6; offsetDays >= 0; offsetDays--) {
+      var day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - offsetDays);
+      var nextDay = new Date(day);
+      nextDay.setDate(nextDay.getDate() + 1);
+      var counts = { label: dayName.format(day), opened: 0, closed: 0 };
+      tickets.forEach(function (ticket) {
+        var created = Date.parse(ticket.created_at), completed = Date.parse(ticket.closed_at);
+        if (created >= day.getTime() && created < nextDay.getTime()) counts.opened++;
+        if (completed >= day.getTime() && completed < nextDay.getTime()) counts.closed++;
+      });
+      trend.push(counts);
+    }
+    var peak = Math.max(1, ...trend.map(function (day) { return Math.max(day.opened, day.closed); }));
+    var trackerCounts = new Map();
+    active.forEach(function (ticket) {
+      var key = ticket.tracker || 'support';
+      trackerCounts.set(key, (trackerCounts.get(key) || 0) + 1);
+    });
+    function soonestDeadline(ticket) {
+      return Math.min(Infinity, ...clocks.filter(function (clock) {
+        return !clock.actual(ticket);
+      }).map(function (clock) {
+        var time = Date.parse(ticket[clock.due]);
+        return Number.isFinite(time) ? time : Infinity;
+      }));
+    }
+    var team = new Map();
+    active.forEach(function (ticket) {
+      if (!ticket.assigned_to) return;
+      var load = team.get(ticket.assigned_to) || { open: 0, ltsa: 0, late: 0 };
+      load.open++;
+      if (ticket.is_ltsa) load.ltsa++;
+      if (L.isSlaBreached(ticket, now)) load.late++;
+      team.set(ticket.assigned_to, load);
+    });
+    var queue = active.filter(function (ticket) {
+      return !ticket.assigned_to || soonestDeadline(ticket) <= now + 2 * 3600000;
+    }).sort(function (a, b) {
+      return soonestDeadline(a) - soonestDeadline(b) || age(b) - age(a);
+    });
+    function metric(label, number, note, tone) {
+      return '<div class="massimo-metric ' + (tone || '') + '"><span>' + esc(label) + '</span><strong>' +
+        esc(String(number)) + '</strong><small>' + esc(note) + '</small></div>';
+    }
+    function ticketLink(ticket) {
+      return '<a href="#/ticket/' + encodeURIComponent(ticket.id) + '">' +
+        esc(L.formatTicketNo(ticket.ticket_no) + ' · ' + ticket.title) + '</a>';
+    }
+
+    view.innerHTML = '<div class="massimo-dashboard">' +
+      '<div class="page-head projects-header"><h1>Dashboard operativa</h1>' +
+        '<div class="projects-header__actions"><a class="btn" href="#/dashboard?view=standard">Vista standard</a>' +
+        (L.can('ticket.create', state.profile.role) ? '<a class="btn btn-primary" href="#/new">' +
+          esc(t('nav.newTicket')) + '</a>' : '') + '</div></div>' +
+      '<div class="massimo-metrics">' +
+        metric('Ticket aperti', active.length, active.filter(function (ticket) { return ticket.is_ltsa; }).length + ' LTSA') +
+        metric('Non assegnati', unassigned.length, 'Ticket aperti', 'tone-amber') +
+        metric('Oltre SLA', overdue.length, 'Ticket ancora aperti', 'tone-red') +
+        metric('Chiusura mediana', median === null ? '—' : format.format(median) + ' h', closed.length + ' chiusi in 30 giorni', 'tone-blue') +
+      '</div>' +
+      '<div class="massimo-panels"><section class="card"><h2>Da presidiare adesso</h2>' +
+        (queue.length ? '<ul class="massimo-queue">' + queue.slice(0, 8).map(function (ticket) {
+          var due = soonestDeadline(ticket);
+          return '<li><div>' + ticketLink(ticket) + '<small>' + esc(siteLabel(ticket.site_id) + ' · ' +
+            (ticket.assigned_to ? displayName(ticket.assigned_to) : 'Non assegnato')) + '</small></div>' +
+            (due <= now ? badge('sla-breached', 'SLA scaduto') : due <= now + 2 * 3600000
+              ? badge('sla-warning', 'SLA entro 2 h') : '') + '</li>';
+        }).join('') + '</ul>' : '<p class="muted">Nessun ticket da presidiare</p>') +
+        (queue.length > 8 ? '<p class="muted">Primi 8 di ' + queue.length + ' ticket</p>' : '') + '</section>' +
+      '<section class="card"><h2>SLA separati · ultimi 30 giorni</h2><div class="massimo-sla">' +
+        clocks.map(function (clock) {
+          var measured = tickets.filter(function (ticket) {
+            var completed = Date.parse(clock.actual(ticket));
+            return completed >= cutoff && completed <= now && Number.isFinite(Date.parse(ticket[clock.due]));
+          });
+          var onTime = measured.filter(function (ticket) {
+            return Date.parse(clock.actual(ticket)) <= Date.parse(ticket[clock.due]);
+          }).length;
+          var lateOpen = active.filter(function (ticket) {
+            return !clock.actual(ticket) && Date.parse(ticket[clock.due]) < now;
+          }).length;
+          return '<div><span>' + esc(clock.label) + '</span><strong>' + (measured.length
+            ? Math.round(onTime * 100 / measured.length) + '%' : '—') + '</strong><small>' +
+            (measured.length ? onTime + ' / ' + measured.length + ' entro SLA' : 'Nessuna misurazione') +
+            ' · ' + lateOpen + ' scaduti aperti</small></div>';
+        }).join('') + '</div></section></div>' +
+      '<div class="massimo-panels"><section class="card"><h2>Creati e chiusi · ultimi 7 giorni</h2>' +
+        '<div class="massimo-trend-legend"><span>Creati</span><span>Chiusi</span></div>' +
+        '<div class="massimo-trend">' + trend.map(function (day) {
+          return '<div><div class="massimo-bars">' +
+            '<span class="massimo-opened" style="--pct:' + Math.round(day.opened * 100 / peak) + '%" title="' + day.opened + ' creati">' + day.opened + '</span>' +
+            '<span class="massimo-closed" style="--pct:' + Math.round(day.closed * 100 / peak) + '%" title="' + day.closed + ' chiusi">' + day.closed + '</span>' +
+            '</div><small>' + esc(day.label) + '</small></div>';
+        }).join('') + '</div></section>' +
+      '<section class="card"><h2>Backlog per tracker</h2>' +
+        (trackerCounts.size ? '<ul class="massimo-tracker-list">' +
+          [...trackerCounts].sort(function (a, b) { return b[1] - a[1]; }).map(function (row) {
+            return '<li><span>' + esc(trackerName(row[0])) + '</span><strong>' + row[1] +
+              '</strong><progress value="' + row[1] + '" max="' + active.length + '"></progress></li>';
+          }).join('') + '</ul>' : '<p class="muted">Nessun ticket aperto</p>') + '</section></div>' +
+      '<section class="card"><div class="page-head projects-header"><h2>Carico del team</h2>' +
+        (L.can('plan.view', state.profile.role) ? '<a class="btn btn-sm" href="#/planning">Apri Planning</a>' : '') + '</div>' +
+        (team.size ? '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Tecnico</th>' +
+          '<th>Aperti assegnati</th><th>LTSA</th><th>Oltre SLA</th></tr></thead><tbody>' +
+          [...team].sort(function (a, b) { return b[1].open - a[1].open; }).map(function (row) {
+            var load = row[1];
+            return '<tr><td>' + esc(displayName(row[0])) + '</td><td>' + load.open +
+              '</td><td>' + load.ltsa + '</td><td>' + load.late + '</td></tr>';
+          }).join('') + '</tbody></table></div>' : '<p class="muted">Nessun ticket assegnato</p>') +
+        '</section></div>';
+  }
+
+  async function viewDashboardStandard(view) {
     var tickets = await fetchTickets({});
     /* v7.13: active user count for the KPI row (head count only). */
     try {
@@ -1670,7 +1821,7 @@
     var html =
       '<div class="page-head"><div><h1>' + esc(t('dash.title')) + '</h1>' +
       '<p class="page-sub">' + esc(t('dash.welcome')) + ', ' + esc(state.profile.display_name || '') +
-      ' — ' + esc(t('dash.hint.' + state.profile.role)) + '</p></div></div>' +
+      ' — ' + esc(t('dash.hint.' + state.profile.role)) + '</p></div><a class="btn" href="#/dashboard">Dashboard operativa</a></div>' +
       '<div class="grid-4">' +
         counter(t('dash.openTickets'), open.length, false, '#/tickets') +
         counter(t('dash.contractOpen'), contractOpen.length, contractOpen.length > 0, '#/tickets', { contractOnly: true }) +
