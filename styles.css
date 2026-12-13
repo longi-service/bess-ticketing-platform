@@ -1236,3 +1236,15 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .task-mention { margin-block: 8px; }
 .task-mention label { display: block; margin-block: 5px; }
 .task-mention.mention-active select { outline: 2px solid var(--accent); }
+
+.task-tree-branch .task-tree-branch {
+  margin-inline-start: 10px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border);
+}
+.task-tree-branch h3 { margin: 10px 0 4px; font-size: .95rem; overflow-wrap: anywhere; }
+.task-tree-branch h3 small, .task-assignee { color: var(--text-muted); }
+.task-assignee { display: block; font-size: .78rem; }
+.task-blocked { border-inline-start: 3px solid #bd7420; }
+.task-tree-count { margin-block: 4px 10px; }
+.task-card .btn { margin: 5px 5px 0 0; }

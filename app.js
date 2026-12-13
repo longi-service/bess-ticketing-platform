@@ -542,6 +542,13 @@
         state.v29 = !taskProbe.error;
       } catch (e) {}
     }
+    state.v30 = false;
+    if (state.v29) {
+      try {
+        var taskDependencyProbe = await sb.from('ticket_tasks').select('depends_on_task_id', { head: true });
+        state.v30 = !taskDependencyProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -2552,15 +2559,32 @@
     return '#/ticket/' + ticketId + '?task=' + taskId;
   }
 
-  function taskCard(task) {
-    return '<details class="task-card" id="task-' + task.id + '"><summary><strong>' +
-      esc(displayName(task.assignee_id)) + '</strong> · ' + esc(t(task.completed_at ? 'task.done' : 'task.open')) +
-      '</summary><p class="ticket-mail-body">' + esc(task.description) + '</p><small>' +
-      esc(displayName(task.created_by) + ' · ' + fmtDate(task.created_at)) + '</small>' +
+  async function blockedTaskIds(tasks) {
+    var ids = tasks.filter(function (row) { return !row.completed_at && row.depends_on_task_id; })
+      .map(function (row) { return row.id; });
+    if (!state.v30 || !ids.length) return new Set();
+    var result = await sb.rpc('ticket_task_blocked', { p_tasks: ids });
+    if (result.error) throw result.error;
+    return new Set((result.data || []).filter(function (row) { return row.blocked; }).map(function (row) { return row.task_id; }));
+  }
+
+  function taskCard(task, prerequisite, blocked, ownTicket) {
+    var canEdit = state.v30 && !task.completed_at && ownTicket && (
+      [task.assignee_id, task.created_by].includes(state.profile.id) || ['admin', 'dispatcher'].includes(state.profile.role));
+    return '<details class="task-card' + (blocked ? ' task-blocked' : '') + '" id="task-' + task.id + '"><summary><strong>' +
+      esc(task.description) + '</strong> <span class="task-assignee">' + esc(displayName(task.assignee_id)) + ' · ' +
+      esc(t(task.completed_at ? 'task.done' : blocked ? 'task.blocked' : 'task.open')) + '</span></summary>' +
+      '<small>' + esc(displayName(task.created_by) + ' · ' + fmtDate(task.created_at)) + '</small>' +
+      (task.depends_on_task_id ? '<p>' + esc(t('task.depends')) + ' · ' + (prerequisite
+        ? '<a href="' + taskLink(prerequisite.ticket_id, prerequisite.id) + '">' + esc(prerequisite.description) +
+          '</a> · ' + esc(displayName(prerequisite.assignee_id) + ' · ' + t(prerequisite.completed_at ? 'task.done' : 'task.open'))
+        : esc(t('task.unavailable'))) + '</p>' : '') +
       (task.completed_at ? '<p>' + esc(t('task.done') + ' · ' + displayName(task.completed_by) + ' · ' + fmtDate(task.completed_at)) + '</p>' : '') +
-      (!task.completed_at && task.assignee_id === state.profile.id ?
-        '<p><button class="btn btn-primary btn-sm" data-task-complete="' + task.id + '">' + esc(t('task.complete')) + '</button></p>' : '') +
-      '</details>';
+      (!ownTicket ? '<a class="btn btn-sm" href="' + taskLink(task.ticket_id, task.id) + '">' + esc(t('task.ticket')) + '</a>' : '') +
+      (canEdit ? '<button class="btn btn-sm" data-task-dependency="' + task.id + '">' + esc(t('task.dependency')) + '</button>' : '') +
+      (!task.completed_at && ownTicket && task.assignee_id === state.profile.id ?
+        '<button class="btn btn-primary btn-sm" data-task-complete="' + task.id + '"' + (blocked ? ' disabled' : '') + '>' +
+        esc(t('task.complete')) + '</button>' : '') + '</details>';
   }
 
   async function viewMyTasks(view) {
@@ -2568,6 +2592,7 @@
     var result = await sb.from('ticket_tasks').select('*').eq('assignee_id', state.profile.id).order('created_at', { ascending: false });
     if (result.error) throw result.error;
     var tasks = result.data || [];
+    var blocked = await blockedTaskIds(tasks);
     var ids = Array.from(new Set(tasks.map(function (row) { return row.ticket_id; })));
     var tickets = ids.length ? await sb.from('tickets').select('id,ticket_no,title').in('id', ids) : { data: [] };
     if (tickets.error) throw tickets.error;
@@ -2580,20 +2605,74 @@
           return '<article class="task-list-row"><a href="' + taskLink(row.ticket_id, row.id) + '"><strong>' +
             esc(L.formatTicketNo(ticket.ticket_no) + ' · ' + ticket.title) + '</strong><span>' +
             esc(row.description) + '</span></a>' + badge(row.completed_at ? 'sla-ok' : 'status-open',
-              t(row.completed_at ? 'task.done' : 'task.open')) + '</article>';
+              t(row.completed_at ? 'task.done' : blocked.has(row.id) ? 'task.blocked' : 'task.open')) + '</article>';
         }).join('') || '<p>' + esc(t('task.empty')) + '</p>') + '</div>';
   }
 
   async function renderTicketTasks(ticket, selected) {
     var panel = document.getElementById('ticket-task-panel');
     if (!panel) return;
-    var result = await sb.from('ticket_tasks').select('*').eq('ticket_id', ticket.id).order('created_at', { ascending: false });
+    var familyResult = state.v30 ? await sb.rpc('ticket_task_family', { p_ticket: ticket.id }) : { data: [] };
+    if (!panel.isConnected) return;
+    if (familyResult.error) { panel.textContent = translateRpcError(familyResult.error.message); return; }
+    var family = familyResult.data && familyResult.data.length ? familyResult.data : [{
+      ticket_id: ticket.id, parent_id: null, depth: ticket.parent_ticket_id ? 1 : 0,
+      ticket_no: ticket.ticket_no, title: ticket.title
+    }];
+    var result = await sb.from('ticket_tasks').select('*').in('ticket_id', family.map(function (row) {
+      return row.ticket_id;
+    })).order('created_at', { ascending: false });
     if (!panel.isConnected) return;
     if (result.error) { panel.textContent = translateRpcError(result.error.message); return; }
     var tasks = result.data || [];
+    var blocked = await blockedTaskIds(tasks);
     await resolveNames(tasks.flatMap(function (row) { return [row.assignee_id, row.created_by, row.completed_by]; }).filter(Boolean));
     if (!panel.isConnected) return;
-    panel.innerHTML = '<h2>' + esc(t('task.ticket')) + '</h2>' + (tasks.map(taskCard).join('') || '<p>' + esc(t('task.empty')) + '</p>');
+    var familyById = new Map(family.map(function (row) { return [row.ticket_id, row]; }));
+    var tasksById = new Map(tasks.map(function (row) { return [row.id, row]; }));
+    var viewTicket = familyById.get(ticket.id);
+    function branch(row) {
+      var own = row.ticket_id === ticket.id;
+      var branchTasks = tasks.filter(function (task) {
+        return task.ticket_id === row.ticket_id && (own || !viewTicket.depth || !task.completed_at);
+      });
+      var children = family.filter(function (child) { return child.parent_id === row.ticket_id; });
+      return '<section class="task-tree-branch' + (own ? ' task-tree-current' : '') + '"><h3>' +
+        (own ? esc(L.formatTicketNo(row.ticket_no) + ' · ' + row.title) :
+          '<a href="#/ticket/' + row.ticket_id + '">' + esc(L.formatTicketNo(row.ticket_no) + ' · ' + row.title) + '</a>') +
+        ' <small>' + branchTasks.filter(function (task) { return !task.completed_at; }).length + ' · ' + esc(t('task.open')) + '</small></h3>' +
+        (branchTasks.map(function (task) { return taskCard(task, tasksById.get(task.depends_on_task_id), blocked.has(task.id), own); }).join('') ||
+          '<p class="muted">' + esc(t('task.empty')) + '</p>') + children.map(branch).join('') + '</section>';
+    }
+    var pending = tasks.filter(function (task) { return !task.completed_at; }).length;
+    panel.innerHTML = '<h2>' + esc(t('task.ticket')) + '</h2><p class="task-tree-count">' +
+      esc(t('task.treeCount', { count: pending })) + '</p>' + family.filter(function (row) {
+        return !familyById.has(row.parent_id);
+      }).map(branch).join('');
+    panel.querySelectorAll('[data-task-dependency]').forEach(function (button) {
+      button.onclick = function () {
+        var task = tasksById.get(button.dataset.taskDependency);
+        var options = { '': t('common.none') };
+        tasks.filter(function (candidate) { return candidate.id !== task.id; }).forEach(function (candidate) {
+          options[candidate.id] = L.formatTicketNo(familyById.get(candidate.ticket_id).ticket_no) + ' · ' +
+            candidate.description + ' · ' + displayName(candidate.assignee_id);
+        });
+        var close = openModal(t('task.dependency'), '<div class="field"><label for="dependency-task">' +
+          esc(t('task.depends')) + '</label><select id="dependency-task">' + selectOptions(options, task.depends_on_task_id || '') +
+          '</select></div>', '<button class="btn btn-primary" id="dependency-save">' + esc(t('common.save')) + '</button>');
+        document.getElementById('dependency-save').onclick = async function () {
+          var save = this;
+          save.disabled = true;
+          try {
+            var result = await sb.rpc('set_ticket_task_dependency', { p_task: task.id,
+              p_prerequisite: document.getElementById('dependency-task').value || null });
+            if (result.error) throw result.error;
+            close();
+            await renderTicketTasks(ticket, task.id);
+          } catch (error) { apiError(error); save.disabled = false; }
+        };
+      };
+    });
     panel.querySelectorAll('[data-task-complete]').forEach(function (b) {
       b.onclick = async function () {
         b.disabled = true;

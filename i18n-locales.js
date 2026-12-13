@@ -385,7 +385,11 @@
     "task.complete": "Complete task",
     "task.mention": "Mention a colleague (@)",
     "task.assign": "Assign as a task",
-    "task.unavailable": "Task unavailable"
+    "task.unavailable": "Task unavailable",
+    "task.blocked": "Blocked",
+    "task.depends": "Depends on",
+    "task.dependency": "Set prerequisite",
+    "task.treeCount": "Open tasks in this ticket tree: {count}"
   },
   "it": {
     "ui.warehouses": "Magazzini",
@@ -1830,7 +1834,11 @@
     "task.complete": "Completa task",
     "task.mention": "Menziona un collega (@)",
     "task.assign": "Assegna come task",
-    "task.unavailable": "Task non disponibile"
+    "task.unavailable": "Task non disponibile",
+    "task.blocked": "Bloccata",
+    "task.depends": "Dipende da",
+    "task.dependency": "Imposta dipendenza",
+    "task.treeCount": "Task aperti nell’albero: {count}"
   },
   "fr": {
     "ui.warehouses": "Entrepôts",
@@ -3274,7 +3282,11 @@
     "task.complete": "Terminer la tâche",
     "task.mention": "Mentionner un collègue (@)",
     "task.assign": "Assigner une tâche",
-    "task.unavailable": "Tâche indisponible"
+    "task.unavailable": "Tâche indisponible",
+    "task.blocked": "Bloquée",
+    "task.depends": "Dépend de",
+    "task.dependency": "Définir un préalable",
+    "task.treeCount": "Tâches ouvertes dans l’arborescence : {count}"
   },
   "de": {
     "ui.warehouses": "Lagerhäuser",
@@ -4719,7 +4731,11 @@
     "task.complete": "Aufgabe abschließen",
     "task.mention": "Person erwähnen (@)",
     "task.assign": "Als Aufgabe zuweisen",
-    "task.unavailable": "Aufgabe nicht verfügbar"
+    "task.unavailable": "Aufgabe nicht verfügbar",
+    "task.blocked": "Blockiert",
+    "task.depends": "Hängt ab von",
+    "task.dependency": "Voraussetzung festlegen",
+    "task.treeCount": "Offene Aufgaben in diesem Ticketbaum: {count}"
   },
   "es": {
     "ui.warehouses": "Almacenes",
@@ -6164,7 +6180,11 @@
     "task.complete": "Completar tarea",
     "task.mention": "Mencionar a un compañero (@)",
     "task.assign": "Asignar como tarea",
-    "task.unavailable": "Tarea no disponible"
+    "task.unavailable": "Tarea no disponible",
+    "task.blocked": "Bloqueada",
+    "task.depends": "Depende de",
+    "task.dependency": "Definir requisito",
+    "task.treeCount": "Tareas abiertas en el árbol: {count}"
   },
   "pt": {
     "ui.warehouses": "Armazéns",
@@ -7609,7 +7629,11 @@
     "task.complete": "Concluir tarefa",
     "task.mention": "Mencionar um colega (@)",
     "task.assign": "Atribuir como tarefa",
-    "task.unavailable": "Tarefa indisponível"
+    "task.unavailable": "Tarefa indisponível",
+    "task.blocked": "Bloqueada",
+    "task.depends": "Depende de",
+    "task.dependency": "Definir pré-requisito",
+    "task.treeCount": "Tarefas abertas nesta árvore: {count}"
   },
   "zh": {
     "ui.warehouses": "仓库",
@@ -8081,7 +8105,11 @@
     "task.complete": "完成任务",
     "task.mention": "提及同事（@）",
     "task.assign": "分配为任务",
-    "task.unavailable": "任务不可用"
+    "task.unavailable": "任务不可用",
+    "task.blocked": "受阻",
+    "task.depends": "依赖",
+    "task.dependency": "设置前置任务",
+    "task.treeCount": "此工单树中的待办任务：{count}"
   }
 };
   Object.keys(catalogs).forEach(function (language) {
