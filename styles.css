@@ -1248,3 +1248,4 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .task-blocked { border-inline-start: 3px solid #bd7420; }
 .task-tree-count { margin-block: 4px 10px; }
 .task-card .btn { margin: 5px 5px 0 0; }
+.ticket-time-task { --lane-color: #9a3973; }

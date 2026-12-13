@@ -5379,7 +5379,8 @@
         sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id).in('status', ['sent', 'received']).order('created_at'),
         sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
         sb.from('tickets').select('id,ticket_no,title,tracker,status,workflow_key,created_at,updated_at,resolved_at,closed_at')
-          .eq('parent_ticket_id', ticket.id).order('created_at')
+          .eq('parent_ticket_id', ticket.id).order('created_at'),
+        state.v30 ? sb.rpc('ticket_task_family', { p_ticket: ticket.id }) : { data: [] }
       ]);
       var error = results.find(function (result) { return result.error; });
       if (error) throw error.error;
@@ -5387,12 +5388,19 @@
       var mail = results[1].data || [];
       var chat = results[2].data || [];
       var children = results[3].data || [];
+      var taskTickets = new Map((results[4].data || []).map(function (row) { return [row.ticket_id, row.ticket_no]; }));
+      taskTickets.set(ticket.id, ticket.ticket_no);
+      var taskResult = state.v29 ? await sb.from('ticket_tasks').select('*')
+        .in('ticket_id', Array.from(taskTickets.keys())).order('created_at') : { data: [] };
+      if (taskResult.error) throw taskResult.error;
+      var tasks = taskResult.data || [];
+      var blockedTasks = await blockedTaskIds(tasks);
       var read = mail.length ? await sb.from('ticket_mail_reads').select('message_id,acknowledged_at')
         .eq('profile_id', state.profile.id).in('message_id', mail.map(function (m) { return m.id; })) : { data: [] };
       if (read.error) throw read.error;
       await resolveNames(mail.map(function (m) { return m.author_id; }).concat(chat.flatMap(function (m) {
         return [m.author_id, m.recipient_id];
-      })).filter(Boolean));
+      }), tasks.map(function (task) { return task.assignee_id; })).filter(Boolean));
       if (!container.isConnected) return;
 
       var milestones = [];
@@ -5462,13 +5470,24 @@
         { name: t('ui.chat.interna.62'), tone: 'ticket-time-chat', rows: chatRows },
         { name: t('ticketReader.subTickets'), tone: 'ticket-time-child', rows: childRows }
       ]);
+      if (state.v29) sections.push({
+        name: t('task.ticket'), tone: 'ticket-time-task', rows: tasks.map(function (task) {
+          var label = L.formatTicketNo(taskTickets.get(task.ticket_id)) + ' · ' + task.description +
+            ' · ' + displayName(task.assignee_id);
+          add(task.created_at, t('detail.tl.created') + ' · ' + label, t('task.ticket'));
+          add(task.completed_at, t('task.done') + ' · ' + label, t('task.ticket'));
+          return { start: task.created_at, stop: task.completed_at, label: label,
+            link: taskLink(task.ticket_id, task.id), live: !task.completed_at,
+            note: t(task.completed_at ? 'task.done' : blockedTasks.has(task.id) ? 'task.blocked' : 'task.open') };
+        })
+      });
       var min = Date.parse(ticket.created_at);
       var max = closeAt ? Date.parse(closeAt) : Date.parse(now);
       sections.forEach(function (section) {
         section.rows.forEach(function (row) {
           min = Math.min(min, Date.parse(row.start));
           if (row.stop) max = Math.max(max, Date.parse(row.stop));
-          if (Date.parse(row.start) > max) max = Date.parse(now);
+          if (row.live || Date.parse(row.start) > max) max = Math.max(max, Date.parse(now));
         });
       });
       milestones.forEach(function (event) {
@@ -5477,7 +5496,7 @@
       });
       var range = Math.max(1, max - min);
       function rowEnd(row) {
-        return row.stop || (closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
+        return row.stop || (row.live ? now : closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
       }
       function position(at) {
         return Math.max(0, Math.min(100, (Date.parse(at) - min) / range * 100));
@@ -5495,7 +5514,7 @@
         return '<article class="ticket-overview-interval"><strong>' + heading + '</strong> · ' +
           '<time>' + esc(L.elapsedHHMM(row.start, stop)) + '</time>' +
           (row.note ? ' · ' + esc(row.note) : !row.stop ? ' · ' + esc(t('ticketReader.pending')) : '') +
-          '<small>' + esc(fmtDate(row.start)) + ' → ' + esc(fmtDate(stop)) + '</small>' +
+          '<small>' + esc(fmtDate(row.start)) + ' → ' + esc(row.live ? t('task.open') : fmtDate(stop)) + '</small>' +
           '<span class="timeline-track" aria-hidden="true">' + segment(row, false) + '</span></article>';
       }
       var tickFormat = new Intl.DateTimeFormat(currentLocale(), range > 86400000
@@ -5541,7 +5560,11 @@
         };
       });
       container.querySelectorAll('[data-timeline-ticket]').forEach(function (link) {
-        link.addEventListener('click', close);
+        link.addEventListener('click', function (event) {
+          if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          close();
+          if (link.hash === window.location.hash) { event.preventDefault(); render(); }
+        });
       });
     } catch (error) {
       if (container.isConnected) container.textContent = translateRpcError(error.message);
