@@ -1219,3 +1219,20 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   font-size: 1.25rem;
   font-weight: 700;
 }
+
+.task-card, .task-list-row {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 8px;
+  overflow-wrap: anywhere;
+}
+.task-card summary { cursor: pointer; }
+.task-card.task-focused {
+  outline: 2px solid var(--accent);
+  border-radius: 8px;
+  background: #edf4ff;
+}
+.task-list-row { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.task-list-row a span { display: block; color: var(--text); }
+.task-mention { margin-block: 8px; }
+.task-mention label { display: block; margin-block: 5px; }
+.task-mention.mention-active select { outline: 2px solid var(--accent); }

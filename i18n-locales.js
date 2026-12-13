@@ -376,7 +376,16 @@
     "ticketReader.subTickets": "Sub-tickets",
     "ticketReader.totalTime": "Total elapsed time",
     "ticketReader.pending": "Pending",
-    "ticketReader.overlap": "The timelines share the same scale. Waiting periods can overlap."
+    "ticketReader.overlap": "The timelines share the same scale. Waiting periods can overlap.",
+    "task.mine": "My tasks",
+    "task.ticket": "Ticket tasks",
+    "task.empty": "No tasks",
+    "task.open": "To do",
+    "task.done": "Completed",
+    "task.complete": "Complete task",
+    "task.mention": "Mention a colleague (@)",
+    "task.assign": "Assign as a task",
+    "task.unavailable": "Task unavailable"
   },
   "it": {
     "ui.warehouses": "Magazzini",
@@ -1812,7 +1821,16 @@
     "ticketReader.subTickets": "Sottoticket",
     "ticketReader.totalTime": "Tempo totale trascorso",
     "ticketReader.pending": "In attesa",
-    "ticketReader.overlap": "Le linee usano la stessa scala. I periodi di attesa possono sovrapporsi."
+    "ticketReader.overlap": "Le linee usano la stessa scala. I periodi di attesa possono sovrapporsi.",
+    "task.mine": "I miei task",
+    "task.ticket": "Task del ticket",
+    "task.empty": "Nessuna attività",
+    "task.open": "Da fare",
+    "task.done": "Completata",
+    "task.complete": "Completa task",
+    "task.mention": "Menziona un collega (@)",
+    "task.assign": "Assegna come task",
+    "task.unavailable": "Task non disponibile"
   },
   "fr": {
     "ui.warehouses": "Entrepôts",
@@ -3247,7 +3265,16 @@
     "ticketReader.subTickets": "Sous-tickets",
     "ticketReader.totalTime": "Temps total écoulé",
     "ticketReader.pending": "En attente",
-    "ticketReader.overlap": "Les chronologies utilisent la même échelle. Les périodes d’attente peuvent se chevaucher."
+    "ticketReader.overlap": "Les chronologies utilisent la même échelle. Les périodes d’attente peuvent se chevaucher.",
+    "task.mine": "Mes tâches",
+    "task.ticket": "Tâches du ticket",
+    "task.empty": "Aucune tâche",
+    "task.open": "À faire",
+    "task.done": "Terminée",
+    "task.complete": "Terminer la tâche",
+    "task.mention": "Mentionner un collègue (@)",
+    "task.assign": "Assigner une tâche",
+    "task.unavailable": "Tâche indisponible"
   },
   "de": {
     "ui.warehouses": "Lagerhäuser",
@@ -4683,7 +4710,16 @@
     "ticketReader.subTickets": "Untertickets",
     "ticketReader.totalTime": "Gesamte verstrichene Zeit",
     "ticketReader.pending": "Ausstehend",
-    "ticketReader.overlap": "Die Zeitleisten verwenden dieselbe Skala. Wartezeiten können sich überschneiden."
+    "ticketReader.overlap": "Die Zeitleisten verwenden dieselbe Skala. Wartezeiten können sich überschneiden.",
+    "task.mine": "Meine Aufgaben",
+    "task.ticket": "Ticketaufgaben",
+    "task.empty": "Keine Aufgaben",
+    "task.open": "Offen",
+    "task.done": "Erledigt",
+    "task.complete": "Aufgabe abschließen",
+    "task.mention": "Person erwähnen (@)",
+    "task.assign": "Als Aufgabe zuweisen",
+    "task.unavailable": "Aufgabe nicht verfügbar"
   },
   "es": {
     "ui.warehouses": "Almacenes",
@@ -6119,7 +6155,16 @@
     "ticketReader.subTickets": "Subtickets",
     "ticketReader.totalTime": "Tiempo total transcurrido",
     "ticketReader.pending": "Pendiente",
-    "ticketReader.overlap": "Las cronologías comparten la misma escala. Los periodos de espera pueden solaparse."
+    "ticketReader.overlap": "Las cronologías comparten la misma escala. Los periodos de espera pueden solaparse.",
+    "task.mine": "Mis tareas",
+    "task.ticket": "Tareas del ticket",
+    "task.empty": "Sin tareas",
+    "task.open": "Pendiente",
+    "task.done": "Completada",
+    "task.complete": "Completar tarea",
+    "task.mention": "Mencionar a un compañero (@)",
+    "task.assign": "Asignar como tarea",
+    "task.unavailable": "Tarea no disponible"
   },
   "pt": {
     "ui.warehouses": "Armazéns",
@@ -7555,7 +7600,16 @@
     "ticketReader.subTickets": "Subchamados",
     "ticketReader.totalTime": "Tempo total decorrido",
     "ticketReader.pending": "Pendente",
-    "ticketReader.overlap": "As cronologias usam a mesma escala. Os períodos de espera podem sobrepor-se."
+    "ticketReader.overlap": "As cronologias usam a mesma escala. Os períodos de espera podem sobrepor-se.",
+    "task.mine": "As minhas tarefas",
+    "task.ticket": "Tarefas do chamado",
+    "task.empty": "Sem tarefas",
+    "task.open": "Por fazer",
+    "task.done": "Concluída",
+    "task.complete": "Concluir tarefa",
+    "task.mention": "Mencionar um colega (@)",
+    "task.assign": "Atribuir como tarefa",
+    "task.unavailable": "Tarefa indisponível"
   },
   "zh": {
     "ui.warehouses": "仓库",
@@ -8018,7 +8072,16 @@
     "ticketReader.subTickets": "子工单",
     "ticketReader.totalTime": "总耗时",
     "ticketReader.pending": "等待中",
-    "ticketReader.overlap": "时间线使用相同刻度。等待时间可能重叠。"
+    "ticketReader.overlap": "时间线使用相同刻度。等待时间可能重叠。",
+    "task.mine": "我的任务",
+    "task.ticket": "工单任务",
+    "task.empty": "暂无任务",
+    "task.open": "待办",
+    "task.done": "已完成",
+    "task.complete": "完成任务",
+    "task.mention": "提及同事（@）",
+    "task.assign": "分配为任务",
+    "task.unavailable": "任务不可用"
   }
 };
   Object.keys(catalogs).forEach(function (language) {

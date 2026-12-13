@@ -535,6 +535,13 @@
         state.v28 = !groupChatProbe.error;
       } catch (e) {}
     }
+    state.v29 = false;
+    if (state.v28) {
+      try {
+        var taskProbe = await sb.from('ticket_tasks').select('id', { head: true });
+        state.v29 = !taskProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -1091,17 +1098,20 @@
 
   function currentRoute() {
     var h = window.location.hash || '#/dashboard';
-    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})$/i);
-    if (m) return { name: 'detail', id: m[1] };
+    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})(?:\?task=([0-9a-f-]{36}))?$/i);
+    if (m) return { name: 'detail', id: m[1], task: m[2] };
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
   function requireAuth(route) {
-    if (!state.profile) { nav('#/login'); return false; }
+    if (!state.profile) {
+      if (route.task) state.taskAfterLogin = window.location.hash;
+      nav('#/login'); return false;
+    }
     return true;
   }
 
@@ -1132,7 +1142,8 @@
     try {
       if (route.name === 'dashboard') await viewDashboard(view);
       else if (route.name === 'tickets') await viewTicketList(view);
-      else if (route.name === 'detail') await viewTicketDetail(view, route.id);
+      else if (route.name === 'detail') await viewTicketDetail(view, route.id, route.task);
+      else if (route.name === 'tasks') await viewMyTasks(view);
       else if (route.name === 'new') viewNewTicket(view);
       else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
       else if (route.name === 'parts') {
@@ -1177,6 +1188,7 @@
       ] },
       { title: t('nav.group.work'), links: [
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
+        ...(state.v29 && p.role !== 'customer' ? [{ id: 'tasks', href: '#/tasks', label: t('task.mine') }] : []),
         { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
         ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: t('ui.warehouses'), perm: 'part.view' }] : []),
@@ -1504,7 +1516,9 @@
       if (!h || h === '#/login') { go('#/dashboard'); return; }
       render(); return;
     }
-    go('#/dashboard');
+    var destination = state.taskAfterLogin || '#/dashboard';
+    state.taskAfterLogin = null;
+    go(destination);
   }
 
   /* ----------------------------- dashboard ------------------------------ */
@@ -2534,6 +2548,110 @@
   }
 
   /* ---------------------------- ticket detail --------------------------- */
+  function taskLink(ticketId, taskId) {
+    return '#/ticket/' + ticketId + '?task=' + taskId;
+  }
+
+  function taskCard(task) {
+    return '<details class="task-card" id="task-' + task.id + '"><summary><strong>' +
+      esc(displayName(task.assignee_id)) + '</strong> · ' + esc(t(task.completed_at ? 'task.done' : 'task.open')) +
+      '</summary><p class="ticket-mail-body">' + esc(task.description) + '</p><small>' +
+      esc(displayName(task.created_by) + ' · ' + fmtDate(task.created_at)) + '</small>' +
+      (task.completed_at ? '<p>' + esc(t('task.done') + ' · ' + displayName(task.completed_by) + ' · ' + fmtDate(task.completed_at)) + '</p>' : '') +
+      (!task.completed_at && task.assignee_id === state.profile.id ?
+        '<p><button class="btn btn-primary btn-sm" data-task-complete="' + task.id + '">' + esc(t('task.complete')) + '</button></p>' : '') +
+      '</details>';
+  }
+
+  async function viewMyTasks(view) {
+    if (!state.v29 || state.profile.role === 'customer') return;
+    var result = await sb.from('ticket_tasks').select('*').eq('assignee_id', state.profile.id).order('created_at', { ascending: false });
+    if (result.error) throw result.error;
+    var tasks = result.data || [];
+    var ids = Array.from(new Set(tasks.map(function (row) { return row.ticket_id; })));
+    var tickets = ids.length ? await sb.from('tickets').select('id,ticket_no,title').in('id', ids) : { data: [] };
+    if (tickets.error) throw tickets.error;
+    await resolveNames(tasks.flatMap(function (row) { return [row.created_by, row.completed_by]; }).filter(Boolean));
+    var ticketMap = new Map((tickets.data || []).map(function (row) { return [row.id, row]; }));
+    view.innerHTML = '<div class="page-head"><h1>' + esc(t('task.mine')) + '</h1></div><div class="card">' +
+      (tasks.sort(function (a,b) { return Number(Boolean(a.completed_at))-Number(Boolean(b.completed_at)); })
+        .filter(function (row) { return ticketMap.has(row.ticket_id); }).map(function (row) {
+          var ticket = ticketMap.get(row.ticket_id);
+          return '<article class="task-list-row"><a href="' + taskLink(row.ticket_id, row.id) + '"><strong>' +
+            esc(L.formatTicketNo(ticket.ticket_no) + ' · ' + ticket.title) + '</strong><span>' +
+            esc(row.description) + '</span></a>' + badge(row.completed_at ? 'sla-ok' : 'status-open',
+              t(row.completed_at ? 'task.done' : 'task.open')) + '</article>';
+        }).join('') || '<p>' + esc(t('task.empty')) + '</p>') + '</div>';
+  }
+
+  async function renderTicketTasks(ticket, selected) {
+    var panel = document.getElementById('ticket-task-panel');
+    if (!panel) return;
+    var result = await sb.from('ticket_tasks').select('*').eq('ticket_id', ticket.id).order('created_at', { ascending: false });
+    if (!panel.isConnected) return;
+    if (result.error) { panel.textContent = translateRpcError(result.error.message); return; }
+    var tasks = result.data || [];
+    await resolveNames(tasks.flatMap(function (row) { return [row.assignee_id, row.created_by, row.completed_by]; }).filter(Boolean));
+    if (!panel.isConnected) return;
+    panel.innerHTML = '<h2>' + esc(t('task.ticket')) + '</h2>' + (tasks.map(taskCard).join('') || '<p>' + esc(t('task.empty')) + '</p>');
+    panel.querySelectorAll('[data-task-complete]').forEach(function (b) {
+      b.onclick = async function () {
+        b.disabled = true;
+        try {
+          var response = await sb.rpc('complete_ticket_task', { p_task: b.dataset.taskComplete });
+          if (response.error) throw response.error;
+          await renderTicketTasks(ticket, b.dataset.taskComplete);
+        } catch (error) { apiError(error); b.disabled = false; }
+      };
+    });
+    if (selected) {
+      var detail = document.getElementById('task-' + selected);
+      if (detail && panel.contains(detail)) {
+        detail.open = true;
+        detail.classList.add('task-focused');
+        detail.querySelector('summary').focus({ preventScroll: true });
+        detail.scrollIntoView({ block: 'center' });
+      } else {
+        panel.insertAdjacentHTML('beforeend', '<p>' + esc(t('task.unavailable')) + '</p>');
+        panel.scrollIntoView({ block: 'center' });
+      }
+    }
+  }
+
+  async function bindTaskMention(ticket, view) {
+    var field = view.querySelector('#task-mention');
+    if (!field) return;
+    var result = await sb.rpc('ticket_task_candidates', { p_ticket: ticket.id });
+    if (!field.isConnected || result.error) return;
+    var people = result.data || [];
+    var body = view.querySelector('#comment-input');
+    var select = field.querySelector('select');
+    var checkbox = field.querySelector('input');
+    people.forEach(function (person) { select.add(new Option(person.display_name, person.id)); });
+    select.onchange = function () {
+      var person = people.find(function (p) { return p.id === select.value; });
+      checkbox.disabled = !person;
+      if (!person) { checkbox.checked = false; return; }
+      var cursor = body.selectionStart;
+      var prefix = body.value.slice(0, cursor);
+      var mention = prefix.match(/(?:^|\s)@[^@\n]*$/);
+      var start = mention ? prefix.lastIndexOf('@') : cursor;
+      var spacer = start > 0 && !/\s/.test(body.value[start - 1]) ? ' ' : '';
+      body.setRangeText(spacer + '@' + person.display_name + ' ', start, cursor, 'end');
+      body.focus();
+    };
+    body.addEventListener('input', function () {
+      var token = /(?:^|\s)@([^@\n]*)$/.exec(body.value.slice(0, body.selectionStart));
+      if (!token || select.value) return;
+      var term = token[1].toLocaleLowerCase(currentLocale());
+      Array.from(select.options).slice(1).forEach(function (option) {
+        option.hidden = !option.text.toLocaleLowerCase(currentLocale()).includes(term);
+      });
+      field.classList.add('mention-active');
+    });
+    field.hidden = !people.length;
+  }
+
   async function showChatOnly(view, id) {
     if (!state.v28 || state.profile.role === 'customer') return false;
     var result = await sb.rpc('ticket_chat_context', { p_ticket: id });
@@ -2548,7 +2666,7 @@
     return true;
   }
 
-  async function viewTicketDetail(view, id) {
+  async function viewTicketDetail(view, id, selectedTask) {
     var tr = await sb.from('tickets').select('*').eq('id', id).single();
     if (tr.error || !tr.data) {
       if (await showChatOnly(view, id)) return;
@@ -2763,9 +2881,13 @@
           '<div id="comment-list"></div>' +
           '<div class="field" style="margin-top:10px"><textarea id="comment-input" placeholder="' +
             esc(t('detail.comments.addPh')) + '"></textarea></div>' +
+          (state.v29 && !isCustomer ? '<div id="task-mention" class="task-mention" hidden><label>' + esc(t('task.mention')) +
+            '<select id="task-person"><option value="">—</option></select></label>' +
+            '<label><input type="checkbox" id="task-assign" disabled> ' + esc(t('task.assign')) + '</label></div>' : '') +
           '<div class="form-actions" style="margin-top:0"><button class="btn btn-primary btn-sm" id="comment-post">' +
             esc(t('detail.comments.post')) + '</button></div>' +
         '</div>' +
+        (state.v29 && !isCustomer ? '<section class="card" id="ticket-task-panel"></section>' : '') +
         (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
         (state.v26 && !isCustomer ? '<section class="card" id="ticket-chat-panel"></section>' : '') +
       '</div>' +
@@ -3069,7 +3191,11 @@
       }
       var btn = this; btn.disabled = true;
       try {
-        var ins = await sb.from('ticket_comments').insert({
+        var person = view.querySelector('#task-person');
+        var ins = person && person.value ? await sb.rpc('post_targeted_ticket_comment', {
+          p_ticket: ticket.id, p_body: body, p_internal: isInternal,
+          p_person: person.value, p_task: view.querySelector('#task-assign').checked
+        }) : await sb.from('ticket_comments').insert({
           ticket_id: ticket.id, author_id: state.profile.id,
           body: body, is_internal: isInternal
         });
@@ -3109,6 +3235,9 @@
     if (ruBtn) ruBtn.onclick = function () {
       openServiceReportModal(ticket, function () { render(); });
     };
+    if (state.v29 && !isCustomer) await Promise.all([
+      bindTaskMention(ticket, view), renderTicketTasks(ticket, selectedTask)
+    ]);
     var nsb = document.getElementById('new-sub-btn');
     if (nsb) nsb.onclick = function () {
       /* v7.10: spare-part approval sub-ticket goes to HQ (dispatcher/admin). */
