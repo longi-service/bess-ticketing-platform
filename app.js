@@ -1999,45 +1999,23 @@
       var unassignedOpen = isOpen && !x.assigned_to;
       return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
         (unassignedOpen ? ' unassigned-open' : '') + (x.communication ? ' ticket-needs-update' : '') + '" data-id="' + x.id + '">' +
-        '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-        (state.v7 ? '<td>' + trackerBadge(x.tracker) + '</td>' : '') +
-        '<td><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
+        '<td class="tnum ticket-row-number"><a href="#/ticket/' + x.id + '">' +
+          esc(L.formatTicketNo(x.ticket_no)) + '</a></td>' +
+        (state.v7 ? '<td class="ticket-row-tracker">' + trackerBadge(x.tracker) + '</td>' : '') +
+        '<td class="ticket-row-title"><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
         (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
-        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
-        '<td>' + priBadge(x.priority) + '</td>' +
-        '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
-        '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
+        '<td class="ticket-row-status">' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
+        '<td class="ticket-row-priority">' + priBadge(x.priority) + '</td>' +
+        '<td class="muted ticket-row-project">' + esc(siteShort(x.site_id)) + '</td>' +
+        '<td class="ticket-row-assignee">' + (x.assigned_to ? esc(displayName(x.assigned_to))
                                 : '<span class="pill-unassigned">' + esc(t('list.unassigned')) + '</span>') +
           /* v6.1: routed support group badge */
           (state.v61 && x.assigned_group_id
             ? ' <span class="badge status-assigned">' + esc(groupName(x.assigned_group_id)) + '</span>' : '') +
         '</td>' +
-        '<td>' + badge(bCls, bLbl) +
+        '<td class="ticket-row-sla">' + badge(bCls, bLbl) +
              (x.escalated ? ' ' + badge('escalated', t('detail.escalated')) : '') + '</td>' +
-        '<td class="muted">' + esc(fmtDate(x.updated_at)) + '</td>' +
-      '</tr>';
-  }
-
-  function ticketTable(tickets) {
-    if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
-    var rows = tickets.map(ticketRowHtml).join('');
-      return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
-        (unassignedOpen ? ' unassigned-open' : '') + (x.communication ? ' ticket-needs-update' : '') + '" data-id="' + x.id + '">' +
-        '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-        '<td><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
-        (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
-        '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
-        '<td>' + priBadge(x.priority) + '</td>' +
-        '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
-        '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
-                                : '<span class="pill-unassigned">' + esc(t('list.unassigned')) + '</span>') +
-          /* v6.1: routed support group badge */
-          (state.v61 && x.assigned_group_id
-            ? ' <span class="badge status-assigned">' + esc(groupName(x.assigned_group_id)) + '</span>' : '') +
-        '</td>' +
-        '<td>' + badge(bCls, bLbl) +
-             (x.escalated ? ' ' + badge('escalated', t('detail.escalated')) : '') + '</td>' +
-        '<td class="muted">' + esc(fmtDate(x.updated_at)) + '</td>' +
+        '<td class="muted ticket-row-updated">' + esc(fmtDate(x.updated_at)) + '</td>' +
       '</tr>';
   }
 
@@ -2057,10 +2035,11 @@
     return '<th class="sortable" data-sort="' + key + '" style="cursor:pointer;white-space:nowrap">' +
       esc(t(SORTABLE_COLS[key])) + arrow + '</th>';
   }
-  function ticketTable(tickets, sort) {
+  function ticketTable(tickets, sort, compact) {
     if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     var rows = tickets.map(ticketRowHtml).join('');
-    return '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
+    return '<div class="ticket-table-wrap' + (compact ? ' ticket-table-compact' : '') +
+      '"><table class="tbl" role="table"><thead><tr>' +
       sortTh('ticket_no', sort) +
       (state.v7 ? '<th>' + esc(t('tickets.tracker')) + '</th>' : '') +
       sortTh('title', sort) +
@@ -2124,6 +2103,7 @@
   }
 
   async function viewTicketList(view) {
+    view.classList.add('ticket-list-page');
     var f = state.listFilters;
     /* v9.1 (#5, R4): reset to page 0 only when the filters/sort changed —
        pager clicks re-render with the same signature and keep their page. */
@@ -2215,15 +2195,27 @@
     /* v3 U11: CSV export — dispatcher/admin/pm only. */
     var canExport = ['admin', 'dispatcher', 'pm'].indexOf(role) !== -1;
 
+    var sort = state.listSort || { key: 'updated_at', dir: 'desc' };
+    var sortChoices = {};
+    Object.keys(SORTABLE_COLS).forEach(function (key) {
+      sortChoices[key + ':asc'] = t(SORTABLE_COLS[key]) + ' ↑';
+      sortChoices[key + ':desc'] = t(SORTABLE_COLS[key]) + ' ↓';
+    });
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('list.title')) + '</h1>' +
       (L.can('ticket.create', role)
         ? '<button class="btn btn-primary" id="new-ticket-btn">+ ' + esc(t('nav.newTicket')) + '</button>' : '') +
       '</div>' +
       '<div class="tabs" id="status-tabs">' + tabBtns + '</div>' +
-      '<div class="card"><div class="filters">' +
-        '<div class="f search"><label>' + esc(t('common.search')) + '</label>' +
+      '<div class="card ticket-filter-card' + (state.ticketFiltersExpanded ? ' ticket-filters-expanded' : '') +
+        '"><div class="filters">' +
+        '<div class="f search"><label for="f-q">' + esc(t('common.search')) + '</label>' +
           '<input type="text" id="f-q" placeholder="' + esc(t('list.searchPh')) + '" value="' + esc(f.q) + '"></div>' +
+        '<button class="btn ticket-filter-toggle" id="ticket-filter-toggle" aria-controls="ticket-filter-options" aria-expanded="' +
+          Boolean(state.ticketFiltersExpanded) + '">' + esc(t('list.mobileFilters')) + '</button>' +
+        '<div class="ticket-filter-options" id="ticket-filter-options">' +
+        '<div class="f ticket-mobile-sort"><label for="ticket-mobile-sort">' + esc(t('list.mobileSort')) + '</label>' +
+          '<select id="ticket-mobile-sort">' + selectOptions(sortChoices, sort.key + ':' + sort.dir) + '</select></div>' +
         '<div class="f"><label>' + esc(t('list.filter.status')) + '</label>' +
           '<select id="f-status">' + selectOptions(Object.assign({ '': t('common.all') }, Object.fromEntries(ticketStatusKeys().map(function (status) { return [status, ticketStatusName(status)]; }))), f.status) + '</select></div>' +
         /* v7.7: tracker filter */
@@ -2292,8 +2284,8 @@
           '<button class="chip' + (f.contractOnly ? ' active' : '') + '" id="qf-contract">' +
             esc(t('list.quickFilter.contractOnly')) + '</button>' +
         '</div></div>' +
-      '</div>' +
-      '<div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '</div></div>' +
+      '<div class="ticket-filter-actions">' +
         '<button class="btn btn-sm" id="f-clear">' + esc(t('common.clear')) + '</button>' +
         (canExport ? '<button class="btn btn-sm" id="export-csv">' + esc(t('list.exportCsv')) + '</button>' : '') +
         viewsSel +
@@ -2301,7 +2293,7 @@
         '<button class="btn btn-sm btn-danger" id="view-del">' + esc(t('list.viewDelete')) + '</button>' +
       '</div>' +
       '<div class="list-scope-line" id="list-scope-line">' + scopeLineInner(tickets.length) + '</div>' +
-      '<div id="list-result">' + ticketTable(tickets, state.listSort) + '</div>' +
+      '<div id="list-result">' + ticketTable(tickets, state.listSort, true) + '</div>' +
       /* v9.1 (#5, R4): pager — "load more" is replaced by prev/next. */
       '<div style="margin-top:12px;display:flex;gap:8px;align-items:center;justify-content:center">' +
         '<button class="btn btn-sm" id="page-prev"' + (pg.hasPrev ? '' : ' disabled') + '>' +
@@ -2314,6 +2306,16 @@
     if (L.can('ticket.create', role)) {
       document.getElementById('new-ticket-btn').onclick = function () { nav('#/new'); };
     }
+    document.getElementById('ticket-filter-toggle').onclick = function () {
+      state.ticketFiltersExpanded = !state.ticketFiltersExpanded;
+      this.setAttribute('aria-expanded', String(state.ticketFiltersExpanded));
+      this.closest('.ticket-filter-card').classList.toggle('ticket-filters-expanded', state.ticketFiltersExpanded);
+    };
+    document.getElementById('ticket-mobile-sort').onchange = function () {
+      var values = this.value.split(':');
+      state.listSort = { key: values[0], dir: values[1] };
+      render();
+    };
     var deb = null;
     function refetch() {
       f.status = document.getElementById('f-status').value;
