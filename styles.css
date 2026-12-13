@@ -1249,3 +1249,32 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .task-tree-count { margin-block: 4px 10px; }
 .task-card .btn { margin: 5px 5px 0 0; }
 .ticket-time-task { --lane-color: #9a3973; }
+.timeline-jump:not([data-timeline-segment]) {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #215793;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ticket-time-lane:not(.ticket-time-lifecycle) .ticket-lane-track { height: 24px; }
+.ticket-lane-track [data-timeline-segment] {
+  position: absolute;
+  inset-block: 0;
+  min-width: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: linear-gradient(transparent 6px, var(--lane-color) 6px, var(--lane-color) 18px, transparent 18px);
+  cursor: pointer;
+}
+.ticket-lane-track [data-pending] { opacity: .58; }
+.ticket-lane-track [data-timeline-segment]:is(:focus-visible, :hover) {
+  z-index: 1;
+  opacity: 1;
+  outline: 2px solid #163047;
+  outline-offset: -2px;
+}
+.chat-timeline-focus { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 5px; }

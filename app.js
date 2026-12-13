@@ -5406,8 +5406,8 @@
       var milestones = [];
       var now = new Date().toISOString();
       var closeAt = ticket.closed_at || (ticket.status === 'closed' ? ticket.updated_at : null);
-      function add(at, label, lane) {
-        if (at && Number.isFinite(Date.parse(at))) milestones.push({ at: at, label: label, lane: lane });
+      function add(at, label, lane, destination) {
+        if (at && Number.isFinite(Date.parse(at))) milestones.push({ at: at, label: label, lane: lane, destination: destination });
       }
       add(ticket.created_at, t('detail.tl.created'), '');
       add(L.responseStoppedAt(ticket), t('detail.tl.responded'), '');
@@ -5432,15 +5432,16 @@
           var answer = responses.get(message.id);
           var at = L.emailMessageTime(message);
           var label = direction + ' · ' + message.subject;
-          add(at, label, name);
+          var destination = { email: message.id };
+          add(at, label, name, destination);
           var recipient = message.direction === 'inbound'
             ? answer && answer.author_id ? displayName(answer.author_id) + ' · ' + staffFunction(answer.author_function) : t('ui.team.assistenza')
             : answer ? answer.sender_name || answer.sender_email : (message.recipients_to || []).join(', ');
           if (recipient) label += ' → ' + recipient;
           if (answer && answer.reply_to_message_id !== message.id) label += ' (' + t('ui.estimated') + ')';
           var receipt = (read.data || []).find(function (r) { return r.message_id === message.id; });
-          if (receipt) add(receipt.acknowledged_at, t('ticketReader.read') + ' · ' + message.subject, name);
-          return { start: at, stop: answer ? L.emailMessageTime(answer) : null, label: label };
+          if (receipt) add(receipt.acknowledged_at, t('ticketReader.read') + ' · ' + message.subject, name, destination);
+          return { start: at, stop: answer ? L.emailMessageTime(answer) : null, label: label, destination: destination };
         }) };
       });
       var replies = new Map();
@@ -5453,18 +5454,20 @@
         var author = displayName(row.author_id) + ' · ' + staffFunction(row.author_function);
         var target = displayName(row.recipient_id) + ' · ' + staffFunction(row.recipient_function);
         var batch = row.batch_id || row.id;
-        if (!chatMilestones.has(batch)) add(row.created_at, author, t('ui.chat.interna.62'));
+        var destination = { chat: batch };
+        if (!chatMilestones.has(batch)) add(row.created_at, author, t('ui.chat.interna.62'), destination);
         chatMilestones.add(batch);
-        return { start: row.created_at, stop: reply && reply.created_at, label: author + ' → ' + target };
+        return { start: row.created_at, stop: reply && reply.created_at, label: author + ' → ' + target, destination: destination };
       });
       var childRows = children.map(function (child) {
         var label = L.formatTicketNo(child.ticket_no) + ' · ' + trackerName(child.tracker) + ' · ' + child.title;
-        add(child.created_at, t('detail.tl.created') + ' · ' + label, t('ticketReader.subTickets'));
-        add(child.resolved_at, t('detail.tl.resolved') + ' · ' + label, t('ticketReader.subTickets'));
+        var destination = { link: '#/ticket/' + child.id };
+        add(child.created_at, t('detail.tl.created') + ' · ' + label, t('ticketReader.subTickets'), destination);
+        add(child.resolved_at, t('detail.tl.resolved') + ' · ' + label, t('ticketReader.subTickets'), destination);
         var childClose = child.closed_at || (child.status === 'closed' ? child.updated_at : null);
-        add(childClose, t('detail.tl.closed') + ' · ' + label, t('ticketReader.subTickets'));
+        add(childClose, t('detail.tl.closed') + ' · ' + label, t('ticketReader.subTickets'), destination);
         return { start: child.created_at, stop: childClose, label: label,
-          link: '#/ticket/' + child.id, note: ticketStatusName(child.status, child.workflow_key) };
+          destination: destination, note: ticketStatusName(child.status, child.workflow_key) };
       });
       var sections = emailSections.concat([
         { name: t('ui.chat.interna.62'), tone: 'ticket-time-chat', rows: chatRows },
@@ -5474,10 +5477,11 @@
         name: t('task.ticket'), tone: 'ticket-time-task', rows: tasks.map(function (task) {
           var label = L.formatTicketNo(taskTickets.get(task.ticket_id)) + ' · ' + task.description +
             ' · ' + displayName(task.assignee_id);
-          add(task.created_at, t('detail.tl.created') + ' · ' + label, t('task.ticket'));
-          add(task.completed_at, t('task.done') + ' · ' + label, t('task.ticket'));
+          var destination = { link: taskLink(task.ticket_id, task.id) };
+          add(task.created_at, t('detail.tl.created') + ' · ' + label, t('task.ticket'), destination);
+          add(task.completed_at, t('task.done') + ' · ' + label, t('task.ticket'), destination);
           return { start: task.created_at, stop: task.completed_at, label: label,
-            link: taskLink(task.ticket_id, task.id), live: !task.completed_at,
+            destination: destination, live: !task.completed_at,
             note: t(task.completed_at ? 'task.done' : blockedTasks.has(task.id) ? 'task.blocked' : 'task.open') };
         })
       });
@@ -5501,16 +5505,27 @@
       function position(at) {
         return Math.max(0, Math.min(100, (Date.parse(at) - min) / range * 100));
       }
+      function timelineAction(destination, label, attributes, contents) {
+        if (!destination) return esc(label);
+        if (destination.link) return '<a href="' + esc(destination.link) + '" data-timeline-ticket' +
+          attributes + '>' + contents + '</a>';
+        return '<button type="button" class="timeline-jump" ' + (destination.email
+          ? 'data-timeline-email="' + esc(destination.email) : 'data-timeline-chat="' + esc(destination.chat)) +
+          '"' + attributes + '>' + contents + '</button>';
+      }
       function segment(row, graph) {
         var offset = position(row.start);
         var width = Math.max(0, position(rowEnd(row)) - offset);
-        return '<i class="' + (!row.stop ? 'timeline-pending' : '') + '" style="inset-inline-start:' +
-          offset + '%;width:' + width + '%"' + (graph ? ' title="' +
-            esc(row.label + ' · ' + L.elapsedHHMM(row.start, rowEnd(row))) + '"' : '') + '></i>';
+        var style = ' style="inset-inline-start:' + offset + '%;width:' + width + '%"';
+        var title = row.label + ' · ' + L.elapsedHHMM(row.start, rowEnd(row));
+        if (graph && row.destination) return timelineAction(row.destination, title, ' data-timeline-segment' +
+          (!row.stop ? ' data-pending' : '') + style + ' title="' + esc(title) + '" aria-label="' + esc(title) + '"', '');
+        return '<i class="' + (!row.stop ? 'timeline-pending' : '') + '"' + style +
+          (graph ? ' title="' + esc(title) + '"' : '') + '></i>';
       }
       function interval(row) {
         var stop = rowEnd(row);
-        var heading = row.link ? '<a href="' + row.link + '" data-timeline-ticket>' + esc(row.label) + '</a>' : esc(row.label);
+        var heading = timelineAction(row.destination, row.label, '', esc(row.label));
         return '<article class="ticket-overview-interval"><strong>' + heading + '</strong> · ' +
           '<time>' + esc(L.elapsedHHMM(row.start, stop)) + '</time>' +
           (row.note ? ' · ' + esc(row.note) : !row.stop ? ' · ' + esc(t('ticketReader.pending')) : '') +
@@ -5533,7 +5548,7 @@
           if (!section.rows.length) return '';
           return '<div class="ticket-time-lane ' + section.tone + '"><button type="button" class="ticket-lane-label" ' +
             'data-timeline-lane="' + index + '">' + esc(section.name) + '</button>' +
-            '<div class="ticket-lane-track" aria-hidden="true">' + section.rows.map(function (row) {
+            '<div class="ticket-lane-track">' + section.rows.map(function (row) {
               return segment(row, true);
             }).join('') + '</div></div>';
         }).join('') + '</div>';
@@ -5544,7 +5559,7 @@
         '</p><small>' + esc(t('ticketReader.overlap')) + '</small></div>' +
         graph + '<details id="timeline-lane-overview" class="ticket-overview-section" open><summary>' + esc(t('ticketReader.overview')) + '</summary>' +
         '<ol class="ticket-overview-events">' + milestones.map(function (event) {
-          return '<li><time>' + esc(fmtDate(event.at)) + '</time> · ' + esc(event.label) +
+          return '<li><time>' + esc(fmtDate(event.at)) + '</time> · ' + timelineAction(event.destination, event.label, '', esc(event.label)) +
             (event.lane ? '<small>' + esc(event.lane) + '</small>' : '') + '</li>';
         }).join('') + '</ol></details>' + sections.map(function (section, index) {
           return '<details id="timeline-lane-' + index + '" class="ticket-overview-section ' + section.tone + '"><summary>' + esc(section.name) + ' (' + section.rows.length +
@@ -5557,6 +5572,26 @@
           section.open = true;
           section.querySelector('summary').focus({ preventScroll: true });
           section.scrollIntoView({ block: 'nearest' });
+        };
+      });
+      container.querySelectorAll('[data-timeline-email],[data-timeline-chat]').forEach(function (button) {
+        button.onclick = function () {
+          var email = button.dataset.timelineEmail;
+          var target = email ? document.querySelector('#ticket-mail-panel [data-email-open="' + CSS.escape(email) + '"]') :
+            document.getElementById('chat-' + button.dataset.timelineChat);
+          if (!target) { toast(t('detail.notFoundOrNoAccess'), 'error'); return; }
+          close();
+          var thread = target.closest('[data-ticket-thread]');
+          if (thread) thread.open = true;
+          if (!email) target.tabIndex = -1;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'center' });
+          if (email) target.click();
+          else {
+            var previous = document.querySelector('.chat-timeline-focus');
+            if (previous) previous.classList.remove('chat-timeline-focus');
+            target.classList.add('chat-timeline-focus');
+          }
         };
       });
       container.querySelectorAll('[data-timeline-ticket]').forEach(function (link) {
