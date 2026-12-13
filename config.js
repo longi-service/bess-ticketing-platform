@@ -3,5 +3,7 @@
  */
 window.APP_CONFIG = {
   SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: "PASTE_PUBLISHABLE_KEY_HERE"
+  SUPABASE_ANON_KEY: "PASTE_PUBLISHABLE_KEY_HERE",
+  // Shared mailbox addresses and aliases to exclude from Reply.
+  TICKET_MAILBOX_ADDRESSES: []
 };

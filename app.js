@@ -5338,6 +5338,13 @@
             '</span></header>' + messageBody(item.text, item.heading) + item.timing + '</article>';
         }).join('') + '</div></details>';
     }
+    function replyInThread(message, notice, back) {
+      var mailboxAddresses = messages.filter(function (row) {
+        return row.thread_id === message.thread_id && row.direction === 'outbound' && row.status === 'sent';
+      }).map(function (row) { return row.sender_email; });
+      return openTicketMailComposer(ticket, null, message, notice, readerHistory(message, true), back, mailboxAddresses);
+    }
+
     function openReader(message) {
       var item = readerMessages.get(message.id);
       var inbound = message.direction === 'inbound';
@@ -5347,8 +5354,8 @@
         item.timing + '</section>' + readerHistory(message, false),
         (inbound ? '<button class="btn" id="reader-read"' + (unread ? '' : ' disabled') + '>' +
           esc(t(unread ? 'ticketReader.markRead' : 'ticketReader.read')) + '</button>' : '') +
-        (inbound || message.status === 'draft' ? '<button class="btn btn-primary" id="reader-reply">' +
-          esc(t(inbound ? 'ui.reply' : 'ui.edit.draft')) + '</button>' : ''), true);
+        (['received', 'sent', 'draft'].includes(message.status) ? '<button class="btn btn-primary" id="reader-reply">' +
+          esc(t(message.status === 'draft' ? 'ui.edit.draft' : 'ui.reply')) + '</button>' : ''), true);
       var modal = document.querySelector('#m-back .modal');
       modal.classList.add('mail-reader-modal');
       startCommunicationClocks(modal);
@@ -5365,8 +5372,11 @@
       };
       var replyButton = document.getElementById('reader-reply');
       if (replyButton) replyButton.onclick = function () {
-        openTicketMailComposer(ticket, inbound ? null : message, inbound ? message : null, false,
-          readerHistory(message, true), function () { if (panel.isConnected) openReader(message); }).catch(apiError);
+        function back() { if (panel.isConnected) openReader(message); }
+        var composer = message.status === 'draft'
+          ? openTicketMailComposer(ticket, message, null, false, readerHistory(message, false), back)
+          : replyInThread(message, false, back);
+        composer.catch(apiError);
       };
     }
     function messageHtml(m, replies, previousBodies) {
@@ -5430,6 +5440,8 @@
       var latestSent = history.filter(function (m) { return m.status === 'sent'; }).sort(function (a, b) {
         return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a));
       })[0];
+      var latest = latestSent && (!reply || Date.parse(L.emailMessageTime(latestSent)) > Date.parse(L.emailMessageTime(reply)))
+        ? latestSent : reply;
       var manualParent = latestSent || reply;
       var count = state.v26 ? history.filter(function (m) { return m.direction === 'inbound' && !seen.has(m.id); }).length : 0;
       var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary || count > 0;
@@ -5440,6 +5452,7 @@
         ' · ' + history.length + (history.length === 1 ? ' ' + t('ui.messageSingular') : ' ' + t('ui.messagePlural')) +
         (count ? ' <span class="communication-badge">' + count + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') + '</summary>' +
         '<div class="mail-actions">' +
+        (latest ? '<button class="btn btn-primary btn-sm" data-mail-reply="' + latest.id + '">' + esc(t('ui.reply')) + '</button>' : '') +
         (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
         (count && !state.v28 ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
         (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + ('">' + esc(t('ui.registra.risposta.ricevuta')) + '</button>') : '') +
@@ -5485,8 +5498,9 @@
           openContactModal({ first_name: message.sender_name || message.sender_email.split('@')[0], email: message.sender_email },
             async function () { await loadReferenceData(); await renderTicketMail(ticket); });
         } else {
-          openTicketMailComposer(ticket, button.dataset.mailDraft ? message : null, (button.dataset.mailReply || button.dataset.mailNotice) ? message : null, Boolean(button.dataset.mailNotice))
-            .catch(apiError);
+          var composer = button.dataset.mailDraft ? openTicketMailComposer(ticket, message, null) :
+            replyInThread(message, Boolean(button.dataset.mailNotice));
+          composer.catch(apiError);
         }
       };
     });
@@ -5729,7 +5743,7 @@
     }
   }
 
-  async function openTicketMailComposer(ticket, draft, reply, notice, history, back) {
+  async function openTicketMailComposer(ticket, draft, reply, notice, history, back, mailboxAddresses) {
     var bcc = [];
     if (draft) {
       var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
@@ -5742,6 +5756,9 @@
     });
     var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
     var noticeBody = notice ? t('mail.linkNotice', { number: L.formatTicketNo(ticket.ticket_no) }) : '';
+    var ownAddresses = (Array.isArray(cfg.TICKET_MAILBOX_ADDRESSES) ? cfg.TICKET_MAILBOX_ADDRESSES : [])
+      .concat(mailboxAddresses || [], [state.profile.email]);
+    var replyRecipients = L.emailReplyRecipients(reply, ownAddresses);
     var recipientLabels = { to: t('ui.to'), cc: t('mail.copy'), bcc: t('mail.blindCopy') };
     var close = openModal(t('ui.compose.ticket.email'),
       ('<div class="field"><label for="mail-address-book">' + esc(t('ui.address.book')) + '</label><select id="mail-address-book">') +
@@ -5750,11 +5767,8 @@
         return '<button class="btn" data-mail-add="' + kind + '">' +
           esc(t('mail.addRecipient', { field: recipientLabels[kind] })) + '</button>';
       }).join('') + '</div>' +
-      ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : reply && reply.sender_email) +
-      ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : notice && reply
-        ? (reply.recipients_cc || []).filter(function (address) {
-          return address.toLowerCase() !== (reply.sender_email || '').toLowerCase();
-        }).join(', ') : '') +
+      ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : replyRecipients.to.join(', ')) +
+      ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : replyRecipients.cc.join(', ')) +
       ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
       ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') + (history || ''),
       ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +

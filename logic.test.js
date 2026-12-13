@@ -1203,5 +1203,14 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
   eq('response time starts from actual send, after draft creation',
     L.elapsedHHMM(L.emailMessageTime(outgoing), L.emailMessageTime(reply)), '00:50');
 }
+eq('Reply preserves To and CC and removes self and duplicates', L.emailReplyRecipients({
+  direction: 'inbound', sender_email: 'sender@example.test',
+  recipients_to: ['helpdesk@example.test', 'lead@example.test'],
+  recipients_cc: ['LEAD@example.test', 'copy@example.test'], recipients_bcc: ['private@example.test']
+}, ['HelpDesk@example.test']), { to: ['sender@example.test', 'lead@example.test'], cc: ['copy@example.test'] });
+eq('Reply to sent message retains its original recipients', L.emailReplyRecipients({
+  direction: 'outbound', sender_email: 'helpdesk@example.test',
+  recipients_to: ['lead@example.test'], recipients_cc: ['copy@example.test']
+}, []), { to: ['lead@example.test'], cc: ['copy@example.test'] });
 console.log(`\nlogic.test.js: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('Failed:', failures.join(' | ')); process.exit(1); }

@@ -293,6 +293,24 @@
       { body: original, quoted: '' };
   }
 
+  function emailReplyRecipients(message, ownAddresses) {
+    var normalize = function (address) { return String(address || '').trim().toLowerCase(); };
+    var used = new Set((ownAddresses || []).map(normalize));
+    function recipients(list) {
+      return list.filter(function (address) {
+        var key = normalize(address);
+        if (!key || used.has(key)) return false;
+        used.add(key);
+        return true;
+      }).map(function (address) { return address.trim(); });
+    }
+    var inbound = message && message.direction === 'inbound' ? [message.sender_email] : [];
+    return {
+      to: recipients(inbound.concat(message && message.recipients_to || [])),
+      cc: recipients(message && message.recipients_cc || [])
+    };
+  }
+
   function emailMessageTime(message) {
     return message.direction === 'outbound' && message.status === 'sent' ? message.sent_at || message.created_at : message.created_at;
   }
@@ -1728,6 +1746,7 @@
     elapsedHHMM: elapsedHHMM,
     splitEmailQuote: splitEmailQuote,
     emailMessageTime: emailMessageTime,
+    emailReplyRecipients: emailReplyRecipients,
     emailReplies: emailReplies,
     isSlaBreached: isSlaBreached,
     slaAlertLevel: slaAlertLevel,
