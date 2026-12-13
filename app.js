@@ -1227,15 +1227,13 @@
           '<div class="mobile-topbar">' +
             ('<button class="hamburger" id="hamburger" aria-label="' + esc(t('ui.menu')) + '">☰</button>') +
             '<img src="assets/longi-logo.svg" alt="LONGi" class="mobile-logo">' +
-            languagePicker('mobile-lang-toggle') +
           '</div>' +
           '<main class="page" id="view"></main>' +
         '</div>' +
       '</div>';
-    ['lang-toggle', 'mobile-lang-toggle'].forEach(function (id) {
-      var picker = document.getElementById(id);
-      picker.onchange = function () { setLang(this.value, this); };
-    });
+    document.getElementById('lang-toggle').onchange = function () {
+      setLang(this.value, this);
+    };
     document.getElementById('logout-btn').onclick = logout;
     /* v6.2: personal notification preferences modal (all roles). */
     document.getElementById('notif-prefs-btn').onclick = openMyNotificationsModal;
