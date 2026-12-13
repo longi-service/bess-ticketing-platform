@@ -966,3 +966,39 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .ticket-mail-thread > summary { cursor: pointer; }
 #inbox-mail-target-wrap { border: 0; min-width: 0; padding: 0; }
 #inbox-mail-search input { flex: 1 1 180px; }
+
+.communication-badge {
+  display: inline-block;
+  margin-block: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #e4edff;
+  color: #173c77;
+  font-size: .79rem;
+  font-weight: 700;
+}
+.ticket-needs-update .ticket-communication-title, .communication-unread > summary {
+  font-weight: 750;
+}
+.ticket-needs-update td:first-child {
+  box-shadow: inset 3px 0 #306cd2;
+}
+.ticket-chat-message {
+  border-top: 1px solid var(--border);
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.ticket-chat-message small, .communication-time, .email-quote {
+  color: var(--text-muted);
+}
+.communication-time {
+  margin-block: 5px;
+  font-size: .85rem;
+}
+.communication-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.email-quote { margin-top: 8px; }
+.email-quote summary { cursor: pointer; }
+.email-row-time { display: block; }

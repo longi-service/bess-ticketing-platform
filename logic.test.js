@@ -1179,5 +1179,28 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
   eq('configured custom state cannot bypass engineer close restrictions',
     L.allowedTransitionsWf(flow, 'checking_stock', 'engineer', { isAssignee: true }, true), []);
 }
+{
+  const fresh = 'Domani va bene.';
+  const quote = 'Il 12 dicembre, Help Desk ha scritto:\n> Il tecnico passerà domani.';
+  eq('reply separates quoted Italian email while retaining it', L.splitEmailQuote(fresh + '\r\n\r\n' + quote), {
+    body: fresh, quoted: quote
+  });
+  const interleaved = '> Press reset.\nWe have already tried that.\n> Call support.';
+  eq('quote handling preserves replies written between quoted lines', L.splitEmailQuote(interleaved).body, interleaved);
+  eq('unmatched plain horizontal line stays in the message',
+    L.splitEmailQuote('Measured values\n_______\n500 V').body, 'Measured values\n_______\n500 V');
+  const incoming = { id: 'a', status: 'received', direction: 'inbound', created_at: '2026-12-01T10:00:00Z' };
+  const draft = { id: 'draft', status: 'draft', direction: 'outbound', reply_to_message_id: 'a',
+    created_at: '2026-12-01T10:01:00Z' };
+  const outgoing = { id: 'b', status: 'sent', direction: 'outbound', reply_to_message_id: 'a',
+    created_at: '2026-12-01T10:02:00Z', sent_at: '2026-12-01T10:10:00Z' };
+  const reply = { id: 'c', status: 'received', direction: 'inbound', reply_to_message_id: 'b',
+    created_at: '2026-12-01T11:00:00Z' };
+  const replies = L.emailReplies([reply, draft, incoming, outgoing]);
+  eq('draft does not stop the team response clock', replies.get('a').id, 'b');
+  eq('external reply is paired with original outgoing message', replies.get('b').id, 'c');
+  eq('response time starts from actual send, after draft creation',
+    L.elapsedHHMM(L.emailMessageTime(outgoing), L.emailMessageTime(reply)), '00:50');
+}
 console.log(`\nlogic.test.js: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('Failed:', failures.join(' | ')); process.exit(1); }

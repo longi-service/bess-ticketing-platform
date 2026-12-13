@@ -479,6 +479,13 @@
         state.v25 = !threadProbe.error;
       } catch (e) {}
     }
+    state.v26 = false;
+    if (state.v25) {
+      try {
+        var chatProbe = await sb.from('ticket_chat_messages').select('id', { head: true });
+        state.v26 = !chatProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -1991,10 +1998,11 @@
       var isOpen = L.TERMINAL_STATUSES.indexOf(x.status) === -1;
       var unassignedOpen = isOpen && !x.assigned_to;
       return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
-        (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
+        (unassignedOpen ? ' unassigned-open' : '') + (x.communication ? ' ticket-needs-update' : '') + '" data-id="' + x.id + '">' +
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
         (state.v7 ? '<td>' + trackerBadge(x.tracker) + '</td>' : '') +
-        '<td>' + esc(x.title) + '</td>' +
+        '<td><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
+        (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
         '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
@@ -2014,9 +2022,10 @@
     if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     var rows = tickets.map(ticketRowHtml).join('');
       return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
-        (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
+        (unassignedOpen ? ' unassigned-open' : '') + (x.communication ? ' ticket-needs-update' : '') + '" data-id="' + x.id + '">' +
         '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-        '<td>' + esc(x.title) + '</td>' +
+        '<td><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
+        (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
         '<td>' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td>' + priBadge(x.priority) + '</td>' +
         '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
@@ -2121,6 +2130,9 @@
     var listSig = JSON.stringify({ f: f, s: state.listSort });
     if (state._listSig !== listSig) { state._listSig = listSig; state.listPage = 0; }
     var tickets = await fetchTickets(f, { limit: LIST_PAGE_SIZE, offset: state.listPage * LIST_PAGE_SIZE, sort: state.listSort });
+    var updates = await communicationUpdates(tickets.map(function (row) { return row.id; }));
+    var updatesById = new Map(updates.map(function (update) { return [update.ticket_id, update]; }));
+    tickets.forEach(function (row) { row.communication = updatesById.get(row.id); });
     /* v9.1 (#4, R4): assignee-filter options — the assignable pool. */
     var assignees = [];
     try {
@@ -2417,6 +2429,26 @@
     var nextBtn = document.getElementById('page-next');
     if (nextBtn) nextBtn.onclick = function () { state.listPage++; render(); };
     bindTableNav(view);
+    var activityRows = Array.from(view.querySelectorAll('tr[data-id]'));
+    if (state.v26 && activityRows.length && state.profile.role !== 'customer') {
+      var checkingActivity = false;
+      var activityTimer = setInterval(async function () {
+        if (!activityRows[0].isConnected) { clearInterval(activityTimer); return; }
+        if (checkingActivity || document.hidden) return;
+        checkingActivity = true;
+        try {
+          var current = await communicationUpdates(activityRows.map(function (row) { return row.dataset.id; }));
+          var byId = new Map(current.map(function (item) { return [item.ticket_id, item]; }));
+          activityRows.forEach(function (row) {
+            var update = byId.get(row.dataset.id);
+            row.classList.toggle('ticket-needs-update', Boolean(update));
+            var slot = row.querySelector('[data-row-communication]');
+            if (slot) slot.innerHTML = communicationBadge(update);
+          });
+        } finally { checkingActivity = false; }
+      }, 30000);
+    }
+
   }
 
   /* v3 U11: export the CURRENTLY filtered tickets (all pages, cap 2000).
@@ -2564,6 +2596,7 @@
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
         (canTriageEmail ? 'Smista email' : 'Route to project') + '</button> ' : '') +
       (canTakeCharge ? '<button class="btn btn-primary btn-sm" id="take-charge">Take charge</button>' : '') +
@@ -2672,6 +2705,7 @@
             esc(t('detail.comments.post')) + '</button></div>' +
         '</div>' +
         (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
+        (state.v26 && !isCustomer ? '<section class="card" id="ticket-chat-panel"></section>' : '') +
       '</div>' +
       '<div>' + // right column: facts rail
         '<div class="card"><h2>' + esc(t('common.details')) + '</h2>' +
@@ -3001,7 +3035,10 @@
     /* v7.11: service reports + v7.14 custom fields */
     if (!isCustomer && state.v7) loadServiceReports(ticket);
     if (state.v7) renderCustomFieldValues(ticket);
-    if (state.v24 && !isCustomer) await renderTicketMail(ticket);
+    if (state.v26 && !isCustomer) await Promise.all([
+      renderTicketMail(ticket), renderTicketChat(ticket), refreshCommunicationHeading(ticket)
+    ]);
+    else if (state.v24 && !isCustomer) await renderTicketMail(ticket);
     var cfBtn = document.getElementById('cf-edit-btn');
     if (cfBtn) cfBtn.onclick = function () { openCustomFieldsModal(ticket, function () { render(); }); };
     var ruBtn = document.getElementById('report-upload-btn');
@@ -4659,6 +4696,150 @@
     };
   }
 
+  function communicationBadge(update) {
+    if (!update) return '';
+    var channels = [];
+    if (Number(update.primary_email)) channels.push('email principale');
+    if (Number(update.parallel_email)) channels.push('email parallela');
+    if (Number(update.internal_chat)) channels.push('chat interna');
+    return channels.length ? '<span class="communication-badge">Da aggiornare · ' + channels.join(' · ') + '</span>' : '';
+  }
+
+  async function communicationUpdates(ids) {
+    if (!state.v26 || !ids.length || state.profile.role === 'customer') return [];
+    var result = await sb.rpc('ticket_communication_updates', { p_tickets: ids });
+    return result.error ? [] : result.data || [];
+  }
+
+  async function refreshCommunicationHeading(ticket) {
+    var header = document.getElementById('ticket-communication-heading');
+    if (!header) return;
+    var updates = await communicationUpdates([ticket.id]);
+    if (header.isConnected) header.innerHTML = communicationBadge(updates[0]);
+  }
+
+  function communicationClock(start, stop) {
+    return '<time class="communication-clock" data-start="' + esc(start) + '"' +
+      (stop ? ' data-stop="' + esc(stop) + '"' : '') + '>' + esc(L.elapsedHHMM(start, stop)) + '</time>';
+  }
+
+  function startCommunicationClocks(panel) {
+    if (panel.dataset.clockActive) return;
+    panel.dataset.clockActive = 'true';
+    var timer = setInterval(function () {
+      if (!panel.isConnected) { clearInterval(timer); return; }
+      panel.querySelectorAll('.communication-clock:not([data-stop])').forEach(function (clock) {
+        clock.textContent = L.elapsedHHMM(clock.dataset.start);
+      });
+    }, 15000);
+  }
+
+  function staffFunction(value) {
+    return L.ROLES.includes(value) ? t('role.' + value) : value || 'Team assistenza';
+  }
+
+  async function renderTicketChat(ticket, reply) {
+    var panel = document.getElementById('ticket-chat-panel');
+    if (!panel) return;
+    var results = await Promise.all([
+      sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
+      sb.rpc('ticket_chat_colleagues', { p_ticket: ticket.id })
+    ]);
+    if (!panel.isConnected) return;
+    var error = results[0].error || results[1].error;
+    if (error) { panel.textContent = error.message; return; }
+    var messages = results[0].data || [];
+    var colleagues = results[1].data || [];
+    var me = state.profile.id;
+    var addressed = messages.filter(function (m) { return m.recipient_id === me; });
+    var read = addressed.length ? await sb.from('ticket_chat_reads').select('message_id').eq('profile_id', me)
+      .in('message_id', addressed.map(function (m) { return m.id; })) : { data: [] };
+    if (!panel.isConnected) return;
+    if (read.error) { panel.textContent = read.error.message; return; }
+    var seen = new Set((read.data || []).map(function (row) { return row.message_id; }));
+    var unread = addressed.filter(function (m) { return !seen.has(m.id); });
+    await resolveNames(messages.flatMap(function (m) { return [m.author_id, m.recipient_id]; }));
+    if (!panel.isConnected) return;
+    colleagues.forEach(function (p) { state.nameCache[p.id] = p.display_name; });
+    var people = Object.create(null);
+    people[''] = 'Scegli un collega';
+    colleagues.forEach(function (p) { people[p.id] = p.display_name + ' · ' + staffFunction(p.staff_function); });
+    var requested = reply && colleagues.some(function (p) { return p.id === reply.author_id; }) ? reply : null;
+    var replies = new Map();
+    messages.forEach(function (m) {
+      if (m.reply_to_message_id && !replies.has(m.reply_to_message_id)) replies.set(m.reply_to_message_id, m);
+    });
+    panel.innerHTML = '<h2>Chat interna' + (unread.length ? ' <span class="communication-badge">' + unread.length + ' da leggere</span>' : '') +
+      '</h2><p><strong>Assegnato a</strong> ' + esc(displayName(ticket.assigned_to)) +
+      (ticket.assigned_group_id ? ' · ' + esc(groupName(ticket.assigned_group_id)) : '') + '</p>' +
+      (unread.length ? '<button class="btn btn-sm" id="chat-mark-read">Segna chat come letta</button>' : '') +
+      (messages.map(function (m) {
+        var answer = replies.get(m.id);
+        var target = staffFunction(m.recipient_function) + ' · ' + displayName(m.recipient_id);
+        return '<article class="ticket-chat-message' + (m.recipient_id === me && !seen.has(m.id) ? ' communication-unread' : '') +
+          '" id="chat-' + m.id + '"><header><strong>' + esc(displayName(m.author_id)) + '</strong> · ' + esc(staffFunction(m.author_function)) +
+          ' → ' + esc(target) + ' <small>' + esc(fmtDate(m.created_at)) + '</small></header>' +
+          (m.reply_to_message_id ? '<a href="#" data-chat-original="' + m.reply_to_message_id + '">Vedi richiesta</a>' : '') +
+          '<div class="ticket-mail-body">' + esc(m.body) + '</div><div class="communication-time">' +
+          (answer ? 'Risposta di ' : 'In attesa di ') + esc(target) + ' · ' +
+          communicationClock(m.created_at, answer && answer.created_at) + '</div>' +
+          (m.recipient_id === me && colleagues.some(function (p) { return p.id === m.author_id; })
+            ? '<button class="btn btn-sm" data-chat-reply="' + m.id + '">Rispondi nella chat</button>' : '') + '</article>';
+      }).join('') || '<p class="muted">Nessun messaggio interno.</p>') +
+      (colleagues.length ? '<form id="ticket-chat-form"><div class="field"><label for="chat-recipient">Destinatario interno</label>' +
+        '<select id="chat-recipient" required' + (requested ? ' disabled' : '') + '>' +
+        selectOptions(people, requested ? requested.author_id : people[ticket.assigned_to] ? ticket.assigned_to : '') + '</select></div>' +
+        (requested ? '<p>Risposta a ' + esc(displayName(requested.author_id)) +
+          ' <button type="button" class="btn btn-sm" id="chat-cancel-reply">Annulla risposta</button></p>' : '') +
+        '<div class="field"><label for="chat-body">' + (requested ? 'Risposta' : 'Messaggio interno') +
+        '</label><textarea id="chat-body" maxlength="10000" required></textarea></div>' +
+        '<button class="btn btn-primary" type="submit">Invia nella chat</button></form>' :
+        '<p class="muted">Nessun collega con accesso a questo ticket.</p>');
+    startCommunicationClocks(panel);
+    panel.querySelectorAll('[data-chat-reply]').forEach(function (button) {
+      button.onclick = async function () {
+        await renderTicketChat(ticket, messages.find(function (m) { return m.id === button.dataset.chatReply; }));
+        var body = document.getElementById('chat-body');
+        if (body) body.focus();
+      };
+    });
+    panel.querySelectorAll('[data-chat-original]').forEach(function (link) {
+      link.onclick = function (event) {
+        event.preventDefault();
+        var original = document.getElementById('chat-' + link.dataset.chatOriginal);
+        if (original) original.scrollIntoView({ block: 'center' });
+      };
+    });
+    var mark = panel.querySelector('#chat-mark-read');
+    if (mark) mark.onclick = async function () {
+      mark.disabled = true;
+      var result = await sb.rpc('ack_ticket_communication', {
+        p_ticket: ticket.id, p_email: [], p_chat: unread.map(function (m) { return m.id; })
+      });
+      if (result.error) { apiError(result.error); mark.disabled = false; return; }
+      await Promise.all([renderTicketChat(ticket, requested), refreshCommunicationHeading(ticket)]);
+    };
+    var cancel = panel.querySelector('#chat-cancel-reply');
+    if (cancel) cancel.onclick = function () { renderTicketChat(ticket); };
+    var form = panel.querySelector('#ticket-chat-form');
+    if (form) form.onsubmit = async function (event) {
+      event.preventDefault();
+      var body = panel.querySelector('#chat-body').value.trim();
+      if (!body) return;
+      var button = form.querySelector('[type=submit]');
+      button.disabled = true;
+      try {
+        var result = await sb.rpc('post_ticket_chat', {
+          p_ticket: ticket.id, p_recipient: panel.querySelector('#chat-recipient').value,
+          p_body: body, p_reply: requested ? requested.id : null
+        });
+        if (result.error) throw result.error;
+        await Promise.all([renderTicketChat(ticket), refreshCommunicationHeading(ticket)]);
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
   function ticketMailField(id, label, value, type) {
     return '<div class="field"><label for="' + id + '">' + label + '</label>' +
       (type === 'textarea'
@@ -4687,42 +4868,104 @@
     if (error) { panel.textContent = error.message; return; }
     var messages = results[0].data || [];
     var threads = results[1].data || [];
+    var inboundIds = messages.filter(function (m) { return m.direction === 'inbound'; })
+      .map(function (m) { return m.id; });
+    var read = state.v26 && inboundIds.length ? await sb.from('ticket_mail_reads').select('message_id')
+      .eq('profile_id', state.profile.id).in('message_id', inboundIds) : { data: [] };
+    if (!panel.isConnected) return;
+    if (read.error) { panel.textContent = read.error.message; return; }
+    var seen = new Set((read.data || []).map(function (row) { return row.message_id; }));
+    if (state.v26) await resolveNames(messages.filter(function (m) { return m.direction === 'outbound'; })
+      .map(function (m) { return m.author_id; }).filter(Boolean));
+    if (!panel.isConnected) return;
     function known(email) {
       return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
     }
-    function messageHtml(m) {
+    function messageHtml(m, replies, previousBodies) {
       var inbound = m.direction === 'inbound';
+      var unread = state.v26 && inbound && !seen.has(m.id);
+      var text = state.v26 ? L.splitEmailQuote(m.body, previousBodies) : { body: m.body, quoted: '' };
+      var at = L.emailMessageTime(m);
+      var answer = replies && replies.get(m.id);
+      var answerBy = answer && (inbound
+        ? (answer.author_id ? displayName(answer.author_id) + ' · ' : '') + staffFunction(answer.author_function)
+        : answer.sender_name || answer.sender_email || 'Interlocutore');
+      var timing = state.v26 && (m.status === 'received' || m.status === 'sent') ?
+        '<span class="communication-time email-row-time">' + esc(answer
+          ? 'Risposta di ' + answerBy + (answer.reply_to_message_id === m.id ? '' : ' (stima)') : inbound ? 'Tempo in attesa del team' : 'Tempo senza risposta dall’interlocutore') +
+        ' · ' + communicationClock(at, answer && L.emailMessageTime(answer)) + '</span>' : '';
       var heading = inbound ? 'From ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
         'To ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
-      return '<details class="ticket-mail-message"><summary><strong>' + esc(m.subject) + '</strong> · ' +
-        esc(m.status) + ' · ' + esc(fmtDate(m.created_at)) + '</summary><p>' + esc(heading) +
-        '</p><div class="ticket-mail-body">' + esc(m.body) + '</div><div class="mail-actions">' +
+      var sender = inbound ? m.sender_name || m.sender_email : m.author_id ? displayName(m.author_id) : '';
+      var identity = state.v26 ? ' · ' + esc(inbound ? 'Ricevuta' : m.status === 'sent' ? 'Inviata' : m.status) +
+        (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
+      return '<details class="ticket-mail-message' + (unread ? ' communication-unread' : '') + '"><summary><strong>' +
+        esc(m.subject) + '</strong>' + identity + ' · ' + esc(fmtDate(at)) +
+        (unread ? ' <span class="communication-badge">Da leggere</span>' : '') + timing + '</summary>' +
+        '<p>' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
+        (text.quoted ? '<details class="email-quote"><summary>Mostra testo citato</summary><div class="ticket-mail-body">' +
+          esc(text.quoted) + '</div></details>' : '') + '<div class="mail-actions">' +
         (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + '">Edit draft</button>' : '') +
+        (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id +
+          '">Registra risposta a questa email</button>' : '') +
         (inbound ? '<button class="btn" data-mail-reply="' + m.id + '">Reply</button>' : '') +
         (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
           ? '<button class="btn" data-mail-contact="' + m.id + '">Create contact</button>' : '') + '</div></details>';
+    }
+    function renderEmailHistory(history) {
+      if (!state.v26) return history.map(function (m) { return messageHtml(m); }).join('');
+      var sorted = history.slice().sort(function (a, b) { return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a)); });
+      var replies = L.emailReplies(sorted);
+      return sorted.map(function (m, index) {
+        return messageHtml(m, replies, sorted.slice(index + 1, index + 13).map(function (older) { return older.body; }));
+      }).join('');
     }
     var groups = threads.map(function (thread) {
       var history = messages.filter(function (message) { return message.thread_id === thread.id; });
       var firstEmail = history.slice().reverse().find(function (m) { return m.direction === 'inbound'; });
       var label = firstEmail ? firstEmail.subject : history.length ? history[history.length - 1].subject : '';
       var reply = history.find(function (message) { return message.direction === 'inbound'; });
-      var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary;
-      return '<details class="ticket-mail-thread" data-ticket-thread="' + thread.id + '"' +
+      var latestSent = history.filter(function (m) { return m.status === 'sent'; }).sort(function (a, b) {
+        return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a));
+      })[0];
+      var manualParent = latestSent || reply;
+      var count = state.v26 ? history.filter(function (m) { return m.direction === 'inbound' && !seen.has(m.id); }).length : 0;
+      var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary || count > 0;
+      return '<details class="ticket-mail-thread' + (count ? ' communication-unread' : '') + '" data-ticket-thread="' + thread.id + '"' +
         (expanded ? ' open' : '') + '><summary><strong>' +
         (thread.is_primary ? 'Conversazione principale' : 'Conversazione parallela') + '</strong>' +
         (label ? ' · ' + esc(label) : '') + (firstEmail ? ' · ' + esc(firstEmail.sender_name || firstEmail.sender_email) : '') +
-        ' · ' + history.length + (history.length === 1 ? ' messaggio' : ' messaggi') + '</summary>' +
-        (!thread.is_primary && reply ? '<div class="mail-actions"><button class="btn" data-mail-notice="' + reply.id +
-          '">Comunica il numero del ticket</button></div>' : '') +
-        (history.map(messageHtml).join('') || '<p class="muted">Nessun messaggio nella conversazione principale.</p>') + '</details>';
+        ' · ' + history.length + (history.length === 1 ? ' messaggio' : ' messaggi') +
+        (count ? ' <span class="communication-badge">' + count + ' da leggere</span>' : '') + '</summary>' +
+        '<div class="mail-actions">' +
+        (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + '">Comunica il numero del ticket</button>' : '') +
+        (count ? '<button class="btn btn-sm" data-email-read="' + thread.id + '">Segna conversazione come letta</button>' : '') +
+        (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + '">Registra risposta ricevuta</button>' : '') +
+        '</div>' + (renderEmailHistory(history) || '<p class="muted">Nessun messaggio nella conversazione principale.</p>') + '</details>';
     });
     var secondary = threads.filter(function (thread) { return !thread.is_primary; }).length;
     panel.innerHTML = '<h2>Ticket email</h2>' +
       (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' conversazione parallela' : ' conversazioni parallele') + '</p>' : '') +
       '<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">Compose email</button>' +
       '<button class="btn" data-mail-action="received">Record incoming email</button></div>' +
-      (groups.join('') || messages.map(messageHtml).join('') || '<p class="muted">No email on this ticket.</p>');
+      (groups.join('') || renderEmailHistory(messages) || '<p class="muted">No email on this ticket.</p>');
+    if (state.v26) startCommunicationClocks(panel);
+    panel.querySelectorAll('[data-email-read]').forEach(function (button) {
+      button.onclick = async function () {
+        button.disabled = true;
+        var ids = messages.filter(function (m) {
+          return m.thread_id === button.dataset.emailRead && m.direction === 'inbound' && !seen.has(m.id);
+        }).map(function (m) { return m.id; });
+        var result = await sb.rpc('ack_ticket_communication', { p_ticket: ticket.id, p_email: ids, p_chat: [] });
+        if (result.error) { apiError(result.error); button.disabled = false; return; }
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+      };
+    });
+    panel.querySelectorAll('[data-mail-followup]').forEach(function (button) {
+      button.onclick = function () {
+        openTicketMailReceipt(ticket, messages.find(function (m) { return m.id === button.dataset.mailFollowup; }));
+      };
+    });
     panel.querySelector('[data-mail-action="compose"]').onclick = function () { openTicketMailComposer(ticket); };
     panel.querySelector('[data-mail-action="received"]').onclick = function () { openTicketMailReceipt(ticket); };
     panel.querySelectorAll('[data-mail-draft],[data-mail-reply],[data-mail-contact],[data-mail-notice]').forEach(function (button) {
@@ -4823,7 +5066,7 @@
     field('send').onclick = function () { save(true); };
   }
 
-  function openTicketMailReceipt(ticket) {
+  function openTicketMailReceipt(ticket, parent) {
     var close = openModal('Record incoming email',
       '<p class="muted">Paste an email received in your mailbox.</p>' +
       ticketMailField('mail-from', 'Sender email', '', 'email') +
@@ -4836,13 +5079,15 @@
       button.disabled = true;
       function value(key) { return document.getElementById('mail-' + key).value.trim(); }
       try {
-        var result = await sb.rpc('record_ticket_mail_received', {
+        var input = {
           p_ticket: ticket.id, p_sender: value('from'), p_sender_name: value('name'),
           p_subject: value('subject'), p_body: value('body')
-        });
+        };
+        if (parent) input.p_reply = parent.id;
+        var result = await sb.rpc(parent ? 'record_ticket_mail_followup' : 'record_ticket_mail_received', input);
         if (result.error) throw result.error;
         close();
-        await renderTicketMail(ticket);
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
       } catch (e) { apiError(e); }
       finally { button.disabled = false; }
     };
@@ -5030,6 +5275,9 @@
           '<input type="text" id="u-country" maxlength="2" placeholder="' + esc(t('users.countryPh')) +
           '" value="' + esc(user.country || '') + '" style="text-transform:uppercase"></div>' +
       '</div>' +
+      (state.v26 ? '<div class="field"><label for="u-function">Funzione nelle comunicazioni</label>' +
+        '<input type="text" id="u-function" maxlength="80" placeholder="Es. R&amp;D, Help Desk, Field Service" value="' +
+        esc(user.staff_function || '') + '"></div>' : '') +
       '<div class="field"><label>' + esc(t('users.skills')) + '</label>' +
         '<input type="text" id="u-skills" placeholder="' + esc(t('users.skillsPh')) +
         '" value="' + esc(user.skills || '') + '"></div>' +
@@ -5061,6 +5309,7 @@
           cert_level: document.getElementById('u-cert').value || null,
           project_scope: scope
         };
+        if (state.v26) fields.staff_function = document.getElementById('u-function').value.trim() || null;
         if (fields.country) fields.country = fields.country.toUpperCase();
         if (!fields.display_name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
         if (isNew) await createUserFlow(fields, users);

@@ -258,6 +258,70 @@
     return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
   }
 
+  function splitEmailQuote(value, previousBodies) {
+    var original = String(value || '');
+    var lines = original.replace(/\r\n?/g, '\n').split('\n');
+    var earlierQuote = /^\s*>/.test(lines[0]);
+    var hasContent = Boolean(lines[0].trim()) && !earlierQuote;
+    for (var i = 1; i < lines.length; i++) {
+      var line = lines[i].trim();
+      var isQuotedLine = /^>/.test(line);
+      var headers = lines.slice(i, i + 9).filter(function (item) {
+        return /^(from|da|sent|inviato|to|a|subject|oggetto|date|data):\s*\S/i.test(item.trim());
+      });
+      var attribution = lines.slice(i, i + 3).map(function (item) { return item.trim(); }).join(' ');
+      var replyMarker = attribution.match(/^(?:on\s+.+?\bwrote:|il\s+.+?\bha scritto:)/i);
+      var endsAt = i;
+      if (replyMarker) {
+        while (endsAt < i + 2 && !/wrote:\s*$|ha scritto:\s*$/i.test(lines[endsAt].trim())) endsAt++;
+      }
+      var separator = /^[-_ ]*(original message|messaggio originale)[-_ :]*$/i.test(line);
+      if (hasContent && (headers.length >= 3 || separator ||
+          (!earlierQuote && (replyMarker || isQuotedLine) &&
+           lines.slice(replyMarker ? endsAt + 1 : i).some(function (item) { return /^\s*>/.test(item); }) &&
+           lines.slice(replyMarker ? endsAt + 1 : i).every(function (item) { return !item.trim() || /^\s*>/.test(item); })))) {
+        return { body: lines.slice(0, i).join('\n').trimEnd(), quoted: lines.slice(i).join('\n') };
+      }
+      earlierQuote = earlierQuote || isQuotedLine;
+      hasContent = hasContent || (Boolean(line) && !isQuotedLine);
+    }
+    var normalized = lines.join('\n').trimEnd();
+    var match = (previousBodies || []).map(function (body) { return String(body).replace(/\r\n?/g, '\n').trim(); })
+      .filter(function (body) { return body.length >= 30 && normalized.endsWith('\n\n' + body); })
+      .sort(function (a, b) { return b.length - a.length; })[0];
+    return match ? { body: normalized.slice(0, -match.length).trimEnd(), quoted: match } :
+      { body: original, quoted: '' };
+  }
+
+  function emailMessageTime(message) {
+    return message.direction === 'outbound' && message.status === 'sent' ? message.sent_at || message.created_at : message.created_at;
+  }
+
+  function emailReplies(history) {
+    var delivered = history.filter(function (m) { return m.status === 'received' || m.status === 'sent'; })
+      .slice().sort(function (a, b) { return Date.parse(emailMessageTime(a)) - Date.parse(emailMessageTime(b)); });
+    var messages = new Map(delivered.map(function (m) { return [m.id, m]; }));
+    var replies = new Map();
+    var unreferenced = {};
+    // Walk backwards to find the first later unlinked message on the other side.
+    delivered.slice().reverse().forEach(function (message) {
+      var opposite = message.direction === 'inbound' ? 'outbound' : 'inbound';
+      if (unreferenced[opposite]) replies.set(message.id, unreferenced[opposite]);
+      if (!message.reply_to_message_id) unreferenced[message.direction] = message;
+    });
+    // Prefer a reliable direct reply over a time-based match for legacy mail.
+    var direct = new Map();
+    delivered.forEach(function (message) {
+      var parent = messages.get(message.reply_to_message_id);
+      if (parent && parent.direction !== message.direction &&
+          Date.parse(emailMessageTime(parent)) <= Date.parse(emailMessageTime(message)) && !direct.has(parent.id)) {
+        direct.set(parent.id, message);
+      }
+    });
+    direct.forEach(function (message, parentId) { replies.set(parentId, message); });
+    return replies;
+  }
+
   function ticketSla(ticket, now) {
     return {
       response:   slaState(ticket.sla_response_at, responseStoppedAt(ticket), now),
@@ -1662,6 +1726,9 @@
     ticketSla: ticketSla,
     responseStoppedAt: responseStoppedAt,
     elapsedHHMM: elapsedHHMM,
+    splitEmailQuote: splitEmailQuote,
+    emailMessageTime: emailMessageTime,
+    emailReplies: emailReplies,
     isSlaBreached: isSlaBreached,
     slaAlertLevel: slaAlertLevel,
     canViewTicket: canViewTicket,
