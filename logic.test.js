@@ -490,24 +490,25 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
 })();
 
 /* ------------------------------------------------------------------ */
-/* 7. i18n parity — every key in en must exist in zh and vice versa     */
+/* 7. Every supported locale covers English UI keys and placeholders.  */
 /* ------------------------------------------------------------------ */
 (function i18nParity() {
-  const src = fs.readFileSync(__dirname + '/i18n.js', 'utf8');
   const sandbox = {};
-  vm.runInNewContext(src, sandbox);
-  const I18N = sandbox.I18N;
-  ok('I18N exposes en', !!I18N && !!I18N.en);
-  ok('I18N exposes zh', !!I18N && !!I18N.zh);
-  const enKeys = Object.keys(I18N.en).sort();
-  const zhKeys = Object.keys(I18N.zh).sort();
-  const missingInZh = enKeys.filter(k => !(k in I18N.zh));
-  const missingInEn = zhKeys.filter(k => !(k in I18N.en));
-  ok(`i18n: 0 keys missing in zh (missing: ${missingInZh.join(',')})`, missingInZh.length === 0);
-  ok(`i18n: 0 keys missing in en (missing: ${missingInEn.join(',')})`, missingInEn.length === 0);
-  const emptyZh = enKeys.filter(k => !I18N.zh[k] || !String(I18N.zh[k]).trim());
-  ok(`i18n: 0 empty zh values (empty: ${emptyZh.join(',')})`, emptyZh.length === 0);
-  console.log(`i18n: ${enKeys.length} keys in en, ${zhKeys.length} keys in zh`);
+  ['i18n.js', 'i18n-locales.js'].forEach(file => {
+    vm.runInNewContext(fs.readFileSync(__dirname + '/' + file, 'utf8'), sandbox);
+  });
+  const catalogs = sandbox.I18N;
+  const enKeys = Object.keys(catalogs.en);
+  const placeholders = value => Array.from(value.matchAll(/\{([A-Za-z0-9_]+)\}/g), match => match[1]).sort();
+  arrEq('i18n supports the seven account languages', Object.keys(catalogs), L.LANGUAGES);
+  L.LANGUAGES.forEach(locale => {
+    const catalog = catalogs[locale];
+    const missing = enKeys.filter(key => !catalog[key] || !catalog[key].trim());
+    const mismatched = enKeys.filter(key => catalog[key] &&
+      JSON.stringify(placeholders(catalog[key])) !== JSON.stringify(placeholders(catalogs.en[key])));
+    eq('i18n '+locale+' has no missing labels', missing, []);
+    eq('i18n '+locale+' preserves placeholders', mismatched, []);
+  });
 })();
 
 /* ------------------------------------------------------------------ */

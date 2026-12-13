@@ -26,7 +26,7 @@
   var STATUSES = ['open', 'assigned', 'in_progress', 'pending', 'pending_customer', 'resolved', 'closed'];
   var PRIORITIES = ['low', 'medium', 'high', 'urgent'];
   var SOURCES = ['customer_feedback', 'internal_discovery', 'pm_logged'];
-  var LANGUAGES = ['en', 'zh'];
+  var LANGUAGES = ['en', 'it', 'fr', 'de', 'es', 'pt', 'zh'];
   var TERMINAL_STATUSES = ['resolved', 'closed'];
 
   /** Warning threshold: SLA clock shows "warning" when < 2h remain. */

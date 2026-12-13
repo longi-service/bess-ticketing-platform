@@ -1,9 +1,8 @@
 /* ============================================================================
  * app.js — BESS Service Desk SPA (v1, vanilla JS, no build step).
  *
- * Data NEVER goes to localStorage (old-demo bug): only the Supabase Auth
- * session (managed by the supabase-js client itself) and the UI language
- * preference ('bess_lang') are persisted locally.
+ * Supabase manages the authentication session. Account language is stored
+ * on the profile, separate from local UI preferences.
  *
  * UI gating uses BessLogic.can / allowedTransitions / canViewTicket; the
  * database RLS policies are the real enforcement — every mutation catches
@@ -26,10 +25,33 @@
   }
 
   /* ------------------------------- i18n -------------------------------- */
-  var lang = (function () {
-    try { return localStorage.getItem('bess_lang') || 'en'; } catch (e) { return 'en'; }
-  })();
-  if (window.I18N && !window.I18N[lang]) lang = 'en';
+  var lang = 'en';
+  var LANGUAGE_NAMES = {
+    en: 'English', it: 'Italiano', fr: 'Français', de: 'Deutsch', es: 'Español',
+    pt: 'Português', zh: '简体中文'
+  };
+
+  function normalizeLanguage(value) {
+    var code = String(value || '').toLowerCase().split(/[-_]/)[0];
+    return L.LANGUAGES.includes(code) ? code : 'en';
+  }
+
+  function currentLocale() {
+    return { en: 'en-GB', pt: 'pt-PT', zh: 'zh-CN' }[lang] || lang;
+  }
+
+  function applyLanguage(language) {
+    lang = normalizeLanguage(language);
+    document.documentElement.lang = currentLocale();
+    var preview = document.getElementById('demo-preview');
+    document.title = t('app.title') + (preview ? ' · Massimo VERSION' : '');
+    if (preview) preview.textContent = 'Massimo VERSION · ' + t('demo.preview');
+  }
+
+  function languagePicker(id) {
+    return '<select class="lang-toggle" id="' + id + '" aria-label="' + esc(t('common.languagePicker')) + '">' +
+      selectOptions(LANGUAGE_NAMES, lang) + '</select>';
+  }
 
   /** t('key', {var: val}) — missing key falls back to English, then the key. */
   function t(key, vars) {
@@ -45,16 +67,23 @@
     return s;
   }
 
-  function setLang(l) {
-    if (!window.I18N[l]) return;
-    lang = l;
-    try { localStorage.setItem('bess_lang', l); } catch (e) {}
-    document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
-    // Persist to profile (fire-and-forget; localStorage is the fallback).
+  async function setLang(locale, control) {
+    var chosen = normalizeLanguage(locale);
+    if (chosen === lang) return;
     if (state.profile && sb) {
-      sb.from('profiles').update({ language: l }).eq('id', state.profile.id)
-        .then(function () {}, function () {});
+      control.disabled = true;
+      try {
+        var result = await sb.from('profiles').update({ language: chosen }).eq('id', state.profile.id)
+          .select('language').single();
+        if (result.error || !result.data) throw new Error(t('common.languageSaveFailed'));
+        state.profile.language = result.data.language;
+      } catch (error) {
+        control.value = lang;
+        toast(t('common.languageSaveFailed'), 'error');
+        return;
+      } finally { control.disabled = false; }
     }
+    applyLanguage(chosen);
     render();
   }
 
@@ -120,16 +149,22 @@
   function dutyDefs() {
     return state.dutyDefs.length ? state.dutyDefs : DUTY_DEFS_FALLBACK;
   }
-  /** statusLabel(key): live DB label when v4, else the i18n fallback. */
-  function statusLabel(key) {
-    var d = state.statusDefMap[key];
-    if (d) return lang === 'zh' ? (d.label_zh || d.label_en || key) : (d.label_en || d.label_zh || key);
-    return t('plan.status.' + key);
+  function localizedDefinition(definition, key, fallback) {
+    var labels = definition && definition.translations;
+    if (labels && labels[lang]) return labels[lang];
+    var predefined = t(key);
+    if (predefined !== key) return predefined;
+    if (!definition) return fallback;
+    return (lang === 'zh' && (definition.label_zh || definition.name_zh)) ||
+      definition.label_en || definition.name_en || fallback;
   }
+
+  function statusLabel(key) {
+    return localizedDefinition(state.statusDefMap[key], 'plan.status.' + key, key);
+  }
+
   function dutyLabel(key) {
-    var d = state.dutyDefMap[key];
-    if (d) return lang === 'zh' ? (d.label_zh || d.label_en || key) : (d.label_en || d.label_zh || key);
-    return t('plan.duty.' + key);
+    return localizedDefinition(state.dutyDefMap[key], 'plan.duty.' + key, key);
   }
   /** statusBadge(key, extra) — tinted badge rendered from the definition colors. */
   function statusBadge(key, extra) {
@@ -212,13 +247,13 @@
   }
 
   /** Human-readable Supabase/RLS error → toast + inline element message. */
-  /* v9.2.4: database RPCs raise English errors (e.g. approve_transfer
-     'Insufficient stock: have %, need %'). Translate the known ones so
-     the Chinese UI never shows a raw English database message. */
+  /* Translate known database messages while preserving diagnostics from external services. */
   function translateRpcError(msg) {
     var m = /Insufficient stock: have (\d+), need (\d+)/.exec(msg || '');
     if (m) return t('transfer.insufficientStock', { have: m[1], need: m[2] });
-    return msg;
+    var key = 'rpcError.' + msg;
+    var description = t(key);
+    return description === key ? msg : description;
   }
   function apiError(err, fallbackKey) {
     var msg = (err && err.message) ? err.message : t(fallbackKey || 'common.error');
@@ -231,7 +266,7 @@
     if (!iso) return t('common.notSet');
     var d = new Date(iso);
     if (isNaN(d)) return t('common.notSet');
-    return d.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-GB',
+    return d.toLocaleString(currentLocale(),
       { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
@@ -486,6 +521,13 @@
         state.v26 = !chatProbe.error;
       } catch (e) {}
     }
+    state.v27Labels = false;
+    if (state.v7) {
+      try {
+        var localizedFieldsProbe = await sb.from('custom_fields').select('translations', { head: true });
+        state.v27Labels = !localizedFieldsProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -706,7 +748,7 @@
   /** wfStateName(s) — localized workflow state name. */
   function wfStateName(s) {
     if (!s) return '';
-    return lang === 'zh' ? (s.name_zh || s.name_en || s.key) : (s.name_en || s.name_zh || s.key);
+    return localizedDefinition(s, 'status.' + s.key, s.key);
   }
 
   /** wfStateMap(workflowKey) — key → state row. */
@@ -1113,7 +1155,7 @@
         } else await viewSlaAlerts(view);
       }
     } catch (e) {
-      view.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      view.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -1130,16 +1172,16 @@
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
         { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
-        ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: 'Warehouses', perm: 'part.view' }] : []),
+        ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: t('ui.warehouses'), perm: 'part.view' }] : []),
         { id: 'planning',  href: '#/planning',  label: t('nav.planning'),  perm: 'plan.view' },
         { id: 'calendar',  href: '#/calendar',  label: t('nav.calendar'),  perm: 'plan.view' }
       ] },
       { title: t('nav.group.manage'), links: [
         { id: 'sites',     href: '#/sites',     label: t('nav.sites'),     perm: 'site.view' },
-        { id: 'contracts', href: '#/contracts', label: 'LTSA Contracts', perm: 'site.view' },
+        { id: 'contracts', href: '#/contracts', label: t('ui.ltsa.contracts'), perm: 'site.view' },
         { id: 'contacts',  href: '#/contacts',  label: t('nav.contacts'),  perm: 'contact.manage' },
         /* v6.1: support groups (dispatch rules per Massimo) */
-        { id: 'groups',    href: '#/groups',    label: 'Engineers & Teams', perm: 'group.manage' },
+        { id: 'groups',    href: '#/groups',    label: t('ui.engineers.teams'), perm: 'group.manage' },
         /* v6.2: email notifications admin (item 15) */
         { id: 'email',     href: '#/email',     label: t('nav.email'),     perm: 'email.manage' },
         { id: 'workflow',  href: '#/workflow',  label: t('nav.workflow'),  perm: 'workflow.manage' },
@@ -1170,8 +1212,7 @@
             '<div class="who"><b>' + esc(p.display_name || p.email) + '</b>' +
             '<span class="role-tag">' + esc(t('role.' + p.role)) + '</span></div>' +
             '<div class="side-user-actions">' +
-              '<button class="lang-toggle" id="lang-toggle">' +
-                (lang === 'en' ? '中文' : 'EN') + '</button>' +
+              languagePicker('lang-toggle') +
               /* v8 (#4): in-app notification bell */
               '<button class="btn btn-sm" id="notif-bell-btn" style="display:none">🔔' +
                 '<span id="notif-badge" class="notif-badge" style="display:none"></span></button>' +
@@ -1184,15 +1225,17 @@
         '<div class="sidebar-scrim" id="sidebar-scrim"></div>' +
         '<div class="main-col">' +
           '<div class="mobile-topbar">' +
-            '<button class="hamburger" id="hamburger" aria-label="Menu">☰</button>' +
+            ('<button class="hamburger" id="hamburger" aria-label="' + esc(t('ui.menu')) + '">☰</button>') +
             '<img src="assets/longi-logo.svg" alt="LONGi" class="mobile-logo">' +
+            languagePicker('mobile-lang-toggle') +
           '</div>' +
           '<main class="page" id="view"></main>' +
         '</div>' +
       '</div>';
-    document.getElementById('lang-toggle').onclick = function () {
-      setLang(lang === 'en' ? 'zh' : 'en');
-    };
+    ['lang-toggle', 'mobile-lang-toggle'].forEach(function (id) {
+      var picker = document.getElementById(id);
+      picker.onchange = function () { setLang(this.value, this); };
+    });
     document.getElementById('logout-btn').onclick = logout;
     /* v6.2: personal notification preferences modal (all roles). */
     document.getElementById('notif-prefs-btn').onclick = openMyNotificationsModal;
@@ -1220,17 +1263,17 @@
   async function logout() {
     try { await sb.auth.signOut(); } catch (e) {}
     state.user = null; state.profile = null; state.nameCache = {};
+    applyLanguage('en');
     nav('#/login');
   }
 
   /* ------------------------- v8 helpers ------------------------------- */
-  /* Localized dictionary label: stored name wins, i18n key is fallback. */
   function dictName(item, i18nKey) {
-    if (!item) return i18nKey || '';
-    var n = lang === 'zh' ? (item.name_zh || item.name_en) : (item.name_en || item.name_zh);
-    if (n) return n;
-    if (i18nKey) { var s = t(i18nKey); if (s !== i18nKey) return s; }
-    return item.key || '';
+    return localizedDefinition(item, i18nKey || '', item ? item.key : '');
+  }
+
+  function customFieldLabel(field) {
+    return localizedDefinition(field, 'customField.' + field.key, field.key);
   }
   function sourceLabel(key) {
     var it = null;
@@ -1309,7 +1352,7 @@
 
   /* ------------------------------- login -------------------------------- */
   function viewLogin(configProblem) {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.lang = currentLocale();
     var banner = (configProblem || KEY_MISSING)
       ? '<div class="setup-banner"><b>' + esc(t('auth.setupNeeded')) + '</b><br>' +
         esc(t('auth.setupMsg')) + '</div>'
@@ -1334,12 +1377,10 @@
             esc(t('auth.forgot')) + '</a>' +
         '</div>' +
         '<div style="text-align:center;margin-top:14px">' +
-          '<button class="lang-toggle" id="login-lang">' + (lang === 'en' ? '中文' : 'EN') + '</button>' +
+          languagePicker('login-lang') +
         '</div>' +
       '</div></div>';
-    document.getElementById('login-lang').onclick = function () {
-      setLang(lang === 'en' ? 'zh' : 'en');
-    };
+    document.getElementById('login-lang').onchange = function () { setLang(this.value, this); };
     document.getElementById('login-forgot').onclick = async function (e) {
       e.preventDefault();
       var errEl = document.getElementById('login-error');
@@ -1373,7 +1414,7 @@
         if (res.error) throw res.error;
         await afterSignIn(res.data.user);
       } catch (err) {
-        errEl.textContent = (err && err.message) ? err.message : t('auth.failed');
+        errEl.textContent = (err && err.message) ? translateRpcError(err.message) : t('auth.failed');
         errEl.style.display = 'block';
         btn.disabled = false; btn.textContent = t('auth.signIn');
       }
@@ -1388,7 +1429,7 @@
 
   /* --------------------- set new password (recovery link) --------------------- */
   function viewSetPassword() {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.lang = currentLocale();
     app.innerHTML =
       '<div class="login-wrap"><div class="card login-card">' +
         '<div class="login-logo"><img src="assets/longi-logo.svg" alt="LONGi"></div>' +
@@ -1421,10 +1462,11 @@
         try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e2) {}
         await sb.auth.signOut();
         state.user = null; state.profile = null; state.nameCache = {};
+        applyLanguage('en');
         viewLogin();
         toast(t('auth.passwordUpdated'), 'ok');
       } catch (err) {
-        errEl.textContent = (err && err.message) ? err.message : t('auth.failed');
+        errEl.textContent = (err && err.message) ? translateRpcError(err.message) : t('auth.failed');
         errEl.style.display = 'block';
         btn.disabled = false;
       }
@@ -1445,12 +1487,7 @@
     state.user = authUser;
     state.profile = pr.data;
     state.nameCache[pr.data.id] = pr.data.display_name || pr.data.email;
-    // Language: profile wins; localStorage is the fallback.
-    var pl = pr.data.language;
-    if (pl && pl !== lang && window.I18N[pl]) {
-      lang = pl;
-      try { localStorage.setItem('bess_lang', pl); } catch (e) {}
-    }
+    applyLanguage(pr.data.language);
     await loadReferenceData();
     state.ready = true;
     /* v8 (#1): on boot (page refresh) restore the route the user was on
@@ -1544,9 +1581,9 @@
     var closed = tickets.filter(function (ticket) { return Date.parse(ticket.closed_at) >= cutoff; });
     var age = function (ticket) { return Math.max(0, now - Date.parse(ticket.created_at)); };
     var clocks = [
-      { label: 'Prima risposta', due: 'sla_response_at', actual: L.responseStoppedAt },
-      { label: 'Arrivo in sito', due: 'sla_onsite_at', actual: function (ticket) { return ticket.visited_at; } },
-      { label: 'Risoluzione', due: 'sla_resolve_at', actual: function (ticket) { return ticket.resolved_at || ticket.closed_at; } }
+      { label: t('ui.prima.risposta'), due: 'sla_response_at', actual: L.responseStoppedAt },
+      { label: t('ui.arrivo.in.sito'), due: 'sla_onsite_at', actual: function (ticket) { return ticket.visited_at; } },
+      { label: t('detail.sla.resolution'), due: 'sla_resolve_at', actual: function (ticket) { return ticket.resolved_at || ticket.closed_at; } }
     ];
     var overdue = active.filter(function (ticket) { return L.isSlaBreached(ticket, now); });
     var unassigned = active.filter(function (ticket) { return !ticket.assigned_to; });
@@ -1611,26 +1648,26 @@
     }
 
     view.innerHTML = '<div class="massimo-dashboard">' +
-      '<div class="page-head projects-header"><h1>Dashboard operativa</h1>' +
-        '<div class="projects-header__actions"><a class="btn" href="#/dashboard?view=standard">Vista standard</a>' +
+      ('<div class="page-head projects-header"><h1>' + esc(t('ui.dashboard.operativa')) + '</h1>') +
+        ('<div class="projects-header__actions"><a class="btn" href="#/dashboard?view=standard">' + esc(t('ui.vista.standard')) + '</a>') +
         (L.can('ticket.create', state.profile.role) ? '<a class="btn btn-primary" href="#/new">' +
           esc(t('nav.newTicket')) + '</a>' : '') + '</div></div>' +
       '<div class="massimo-metrics">' +
-        metric('Ticket aperti', active.length, active.filter(function (ticket) { return ticket.is_ltsa; }).length + ' LTSA') +
-        metric('Non assegnati', unassigned.length, 'Ticket aperti', 'tone-amber') +
-        metric('Oltre SLA', overdue.length, 'Ticket ancora aperti', 'tone-red') +
-        metric('Chiusura mediana', median === null ? '—' : format.format(median) + ' h', closed.length + ' chiusi in 30 giorni', 'tone-blue') +
+        metric(t('ui.ticket.aperti'), active.length, active.filter(function (ticket) { return ticket.is_ltsa; }).length + ' LTSA') +
+        metric(t('ui.non.assegnati'), unassigned.length, t('ui.ticket.aperti'), 'tone-amber') +
+        metric(t('ui.oltre.sla'), overdue.length, t('ui.ticket.ancora.aperti'), 'tone-red') +
+        metric(t('ui.chiusura.mediana'), median === null ? '—' : format.format(median) + ' h', closed.length + ' ' + t('ui.chiusi.in.30.giorni'), 'tone-blue') +
       '</div>' +
-      '<div class="massimo-panels"><section class="card"><h2>Da presidiare adesso</h2>' +
+      ('<div class="massimo-panels"><section class="card"><h2>' + esc(t('ui.da.presidiare.adesso')) + '</h2>') +
         (queue.length ? '<ul class="massimo-queue">' + queue.slice(0, 8).map(function (ticket) {
           var due = soonestDeadline(ticket);
           return '<li><div>' + ticketLink(ticket) + '<small>' + esc(siteLabel(ticket.site_id) + ' · ' +
-            (ticket.assigned_to ? displayName(ticket.assigned_to) : 'Non assegnato')) + '</small></div>' +
-            (due <= now ? badge('sla-breached', 'SLA scaduto') : due <= now + 2 * 3600000
-              ? badge('sla-warning', 'SLA entro 2 h') : '') + '</li>';
-        }).join('') + '</ul>' : '<p class="muted">Nessun ticket da presidiare</p>') +
-        (queue.length > 8 ? '<p class="muted">Primi 8 di ' + queue.length + ' ticket</p>' : '') + '</section>' +
-      '<section class="card"><h2>SLA separati · ultimi 30 giorni</h2><div class="massimo-sla">' +
+            (ticket.assigned_to ? displayName(ticket.assigned_to) : t('ui.non.assegnato'))) + '</small></div>' +
+            (due <= now ? badge('sla-breached', t('ui.sla.scaduto')) : due <= now + 2 * 3600000
+              ? badge('sla-warning', t('ui.sla.entro.2.h')) : '') + '</li>';
+        }).join('') + '</ul>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.da.presidiare')) + '</p>')) +
+        (queue.length > 8 ? ('<p class="muted">' + esc(t('ui.primi.8.di')) + ' ') + queue.length + (' ' + esc(t('ui.ticket')) + '</p>') : '') + '</section>' +
+      ('<section class="card"><h2>' + esc(t('ui.sla.separati.ultimi.30.giorni')) + '</h2><div class="massimo-sla">') +
         clocks.map(function (clock) {
           var measured = tickets.filter(function (ticket) {
             var completed = Date.parse(clock.actual(ticket));
@@ -1644,32 +1681,32 @@
           }).length;
           return '<div><span>' + esc(clock.label) + '</span><strong>' + (measured.length
             ? Math.round(onTime * 100 / measured.length) + '%' : '—') + '</strong><small>' +
-            (measured.length ? onTime + ' / ' + measured.length + ' entro SLA' : 'Nessuna misurazione') +
-            ' · ' + lateOpen + ' scaduti aperti</small></div>';
+            (measured.length ? onTime + ' / ' + measured.length + ' ' + t('ui.entro.sla') : t('ui.nessuna.misurazione')) +
+            ' · ' + lateOpen + (' ' + esc(t('ui.scaduti.aperti')) + '</small></div>');
         }).join('') + '</div></section></div>' +
-      '<div class="massimo-panels"><section class="card"><h2>Creati e chiusi · ultimi 7 giorni</h2>' +
-        '<div class="massimo-trend-legend"><span>Creati</span><span>Chiusi</span></div>' +
+      ('<div class="massimo-panels"><section class="card"><h2>' + esc(t('ui.creati.e.chiusi.ultimi.7.giorni')) + '</h2>') +
+        ('<div class="massimo-trend-legend"><span>' + esc(t('ui.creati')) + '</span><span>' + esc(t('ui.chiusi')) + '</span></div>') +
         '<div class="massimo-trend">' + trend.map(function (day) {
           return '<div><div class="massimo-bars">' +
             '<span class="massimo-opened" style="--pct:' + Math.round(day.opened * 100 / peak) + '%" title="' + day.opened + ' creati">' + day.opened + '</span>' +
             '<span class="massimo-closed" style="--pct:' + Math.round(day.closed * 100 / peak) + '%" title="' + day.closed + ' chiusi">' + day.closed + '</span>' +
             '</div><small>' + esc(day.label) + '</small></div>';
         }).join('') + '</div></section>' +
-      '<section class="card"><h2>Backlog per tracker</h2>' +
+      ('<section class="card"><h2>' + esc(t('ui.backlog.per.tracker')) + '</h2>') +
         (trackerCounts.size ? '<ul class="massimo-tracker-list">' +
           [...trackerCounts].sort(function (a, b) { return b[1] - a[1]; }).map(function (row) {
             return '<li><span>' + esc(trackerName(row[0])) + '</span><strong>' + row[1] +
               '</strong><progress value="' + row[1] + '" max="' + active.length + '"></progress></li>';
-          }).join('') + '</ul>' : '<p class="muted">Nessun ticket aperto</p>') + '</section></div>' +
-      '<section class="card"><div class="page-head projects-header"><h2>Carico del team</h2>' +
-        (L.can('plan.view', state.profile.role) ? '<a class="btn btn-sm" href="#/planning">Apri Planning</a>' : '') + '</div>' +
-        (team.size ? '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Tecnico</th>' +
-          '<th>Aperti assegnati</th><th>LTSA</th><th>Oltre SLA</th></tr></thead><tbody>' +
+          }).join('') + '</ul>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.aperto')) + '</p>')) + '</section></div>' +
+      ('<section class="card"><div class="page-head projects-header"><h2>' + esc(t('ui.carico.del.team')) + '</h2>') +
+        (L.can('plan.view', state.profile.role) ? ('<a class="btn btn-sm" href="#/planning">' + esc(t('ui.apri.planning')) + '</a>') : '') + '</div>' +
+        (team.size ? ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.tecnico')) + '</th>') +
+          ('<th>' + esc(t('ui.aperti.assegnati')) + '</th><th>LTSA</th><th>' + esc(t('ui.oltre.sla')) + '</th></tr></thead><tbody>') +
           [...team].sort(function (a, b) { return b[1].open - a[1].open; }).map(function (row) {
             var load = row[1];
             return '<tr><td>' + esc(displayName(row[0])) + '</td><td>' + load.open +
               '</td><td>' + load.ltsa + '</td><td>' + load.late + '</td></tr>';
-          }).join('') + '</tbody></table></div>' : '<p class="muted">Nessun ticket assegnato</p>') +
+          }).join('') + '</tbody></table></div>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.assegnato')) + '</p>')) +
         '</section></div>';
   }
 
@@ -1843,7 +1880,7 @@
     var html =
       '<div class="page-head"><div><h1>' + esc(t('dash.title')) + '</h1>' +
       '<p class="page-sub">' + esc(t('dash.welcome')) + ', ' + esc(state.profile.display_name || '') +
-      ' — ' + esc(t('dash.hint.' + state.profile.role)) + '</p></div><a class="btn" href="#/dashboard">Dashboard operativa</a></div>' +
+      ' — ' + esc(t('dash.hint.' + state.profile.role)) + ('</p></div><a class="btn" href="#/dashboard">' + esc(t('ui.dashboard.operativa')) + '</a></div>') +
       '<div class="grid-4">' +
         counter(t('dash.openTickets'), open.length, false, '#/tickets') +
         counter(t('dash.contractOpen'), contractOpen.length, contractOpen.length > 0, '#/tickets', { contractOnly: true }) +
@@ -2004,7 +2041,7 @@
         (state.v7 ? '<td class="ticket-row-tracker">' + trackerBadge(x.tracker) + '</td>' : '') +
         '<td class="ticket-row-title"><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
         (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
-        '<td class="ticket-row-status">' + (x.status === 'open' && x.intake_channel ? badge('status-open', 'NEW') : statusBadge(x.status, x.workflow_key)) + '</td>' +
+        '<td class="ticket-row-status">' + (x.status === 'open' && x.intake_channel ? badge('status-open', t('ui.statusNew')) : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td class="ticket-row-priority">' + priBadge(x.priority) + '</td>' +
         '<td class="muted ticket-row-project">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td class="ticket-row-assignee">' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -2238,7 +2275,7 @@
         '<div class="f"><label>' + esc(t('list.filter.site')) + '</label>' +
           '<select id="f-site">' + siteOpts + '</select></div>' +
         /* v9 (#25): include subprojects in the project filter */
-        '<div class="f"><label>&nbsp;</label><label class="checkbox" style="padding-top:6px">' +
+        ('<div class="f"><label>&nbsp;</label><label class="checkbox" style="padding-top:6px">') +
           '<input type="checkbox" id="f-subtree"' + (f.subtree ? ' checked' : '') + '> ' +
           esc(t('list.filter.subtree')) + '</label></div>' +
         /* v9.1 (#15, R4): business-line filter */
@@ -2278,7 +2315,7 @@
             }).join('') + '</select></div>'
           : '') +
         /* v3 U6: quick-filter toggle chips */
-        '<div class="f"><label>&nbsp;</label><div class="qf-chips">' +
+        ('<div class="f"><label>&nbsp;</label><div class="qf-chips">') +
           '<button class="chip' + (f.unassignedOnly ? ' active' : '') + '" id="qf-unassigned">' +
             esc(t('list.quickFilter.unassignedOnly')) + '</button>' +
           '<button class="chip' + (f.contractOnly ? ' active' : '') + '" id="qf-contract">' +
@@ -2507,9 +2544,9 @@
     }
     var ticket = tr.data;
     if (ticket.mail_merged_into) {
-      view.innerHTML = '<div class="card"><p>Ingresso ' + esc(L.formatTicketNo(ticket.ticket_no)) +
-        ' archiviato. La conversazione è disponibile nel ticket di destinazione.</p>' +
-        '<a class="btn btn-primary" href="#/ticket/' + esc(ticket.mail_merged_into) + '">Apri ticket di destinazione</a></div>';
+      view.innerHTML = ('<div class="card"><p>' + esc(t('ui.ingresso')) + ' ') + esc(L.formatTicketNo(ticket.ticket_no)) +
+        (' ' + esc(t('ui.archiviato.la.conversazione.e.disponibile.nel.ticket.di.destinazione')) + '</p>') +
+        '<a class="btn btn-primary" href="#/ticket/' + esc(ticket.mail_merged_into) + ('">' + esc(t('ui.apri.ticket.di.destinazione')) + '</a></div>');
       return;
     }
     // Client-side visibility check mirrors the contract (RLS already filtered).
@@ -2591,7 +2628,7 @@
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
-        (inboxTicket ? badge('status-open', 'NEW') : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
+        (inboxTicket ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
         badge('status-open', sourceLabel(ticket.source)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
@@ -2600,15 +2637,15 @@
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
       (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
-        (canTriageEmail ? 'Smista email' : 'Route to project') + '</button> ' : '') +
-      (canTakeCharge ? '<button class="btn btn-primary btn-sm" id="take-charge">Take charge</button>' : '') +
+        (canTriageEmail ? t('ui.smista.email') : t('ui.route.to.project')) + '</button> ' : '') +
+      (canTakeCharge ? ('<button class="btn btn-primary btn-sm" id="take-charge">' + esc(t('ui.take.charge')) + '</button>') : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
-          (state.v15 ? '<p>First response <strong id="first-response-elapsed"></strong>' +
-            (ticket.sla_response_at ? ' · Due ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
+          (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
+            (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
           (state.v15 && ticket.sla_reaction_minutes > 0 && ticket.taken_in_charge_at
-            ? '<p>Reaction due ' + esc(fmtDate(new Date(Date.parse(ticket.taken_in_charge_at) +
+            ? ('<p>' + esc(t('ui.reaction.due')) + ' ') + esc(fmtDate(new Date(Date.parse(ticket.taken_in_charge_at) +
               ticket.sla_reaction_minutes * 60000))) + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
@@ -3081,7 +3118,7 @@
           ' <span class="muted">' + esc(fmtDate(a.created_at)) + '</span></div>';
       }).join('');
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -3184,7 +3221,7 @@
     }
     box.innerHTML = '<dl class="kv">' + fields.map(function (f) {
       var v = values[f.key];
-      var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+      var label = customFieldLabel(f);
       var disp;
       if (f.type === 'checkbox') disp = v ? '✓' : '—';
       else if (f.type === 'checklist') disp = Array.isArray(v) ? esc(v.join(', ')) : '—';
@@ -3195,10 +3232,10 @@
   }
 
   function customFieldInput(f, values, status, prefix) {
-    var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+    var label = customFieldLabel(f);
     var v = values[f.key];
     if (f.workflow_mode === 'readonly') {
-      return '<div class="field"><label>' + esc(label) + ' · Read-only</label><div>' +
+      return '<div class="field"><label>' + esc(label) + (' · ' + esc(t('ui.read.only')) + '</label><div>') +
         esc(Array.isArray(v) ? v.join(', ') : v == null || v === '' ? '—' : String(v)) + '</div></div>';
     }
     var opts = Array.isArray(f.options) ? f.options : [];
@@ -3392,7 +3429,7 @@
         loadTicketPeople(ticket);
       };
     } catch (e) {
-      cBox.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      cBox.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -3440,7 +3477,7 @@
           '</div>';
       }).join('');
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -3833,7 +3870,7 @@
       (cfFields.length
         ? '<h2>' + esc(t('cf.title')) + '</h2><table><tbody>' +
           cfFields.map(function (f) {
-            var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+            var label = customFieldLabel(f);
             var v = cfVals[f.key];
             var disp = Array.isArray(v) ? v.join(', ') : (v == null || v === '' ? '—' : String(v));
             return row(label, disp);
@@ -3902,7 +3939,7 @@
       var btn = document.getElementById('link-ticket-btn');
       if (btn) btn.onclick = function () { openLinkTicketModal(ticketId, function () { loadRelatedTickets(ticketId); }); };
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
   function openLinkTicketModal(ticketId, done) {
@@ -4117,7 +4154,7 @@
             '<div class="warn-note">' + esc(t('detail.warn.conflictNote')) + '</div></div>'
           : '<div class="ok-line">' + esc(t('detail.warn.none')) + '</div>';
       } catch (e) {
-        box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+        box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
       }
     }
     document.getElementById('bk-check').onclick = check;
@@ -4639,16 +4676,16 @@
     var sites = state.sites.filter(function (site) {
       return !site.is_inbox && (site.support_type === 'ltsa' || state.contracts[site.id]);
     });
-    view.innerHTML = '<div class="page-head"><h1>LTSA Contracts</h1>' +
-      (canEdit && state.v15 ? '<button class="btn btn-primary" id="new-ltsa-project">New LTSA project</button>' : '') + '</div>' +
+    view.innerHTML = ('<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1>') +
+      (canEdit && state.v15 ? ('<button class="btn btn-primary" id="new-ltsa-project">' + esc(t('ui.new.ltsa.project')) + '</button>') : '') + '</div>' +
       (sites.map(function (site) {
         var c = state.contracts[site.id];
-        var details = c ? [c.contract_reference, c.contract_counterparty, c.valid_from, c.valid_to, c.coverage].filter(Boolean).join(' · ') : 'Contract terms pending';
+        var details = c ? [c.contract_reference, c.contract_counterparty, c.valid_from, c.valid_to, c.coverage].filter(Boolean).join(' · ') : t('ui.contract.terms.pending');
         return '<section class="card"><h2><a href="#/site/' + site.id + '">' + esc(site.name) +
-          '</a></h2><p>' + esc(details || 'Contract registered') + '</p>' +
+          '</a></h2><p>' + esc(details || t('ui.contract.registered')) + '</p>' +
           (canEdit ? '<button class="btn" data-contract="' + site.id + '">' +
-            (c ? 'Edit terms' : 'Set up contract') + '</button>' : '') + '</section>';
-      }).join('') || '<div class="empty">Create an LTSA plant under Projects to set up its contract here.</div>');
+            (c ? t('ui.edit.terms') : t('ui.set.up.contract')) + '</button>' : '') + '</section>';
+      }).join('') || ('<div class="empty">' + esc(t('ui.create.an.ltsa.plant.under.projects.to.set.up.its.contract.here')) + '</div>'));
     var newProject = document.getElementById('new-ltsa-project');
     if (newProject) newProject.onclick = function () {
       openSiteModal({ support_type: 'ltsa' }, function () { viewContracts(view); }, true);
@@ -4675,10 +4712,10 @@
             (selected.includes(item.id) ? ' checked' : '') + '> ' + esc(item.name) + '</label>';
         }).join('') || '—') + '</div></div>';
     }
-    var close = openModal('Teams & LTSA — ' + (user.display_name || user.email),
-      checks('Teams', state.groups, groups, 'group') +
-      checks('LTSA contracts', state.sites.filter(function (s) { return state.contracts[s.id]; }), contracts, 'site'),
-      '<button class="btn btn-primary" id="ops-save">Save</button>');
+    var close = openModal(t('ui.teams.ltsa') + ' ' + (user.display_name || user.email),
+      checks(t('ui.teams'), state.groups, groups, 'group') +
+      checks(t('ui.ltsa.contracts.54'), state.sites.filter(function (s) { return state.contracts[s.id]; }), contracts, 'site'),
+      ('<button class="btn btn-primary" id="ops-save">' + esc(t('ui.save')) + '</button>'));
     document.getElementById('ops-save').onclick = async function () {
       var button = this;
       button.disabled = true;
@@ -4701,10 +4738,10 @@
   function communicationBadge(update) {
     if (!update) return '';
     var channels = [];
-    if (Number(update.primary_email)) channels.push('email principale');
-    if (Number(update.parallel_email)) channels.push('email parallela');
-    if (Number(update.internal_chat)) channels.push('chat interna');
-    return channels.length ? '<span class="communication-badge">Da aggiornare · ' + channels.join(' · ') + '</span>' : '';
+    if (Number(update.primary_email)) channels.push(t('ui.email.principale'));
+    if (Number(update.parallel_email)) channels.push(t('ui.email.parallela'));
+    if (Number(update.internal_chat)) channels.push(t('ui.chat.interna'));
+    return channels.length ? ('<span class="communication-badge">' + esc(t('ui.da.aggiornare')) + ' ') + channels.join(' · ') + '</span>' : '';
   }
 
   async function communicationUpdates(ids) {
@@ -4737,7 +4774,7 @@
   }
 
   function staffFunction(value) {
-    return L.ROLES.includes(value) ? t('role.' + value) : value || 'Team assistenza';
+    return L.ROLES.includes(value) ? t('role.' + value) : value || t('ui.team.assistenza');
   }
 
   async function renderTicketChat(ticket, reply) {
@@ -4749,7 +4786,7 @@
     ]);
     if (!panel.isConnected) return;
     var error = results[0].error || results[1].error;
-    if (error) { panel.textContent = error.message; return; }
+    if (error) { panel.textContent = translateRpcError(error.message); return; }
     var messages = results[0].data || [];
     var colleagues = results[1].data || [];
     var me = state.profile.id;
@@ -4764,39 +4801,39 @@
     if (!panel.isConnected) return;
     colleagues.forEach(function (p) { state.nameCache[p.id] = p.display_name; });
     var people = Object.create(null);
-    people[''] = 'Scegli un collega';
+    people[''] = t('ui.scegli.un.collega');
     colleagues.forEach(function (p) { people[p.id] = p.display_name + ' · ' + staffFunction(p.staff_function); });
     var requested = reply && colleagues.some(function (p) { return p.id === reply.author_id; }) ? reply : null;
     var replies = new Map();
     messages.forEach(function (m) {
       if (m.reply_to_message_id && !replies.has(m.reply_to_message_id)) replies.set(m.reply_to_message_id, m);
     });
-    panel.innerHTML = '<h2>Chat interna' + (unread.length ? ' <span class="communication-badge">' + unread.length + ' da leggere</span>' : '') +
-      '</h2><p><strong>Assegnato a</strong> ' + esc(displayName(ticket.assigned_to)) +
+    panel.innerHTML = ('<h2>' + esc(t('ui.chat.interna.62'))) + (unread.length ? ' <span class="communication-badge">' + unread.length + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') +
+      ('</h2><p><strong>' + esc(t('ui.assegnato.a')) + '</strong> ') + esc(displayName(ticket.assigned_to)) +
       (ticket.assigned_group_id ? ' · ' + esc(groupName(ticket.assigned_group_id)) : '') + '</p>' +
-      (unread.length ? '<button class="btn btn-sm" id="chat-mark-read">Segna chat come letta</button>' : '') +
+      (unread.length ? ('<button class="btn btn-sm" id="chat-mark-read">' + esc(t('ui.segna.chat.come.letta')) + '</button>') : '') +
       (messages.map(function (m) {
         var answer = replies.get(m.id);
         var target = staffFunction(m.recipient_function) + ' · ' + displayName(m.recipient_id);
         return '<article class="ticket-chat-message' + (m.recipient_id === me && !seen.has(m.id) ? ' communication-unread' : '') +
           '" id="chat-' + m.id + '"><header><strong>' + esc(displayName(m.author_id)) + '</strong> · ' + esc(staffFunction(m.author_function)) +
           ' → ' + esc(target) + ' <small>' + esc(fmtDate(m.created_at)) + '</small></header>' +
-          (m.reply_to_message_id ? '<a href="#" data-chat-original="' + m.reply_to_message_id + '">Vedi richiesta</a>' : '') +
+          (m.reply_to_message_id ? '<a href="#" data-chat-original="' + m.reply_to_message_id + ('">' + esc(t('ui.vedi.richiesta')) + '</a>') : '') +
           '<div class="ticket-mail-body">' + esc(m.body) + '</div><div class="communication-time">' +
-          (answer ? 'Risposta di ' : 'In attesa di ') + esc(target) + ' · ' +
+          (answer ? t('ui.risposta.di') + ' ' : t('ui.in.attesa.di') + ' ') + esc(target) + ' · ' +
           communicationClock(m.created_at, answer && answer.created_at) + '</div>' +
           (m.recipient_id === me && colleagues.some(function (p) { return p.id === m.author_id; })
-            ? '<button class="btn btn-sm" data-chat-reply="' + m.id + '">Rispondi nella chat</button>' : '') + '</article>';
-      }).join('') || '<p class="muted">Nessun messaggio interno.</p>') +
-      (colleagues.length ? '<form id="ticket-chat-form"><div class="field"><label for="chat-recipient">Destinatario interno</label>' +
+            ? '<button class="btn btn-sm" data-chat-reply="' + m.id + ('">' + esc(t('ui.rispondi.nella.chat')) + '</button>') : '') + '</article>';
+      }).join('') || ('<p class="muted">' + esc(t('ui.nessun.messaggio.interno')) + '</p>')) +
+      (colleagues.length ? ('<form id="ticket-chat-form"><div class="field"><label for="chat-recipient">' + esc(t('ui.destinatario.interno')) + '</label>') +
         '<select id="chat-recipient" required' + (requested ? ' disabled' : '') + '>' +
         selectOptions(people, requested ? requested.author_id : people[ticket.assigned_to] ? ticket.assigned_to : '') + '</select></div>' +
-        (requested ? '<p>Risposta a ' + esc(displayName(requested.author_id)) +
-          ' <button type="button" class="btn btn-sm" id="chat-cancel-reply">Annulla risposta</button></p>' : '') +
-        '<div class="field"><label for="chat-body">' + (requested ? 'Risposta' : 'Messaggio interno') +
+        (requested ? ('<p>' + esc(t('ui.risposta.a')) + ' ') + esc(displayName(requested.author_id)) +
+          (' <button type="button" class="btn btn-sm" id="chat-cancel-reply">' + esc(t('ui.annulla.risposta')) + '</button></p>') : '') +
+        '<div class="field"><label for="chat-body">' + (requested ? t('ui.reply') : t('ui.messaggio.interno')) +
         '</label><textarea id="chat-body" maxlength="10000" required></textarea></div>' +
-        '<button class="btn btn-primary" type="submit">Invia nella chat</button></form>' :
-        '<p class="muted">Nessun collega con accesso a questo ticket.</p>');
+        ('<button class="btn btn-primary" type="submit">' + esc(t('ui.invia.nella.chat')) + '</button></form>') :
+        ('<p class="muted">' + esc(t('ui.nessun.collega.con.accesso.a.questo.ticket')) + '</p>'));
     startCommunicationClocks(panel);
     panel.querySelectorAll('[data-chat-reply]').forEach(function (button) {
       button.onclick = async function () {
@@ -4867,7 +4904,7 @@
         .order('is_primary', { ascending: false }).order('id') : { data: [] }
     ]);
     var error = results[0].error || results[1].error;
-    if (error) { panel.textContent = error.message; return; }
+    if (error) { panel.textContent = translateRpcError(error.message); return; }
     var messages = results[0].data || [];
     var threads = results[1].data || [];
     var inboundIds = messages.filter(function (m) { return m.direction === 'inbound'; })
@@ -4891,28 +4928,28 @@
       var answer = replies && replies.get(m.id);
       var answerBy = answer && (inbound
         ? (answer.author_id ? displayName(answer.author_id) + ' · ' : '') + staffFunction(answer.author_function)
-        : answer.sender_name || answer.sender_email || 'Interlocutore');
+        : answer.sender_name || answer.sender_email || t('ui.mailCorrespondent'));
       var timing = state.v26 && (m.status === 'received' || m.status === 'sent') ?
         '<span class="communication-time email-row-time">' + esc(answer
-          ? 'Risposta di ' + answerBy + (answer.reply_to_message_id === m.id ? '' : ' (stima)') : inbound ? 'Tempo in attesa del team' : 'Tempo senza risposta dall’interlocutore') +
+          ? t('ui.risposta.di') + ' ' + answerBy + (answer.reply_to_message_id === m.id ? '' : ' (' + t('ui.estimated') + ')') : inbound ? t('ui.tempo.in.attesa.del.team') : t('ui.tempo.senza.risposta.dallinterlocutore')) +
         ' · ' + communicationClock(at, answer && L.emailMessageTime(answer)) + '</span>' : '';
-      var heading = inbound ? 'From ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
-        'To ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
+      var heading = inbound ? t('ui.from') + ' ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
+        t('ui.to') + ' ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
       var sender = inbound ? m.sender_name || m.sender_email : m.author_id ? displayName(m.author_id) : '';
-      var identity = state.v26 ? ' · ' + esc(inbound ? 'Ricevuta' : m.status === 'sent' ? 'Inviata' : m.status) +
+      var identity = state.v26 ? ' · ' + esc(inbound ? t('ui.mailReceived') : m.status === 'sent' ? t('ui.mailSent') : t('ui.mailStatus.' + m.status)) +
         (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
       return '<details class="ticket-mail-message' + (unread ? ' communication-unread' : '') + '"><summary><strong>' +
         esc(m.subject) + '</strong>' + identity + ' · ' + esc(fmtDate(at)) +
-        (unread ? ' <span class="communication-badge">Da leggere</span>' : '') + timing + '</summary>' +
+        (unread ? (' <span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>') : '') + timing + '</summary>' +
         '<p>' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
-        (text.quoted ? '<details class="email-quote"><summary>Mostra testo citato</summary><div class="ticket-mail-body">' +
+        (text.quoted ? ('<details class="email-quote"><summary>' + esc(t('ui.mostra.testo.citato')) + '</summary><div class="ticket-mail-body">') +
           esc(text.quoted) + '</div></details>' : '') + '<div class="mail-actions">' +
-        (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + '">Edit draft</button>' : '') +
+        (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + ('">' + esc(t('ui.edit.draft')) + '</button>') : '') +
         (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id +
-          '">Registra risposta a questa email</button>' : '') +
-        (inbound ? '<button class="btn" data-mail-reply="' + m.id + '">Reply</button>' : '') +
+          ('">' + esc(t('ui.registra.risposta.a.questa.email')) + '</button>') : '') +
+        (inbound ? '<button class="btn" data-mail-reply="' + m.id + ('">' + esc(t('ui.reply')) + '</button>') : '') +
         (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
-          ? '<button class="btn" data-mail-contact="' + m.id + '">Create contact</button>' : '') + '</div></details>';
+          ? '<button class="btn" data-mail-contact="' + m.id + ('">' + esc(t('ui.create.contact')) + '</button>') : '') + '</div></details>';
     }
     function renderEmailHistory(history) {
       if (!state.v26) return history.map(function (m) { return messageHtml(m); }).join('');
@@ -4935,22 +4972,22 @@
       var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary || count > 0;
       return '<details class="ticket-mail-thread' + (count ? ' communication-unread' : '') + '" data-ticket-thread="' + thread.id + '"' +
         (expanded ? ' open' : '') + '><summary><strong>' +
-        (thread.is_primary ? 'Conversazione principale' : 'Conversazione parallela') + '</strong>' +
+        (thread.is_primary ? t('ui.conversazione.principale') : t('ui.conversazione.parallela')) + '</strong>' +
         (label ? ' · ' + esc(label) : '') + (firstEmail ? ' · ' + esc(firstEmail.sender_name || firstEmail.sender_email) : '') +
-        ' · ' + history.length + (history.length === 1 ? ' messaggio' : ' messaggi') +
-        (count ? ' <span class="communication-badge">' + count + ' da leggere</span>' : '') + '</summary>' +
+        ' · ' + history.length + (history.length === 1 ? ' ' + t('ui.messageSingular') : ' ' + t('ui.messagePlural')) +
+        (count ? ' <span class="communication-badge">' + count + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') + '</summary>' +
         '<div class="mail-actions">' +
-        (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + '">Comunica il numero del ticket</button>' : '') +
-        (count ? '<button class="btn btn-sm" data-email-read="' + thread.id + '">Segna conversazione come letta</button>' : '') +
-        (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + '">Registra risposta ricevuta</button>' : '') +
-        '</div>' + (renderEmailHistory(history) || '<p class="muted">Nessun messaggio nella conversazione principale.</p>') + '</details>';
+        (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
+        (count ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
+        (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + ('">' + esc(t('ui.registra.risposta.ricevuta')) + '</button>') : '') +
+        '</div>' + (renderEmailHistory(history) || ('<p class="muted">' + esc(t('ui.nessun.messaggio.nella.conversazione.principale')) + '</p>')) + '</details>';
     });
     var secondary = threads.filter(function (thread) { return !thread.is_primary; }).length;
-    panel.innerHTML = '<h2>Ticket email</h2>' +
-      (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' conversazione parallela' : ' conversazioni parallele') + '</p>' : '') +
-      '<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">Compose email</button>' +
-      '<button class="btn" data-mail-action="received">Record incoming email</button></div>' +
-      (groups.join('') || renderEmailHistory(messages) || '<p class="muted">No email on this ticket.</p>');
+    panel.innerHTML = ('<h2>' + esc(t('ui.ticket.email')) + '</h2>') +
+      (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' ' + t('ui.conversazione.parallela.92') : ' ' + t('ui.conversazioni.parallele')) + '</p>' : '') +
+      ('<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">' + esc(t('ui.compose.email')) + '</button>') +
+      ('<button class="btn" data-mail-action="received">' + esc(t('ui.record.incoming.email')) + '</button></div>') +
+      (groups.join('') || renderEmailHistory(messages) || ('<p class="muted">' + esc(t('ui.no.email.on.this.ticket')) + '</p>'));
     if (state.v26) startCommunicationClocks(panel);
     panel.querySelectorAll('[data-email-read]').forEach(function (button) {
       button.onclick = async function () {
@@ -4993,29 +5030,29 @@
       if (result.error) throw result.error;
       if (result.data) bcc = result.data.recipients;
     }
-    var options = { '': 'Select contact' };
+    var options = { '': t('ui.select.contact') };
     state.contacts.filter(function (c) { return c.email && c.is_active !== false; }).forEach(function (c) {
       options[c.email] = [c.first_name, c.last_name, c.email].filter(Boolean).join(' ');
     });
     var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
-    var noticeBody = notice ? 'Buongiorno, abbiamo associato questa segnalazione al ticket ' +
-      L.formatTicketNo(ticket.ticket_no) + '. Proseguiremo gli aggiornamenti nella conversazione principale di quel ticket. ' +
-      'Vi chiediamo di utilizzare quel riferimento per eventuali aggiornamenti. Grazie.' : '';
-    var close = openModal('Compose ticket email',
-      '<div class="field"><label for="mail-address-book">Address book</label><select id="mail-address-book">' +
+    var noticeBody = notice ? t('mail.linkNotice', { number: L.formatTicketNo(ticket.ticket_no) }) : '';
+    var recipientLabels = { to: t('ui.to'), cc: t('mail.copy'), bcc: t('mail.blindCopy') };
+    var close = openModal(t('ui.compose.ticket.email'),
+      ('<div class="field"><label for="mail-address-book">' + esc(t('ui.address.book')) + '</label><select id="mail-address-book">') +
       selectOptions(options, '') + '</select></div><div class="mail-actions">' +
-      ['To', 'CC', 'BCC'].map(function (kind) {
-        return '<button class="btn" data-mail-add="' + kind.toLowerCase() + '">Add to ' + kind + '</button>';
+      Object.keys(recipientLabels).map(function (kind) {
+        return '<button class="btn" data-mail-add="' + kind + '">' +
+          esc(t('mail.addRecipient', { field: recipientLabels[kind] })) + '</button>';
       }).join('') + '</div>' +
-      ticketMailField('mail-to', 'To', draft ? draft.recipients_to.join(', ') : reply && reply.sender_email) +
-      ticketMailField('mail-cc', 'CC', draft ? draft.recipients_cc.join(', ') : notice && reply
+      ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : reply && reply.sender_email) +
+      ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : notice && reply
         ? (reply.recipients_cc || []).filter(function (address) {
           return address.toLowerCase() !== (reply.sender_email || '').toLowerCase();
         }).join(', ') : '') +
-      ticketMailField('mail-bcc', 'BCC', bcc.join(', ')) +
-      ticketMailField('mail-subject', 'Subject', subject) + ticketMailField('mail-body', 'Message', draft ? draft.body : noticeBody, 'textarea'),
-      '<button class="btn" id="mail-cancel">Cancel</button><button class="btn" id="mail-draft">Save draft</button>' +
-      '<button class="btn btn-primary" id="mail-send">Send email</button>', true);
+      ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
+      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea'),
+      ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +
+      ('<button class="btn btn-primary" id="mail-send">' + esc(t('ui.send.email')) + '</button>'), true);
     function field(key) { return document.getElementById('mail-' + key); }
     function addresses(key) {
       return field(key).value.split(/[,;\s]+/).filter(Boolean);
@@ -5035,7 +5072,7 @@
       buttons.forEach(function (b) { b.disabled = true; });
       try {
         if (!addresses('to').length || !field('subject').value.trim() || !field('body').value.trim()) {
-          toast('Enter a To address, subject and message.', 'error');
+          toast(t('ui.enter.a.to.address.subject.and.message'), 'error');
           return;
         }
         var saved = await sb.rpc('save_ticket_mail_draft', {
@@ -5054,10 +5091,10 @@
             }
             close();
             await renderTicketMail(ticket);
-            toast(detail || 'Could not confirm sending. Check the email status.', 'error');
+            toast(detail ? translateRpcError(detail) : t('ui.could.not.confirm.sending.check.the.email.status'), 'error');
             return;
           }
-          toast(sent.data.simulated ? 'Demo email simulated' : 'Email accepted by the mail server', 'ok');
+          toast(sent.data.simulated ? t('ui.demo.email.simulated') : t('ui.email.accepted.by.the.mail.server'), 'ok');
         }
         close();
         await renderTicketMail(ticket);
@@ -5069,12 +5106,12 @@
   }
 
   function openTicketMailReceipt(ticket, parent) {
-    var close = openModal('Record incoming email',
-      '<p class="muted">Paste an email received in your mailbox.</p>' +
-      ticketMailField('mail-from', 'Sender email', '', 'email') +
-      ticketMailField('mail-name', 'Sender name') + ticketMailField('mail-subject', 'Subject') +
-      ticketMailField('mail-body', 'Message', '', 'textarea'),
-      '<button class="btn" id="mail-cancel">Cancel</button><button class="btn btn-primary" id="mail-record">Record email</button>', true);
+    var close = openModal(t('ui.record.incoming.email'),
+      ('<p class="muted">' + esc(t('ui.paste.an.email.received.in.your.mailbox')) + '</p>') +
+      ticketMailField('mail-from', t('ui.sender.email'), '', 'email') +
+      ticketMailField('mail-name', t('ui.sender.name')) + ticketMailField('mail-subject', t('ui.subject')) +
+      ticketMailField('mail-body', t('ui.message'), '', 'textarea'),
+      ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn btn-primary" id="mail-record">' + esc(t('ui.record.email')) + '</button>'), true);
     document.getElementById('mail-cancel').onclick = close;
     document.getElementById('mail-record').onclick = async function () {
       var button = this;
@@ -5126,8 +5163,8 @@
         (u.is_active
           ? '<button class="btn btn-sm btn-danger" data-deact="' + u.id + '">' + esc(t('users.deactivate')) + '</button>'
           : '<button class="btn btn-sm" data-react="' + u.id + '">' + esc(t('users.active')) + '</button>') +
-        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + u.id + '">Teams &amp; LTSA</button>' : '') +
-        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + u.id + '">Notifications</button>' : '') +
+        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + u.id + ('">' + esc(t('ui.teams.ltsa.117')) + '</button>') : '') +
+        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + u.id + ('">' + esc(t('ui.notifications')) + '</button>') : '') +
         '</td></tr>';
       /* v4: inline-editable scheduling master data for engineers —
          country_code, remote_capable, skills, regions. Hidden when !v4
@@ -5155,7 +5192,7 @@
                   ((u.regions || []).indexOf(r) !== -1 ? ' checked' : '') + '> ' +
                   esc(regionName(r)) + '</label>';
               }).join('') + '</div></div>' +
-            '<div class="field"><label>&nbsp;</label>' +
+            ('<div class="field"><label>&nbsp;</label>') +
               '<button class="btn btn-sm btn-primary" data-schedsave="' + u.id + '">' +
               esc(t('common.save')) + '</button></div>' +
           '</div></td></tr>';
@@ -5267,7 +5304,7 @@
         '<div class="field"><label>' + esc(t('common.language')) + '</label>' +
           '<select id="u-lang">' + L.LANGUAGES.map(function (l) {
             return '<option value="' + l + '"' + ((user.language || 'en') === l ? ' selected' : '') + '>' +
-              (l === 'en' ? 'English' : '中文') + '</option>';
+              esc(LANGUAGE_NAMES[l]) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
       '<div class="form-row">' +
@@ -5277,7 +5314,7 @@
           '<input type="text" id="u-country" maxlength="2" placeholder="' + esc(t('users.countryPh')) +
           '" value="' + esc(user.country || '') + '" style="text-transform:uppercase"></div>' +
       '</div>' +
-      (state.v26 ? '<div class="field"><label for="u-function">Funzione nelle comunicazioni</label>' +
+      (state.v26 ? ('<div class="field"><label for="u-function">' + esc(t('ui.funzione.nelle.comunicazioni')) + '</label>') +
         '<input type="text" id="u-function" maxlength="80" placeholder="Es. R&amp;D, Help Desk, Field Service" value="' +
         esc(user.staff_function || '') + '"></div>' : '') +
       '<div class="field"><label>' + esc(t('users.skills')) + '</label>' +
@@ -5466,24 +5503,24 @@
   }
 
   var SUPPORT_TYPES = {
-    ltsa: 'LTSA', std_sla: 'STD support with SLA', std_no_sla: 'STD support (NO SLA)'
+    ltsa: 'LTSA', get std_sla() { return t('ui.std.support.with.sla'); }, get std_no_sla() { return t('ui.std.support.no.sla'); }
   };
   var COMPONENT_FAMILIES = {
     bess: 'BESS / DC', pcs: 'PCS / AC', scada: 'SCADA', ppc: 'PPC / PPM'
   };
   var PLANT_SERVICES = {
-    remote: 'Standard remote support (09:00–17:00, 5/7)',
-    warranty: 'Product warranty spares',
-    corrective: 'On-site corrective maintenance',
-    performance: 'Performance guarantee',
-    availability: 'Availability guarantee',
-    monitoring: 'Monitoring',
-    preventive: 'Preventive maintenance',
-    strategic: 'Strategic spares on site',
-    extended: 'Extended remote support (08:00–20:00, 7/7)',
-    h24: '24-hour remote support (7/7)',
-    annual: 'Annual visit',
-    training: 'Training'
+    get remote() { return t('ui.standard.remote.support.09.0017.00.5.7'); },
+    get warranty() { return t('ui.product.warranty.spares'); },
+    get corrective() { return t('ui.on.site.corrective.maintenance'); },
+    get performance() { return t('ui.performance.guarantee'); },
+    get availability() { return t('ui.availability.guarantee'); },
+    get monitoring() { return t('ui.monitoring'); },
+    get preventive() { return t('ui.preventive.maintenance'); },
+    get strategic() { return t('ui.strategic.spares.on.site'); },
+    get extended() { return t('ui.extended.remote.support.08.0020.00.7.7'); },
+    get h24() { return t('ui.24.hour.remote.support.7.7'); },
+    get annual() { return t('ui.annual.visit'); },
+    get training() { return t('ui.training'); }
   };
 
   function selectOptions(options, selected) {
@@ -5524,14 +5561,14 @@
       }
       return false;
     }
-    var close = openModal(zone ? 'Edit Zone' : 'Create Zone',
-      '<div class="field"><label for="zone-name">Name</label><input id="zone-name" required value="' +
+    var close = openModal(zone ? t('ui.edit.zone') : t('ui.create.zone'),
+      ('<div class="field"><label for="zone-name">' + esc(t('ui.name')) + '</label><input id="zone-name" required value="') +
         esc(current.name || '') + '"></div>' +
-      '<div class="field"><label for="zone-parent">Parent zone</label><select id="zone-parent">' +
-        zoneOptions(current.parent_id, 'Root', zone ? isDescendant : null) + '</select></div>' +
+      ('<div class="field"><label for="zone-parent">' + esc(t('ui.parent.zone')) + '</label><select id="zone-parent">') +
+        zoneOptions(current.parent_id, t('ui.root'), zone ? isDescendant : null) + '</select></div>' +
       (state.v19 ? warehouseReferenceField('zone', current.warehouse_ref_id) +
         '<div class="field"><label><input id="zone-create-warehouse" type="checkbox"' +
-          (current.create_warehouse ? ' checked' : '') + '> Create a LONGi warehouse for this zone</label></div>' : ''),
+          (current.create_warehouse ? ' checked' : '') + ('> ' + esc(t('ui.create.a.longi.warehouse.for.this.zone')) + '</label></div>') : ''),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -5567,7 +5604,7 @@
   }
 
   function confirmDeleteZone(zone) {
-    var close = openModal('Delete Zone', '<p>Delete <strong>' + esc(zonePath(zone)) + '</strong>?</p>',
+    var close = openModal(t('ui.delete.zone'), ('<p>' + esc(t('ui.delete')) + ' <strong>') + esc(zonePath(zone)) + '</strong>?</p>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-danger" id="m-save">' + esc(t('common.delete')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -5582,7 +5619,7 @@
       } catch (error) {
         if (error.code === '23503') {
           close();
-          toast('Remove the projects and subzones before deleting this zone.', 'error');
+          toast(t('ui.remove.the.projects.and.subzones.before.deleting.this.zone'), 'error');
           await loadReferenceData();
           render();
         } else {
@@ -5594,12 +5631,12 @@
   }
 
   function openZoneCategoryModal(zone) {
-    var close = openModal('Add support category',
-      '<p>Destination zone <strong>' + esc(zonePath(zone)) + '</strong></p>' +
-      '<div class="field"><label for="zone-category-segment">Project category</label>' +
+    var close = openModal(t('ui.add.support.category'),
+      ('<p>' + esc(t('ui.destination.zone')) + ' <strong>') + esc(zonePath(zone)) + '</strong></p>' +
+      ('<div class="field"><label for="zone-category-segment">' + esc(t('ui.project.category')) + '</label>') +
         '<select id="zone-category-segment">' +
-        selectOptions({ ci: 'C&I (AIO)', utility: 'Utility' }, 'utility') + '</select></div>' +
-      '<div class="field"><label for="zone-category-support">Support category</label>' +
+        selectOptions({ ci: 'C&I (AIO)', utility: t('ui.utility') }, 'utility') + '</select></div>' +
+      ('<div class="field"><label for="zone-category-support">' + esc(t('ui.support.category')) + '</label>') +
         '<select id="zone-category-support">' + selectOptions(SUPPORT_TYPES, '') + '</select></div>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.add')) + '</button>');
@@ -5622,7 +5659,7 @@
 
   function confirmDeleteZoneCategory(zone, segment, supportType) {
     var path = zonePath(zone) + ' / ' + segmentLabel(segment) + ' / ' + SUPPORT_TYPES[supportType];
-    var close = openModal('Delete support category', '<p>Delete <strong>' + esc(path) + '</strong>?</p>',
+    var close = openModal(t('ui.delete.support.category'), ('<p>' + esc(t('ui.delete')) + ' <strong>') + esc(path) + '</strong>?</p>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-danger" id="m-save">' + esc(t('common.delete')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -5641,11 +5678,11 @@
   }
 
   function openMoveToZone(site, done) {
-    var close = openModal('Move to Zone',
-      '<div class="field"><label for="move-zone">Destination zone</label><select id="move-zone">' +
-      zoneOptions(site.zone_id, 'Select zone') + '</select></div>',
+    var close = openModal(t('ui.move.to.zone'),
+      ('<div class="field"><label for="move-zone">' + esc(t('ui.destination.zone')) + '</label><select id="move-zone">') +
+      zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">Move</button>');
+      ('<button class="btn btn-primary" id="m-save">' + esc(t('ui.move')) + '</button>'));
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var zoneId = document.getElementById('move-zone').value;
@@ -5663,25 +5700,25 @@
   }
 
   function projectPickerHtml(prefix) {
-    return '<div class="field"><label for="' + prefix + '-zone">Zone</label><select id="' + prefix + '-zone"></select></div>' +
-      '<div class="field"><label for="' + prefix + '-segment">Category</label><select id="' + prefix + '-segment">' +
-      selectOptions({ '': 'Select category', ci: 'C&I (AIO)', utility: 'Utility' }, '') + '</select></div>';
+    return '<div class="field"><label for="' + prefix + ('-zone">' + esc(t('ui.zone')) + '</label><select id="') + prefix + '-zone"></select></div>' +
+      '<div class="field"><label for="' + prefix + ('-segment">' + esc(t('ui.category')) + '</label><select id="') + prefix + '-segment">' +
+      selectOptions({ '': t('ui.select.category'), ci: 'C&I (AIO)', utility: t('ui.utility') }, '') + '</select></div>';
   }
 
   function openInboxEmailTriage(ticket) {
-    var close = openModal('Smista email in INBOX',
-      '<div class="field"><label for="inbox-mail-action">Azione</label><select id="inbox-mail-action">' +
-      '<option value="">Scegli un’azione</option>' +
-      '<option value="merge">Collega la conversazione a un ticket esistente</option>' +
-      '<option value="subticket">Crea un sottoticket collegato</option>' +
-      '<option value="new">Apri un ticket indipendente</option></select></div>' +
+    var close = openModal(t('ui.smista.email.in.inbox'),
+      ('<div class="field"><label for="inbox-mail-action">' + esc(t('ui.azione')) + '</label><select id="inbox-mail-action">') +
+      ('<option value="">' + esc(t('ui.scegli.unazione')) + '</option>') +
+      ('<option value="merge">' + esc(t('ui.collega.la.conversazione.a.un.ticket.esistente')) + '</option>') +
+      ('<option value="subticket">' + esc(t('ui.crea.un.sottoticket.collegato')) + '</option>') +
+      ('<option value="new">' + esc(t('ui.apri.un.ticket.indipendente')) + '</option></select></div>') +
       '<p id="inbox-mail-hint" class="muted"></p><fieldset id="inbox-mail-target-wrap" hidden>' +
-      '<form id="inbox-mail-search" class="field"><label for="inbox-mail-query">Cerca per numero o titolo</label>' +
-      '<div class="mail-actions"><input id="inbox-mail-query" maxlength="160" placeholder="Numero o titolo">' +
-      '<button class="btn" type="submit">Cerca</button></div></form>' +
-      '<div class="field"><label for="inbox-mail-target">Ticket esistente</label><select id="inbox-mail-target"></select></div></fieldset>',
-      '<button class="btn" id="inbox-mail-cancel">Annulla</button>' +
-      '<button class="btn btn-primary" id="inbox-mail-confirm" disabled>Continua</button>', true);
+      ('<form id="inbox-mail-search" class="field"><label for="inbox-mail-query">' + esc(t('ui.cerca.per.numero.o.titolo')) + '</label>') +
+      ('<div class="mail-actions"><input id="inbox-mail-query" maxlength="160" placeholder="' + esc(t('ui.numero.o.titolo')) + '">') +
+      ('<button class="btn" type="submit">' + esc(t('ui.cerca')) + '</button></div></form>') +
+      ('<div class="field"><label for="inbox-mail-target">' + esc(t('ui.ticket.esistente')) + '</label><select id="inbox-mail-target"></select></div></fieldset>'),
+      ('<button class="btn" id="inbox-mail-cancel">' + esc(t('ui.annulla')) + '</button>') +
+      ('<button class="btn btn-primary" id="inbox-mail-confirm" disabled>' + esc(t('ui.continua')) + '</button>'), true);
     var action = document.getElementById('inbox-mail-action');
     var target = document.getElementById('inbox-mail-target');
     var confirm = document.getElementById('inbox-mail-confirm');
@@ -5689,11 +5726,11 @@
     var pending = 0;
     async function search() {
       var request = ++pending;
-      target.replaceChildren(new Option('Ricerca in corso…', ''));
+      target.replaceChildren(new Option(t('ui.ricerca.in.corso'), ''));
       confirm.disabled = true;
       var term = document.getElementById('inbox-mail-query').value.trim();
       var ids = state.sites.filter(function (s) { return !s.is_inbox; }).map(function (s) { return s.id; });
-      if (!ids.length) { target.replaceChildren(new Option('Nessun ticket disponibile', '')); return; }
+      if (!ids.length) { target.replaceChildren(new Option(t('ui.nessun.ticket.disponibile'), '')); return; }
       var query = baseTicketQuery('id,ticket_no,title,site_id').in('site_id', ids)
         .not('status', 'in', '(closed,resolved)').order('updated_at', { ascending: false }).limit(50);
       var number = term.match(/^(?:t-?)?0*(\d+)$/i);
@@ -5703,7 +5740,7 @@
         var result = await query;
         if (request !== pending || !target.isConnected) return;
         if (result.error) throw result.error;
-        target.replaceChildren(new Option(result.data.length ? 'Seleziona un ticket' : 'Nessun ticket trovato', ''));
+        target.replaceChildren(new Option(result.data.length ? t('ui.seleziona.un.ticket') : t('ui.nessun.ticket.trovato'), ''));
         result.data.forEach(function (item) {
           target.add(new Option(L.formatTicketNo(item.ticket_no) + ' · ' + item.title + ' · ' + siteShort(item.site_id), item.id));
         });
@@ -5714,9 +5751,9 @@
       targetWrap.hidden = !action.value || action.value === 'new';
       confirm.disabled = action.value !== 'new';
       document.getElementById('inbox-mail-hint').textContent = {
-        merge: 'La conversazione resterà separata nel ticket scelto. L’ingresso sarà rimosso dalla coda.',
-        subticket: 'L’ingresso mantiene il proprio numero e diventa un sottoticket del ticket scelto.',
-        new: 'Scegli l’impianto di destinazione per lavorare su questo ticket con un numero autonomo.'
+        merge: t('ui.la.conversazione.restera.separata.nel.ticket.scelto.lingresso.sara.rimosso.dalla.coda'),
+        subticket: t('ui.lingresso.mantiene.il.proprio.numero.e.diventa.un.sottoticket.del.ticket.scelto'),
+        new: t('ui.scegli.limpianto.di.destinazione.per.lavorare.su.questo.ticket.con.un.numero.autonomo')
       }[action.value] || '';
       if (!targetWrap.hidden) search();
     };
@@ -5736,7 +5773,7 @@
         });
         if (result.error) throw result.error;
         close();
-        toast(selectedAction === 'merge' ? 'Conversazione collegata' : 'Sottoticket collegato', 'ok');
+        toast(selectedAction === 'merge' ? t('ui.conversazione.collegata') : t('ui.sottoticket.collegato'), 'ok');
         if (result.data === ticket.id) render();
         else nav('#/ticket/' + result.data);
       } catch (e) { apiError(e); }
@@ -5745,10 +5782,10 @@
   }
 
   function openTicketRouting(ticket) {
-    var close = openModal('Route to project', projectPickerHtml('route') +
-      '<div class="field"><label for="route-project">Project</label><select id="route-project"></select></div>',
+    var close = openModal(t('ui.route.to.project'), projectPickerHtml('route') +
+      ('<div class="field"><label for="route-project">' + esc(t('ui.project')) + '</label><select id="route-project"></select></div>'),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">Route ticket</button>');
+      ('<button class="btn btn-primary" id="m-save">' + esc(t('ui.route.ticket')) + '</button>'));
     var projectSelect = document.getElementById('route-project');
     var initial = state.sites.find(function (site) { return site.id === ticket.site_id && !site.is_inbox && site.zone_id; });
     bindProjectPicker('route', projectSelect, initial, null, false);
@@ -5758,7 +5795,7 @@
       if (!project) { toast(t('new.fillRequired'), 'error'); return; }
       if (state.v9pt && !L.availableTrackers(state.trackers, state.projectTrackers[project.id] || null)
         .some(function (tracker) { return tracker.key === (ticket.tracker || 'support'); })) {
-        toast('The destination project does not accept this ticket tracker.', 'error');
+        toast(t('ui.the.destination.project.does.not.accept.this.ticket.tracker'), 'error');
         return;
       }
       this.disabled = true;
@@ -5783,9 +5820,9 @@
       return !site.is_inbox && (site.status === 'active' || !site.status || (initial && site.id === initial.id)) &&
         ((site.zone_id && site.support_type) || allowLegacy);
     });
-    zoneSelect.innerHTML = zoneOptions(initial && initial.zone_id, 'Select zone');
+    zoneSelect.innerHTML = zoneOptions(initial && initial.zone_id, t('ui.select.zone'));
     if (allowLegacy && projects.some(function (site) { return !site.zone_id; })) {
-      zoneSelect.add(new Option('Projects awaiting a zone', 'legacy'));
+      zoneSelect.add(new Option(t('ui.projects.awaiting.a.zone'), 'legacy'));
     }
     if (initial) {
       zoneSelect.value = initial.zone_id || 'legacy';
@@ -5798,8 +5835,8 @@
           (site.zone_id || 'legacy') === zoneSelect.value &&
           (site.segment || 'ci') === segmentSelect.value;
       });
-      var groups = Object.assign({}, SUPPORT_TYPES, { legacy: 'Projects awaiting SLA configuration' });
-      projectSelect.innerHTML = '<option value="">Select project</option>' +
+      var groups = Object.assign({}, SUPPORT_TYPES, { legacy: t('ui.projects.awaiting.sla.configuration') });
+      projectSelect.innerHTML = ('<option value="">' + esc(t('ui.select.project')) + '</option>') +
         Object.keys(groups).map(function (key) {
           var options = Object.create(null);
           matches.filter(function (site) {
@@ -5822,7 +5859,7 @@
   function plantServiceForm(site) {
     var sla = site.plant_sla || {};
     var scope = site.service_scope || {};
-    var yesNo = { '': 'Select', yes: 'Yes', no: 'No' };
+    var yesNo = { '': t('ui.select'), yes: t('ui.yes'), no: t('ui.no') };
     function booleanField(id, label, value) {
       return '<label for="' + id + '">' + label + '</label><select id="' + id + '">' +
         selectOptions(yesNo, value == null ? '' : value ? 'yes' : 'no') + '</select>';
@@ -5834,48 +5871,48 @@
     function termFields(key, label) {
       var term = sla[key] || {};
       return '<div class="form-row"><div class="field">' +
-        booleanField('plant-' + key + '-enabled', label + ' in contract', term.enabled) +
-        '</div><div class="field">' + numberField('plant-' + key + '-value', 'Time', term.value, 'any') +
-        '</div><div class="field"><label for="plant-' + key + '-unit">Unit</label><select id="plant-' + key + '-unit">' +
-        selectOptions({ hours: 'Hours', working_days: 'Working days', calendar_days: 'Calendar days' }, term.unit) +
+        booleanField('plant-' + key + '-enabled', label + ' ' + t('ui.in.contract'), term.enabled) +
+        '</div><div class="field">' + numberField('plant-' + key + '-value', t('ui.time'), term.value, 'any') +
+        '</div><div class="field"><label for="plant-' + key + ('-unit">' + esc(t('ui.unit')) + '</label><select id="plant-') + key + '-unit">' +
+        selectOptions({ hours: t('ui.hours'), working_days: t('ui.working.days'), calendar_days: t('ui.calendar.days') }, term.unit) +
         '</select></div></div>';
     }
     var familyKeys = Object.keys(COMPONENT_FAMILIES);
-    return '<h3>Support and SLA</h3><div class="field"><label for="plant-support">Support category</label>' +
+    return ('<h3>' + esc(t('ui.support.and.sla')) + '</h3><div class="field"><label for="plant-support">' + esc(t('ui.support.category')) + '</label>') +
       '<select id="plant-support">' +
-      selectOptions(Object.assign({ '': 'Select support category' }, SUPPORT_TYPES), site.support_type ||
+      selectOptions(Object.assign({ '': t('ui.select.support.category') }, SUPPORT_TYPES), site.support_type ||
         (site.id && state.contracts[site.id] && L.isContractActive(state.contracts[site.id]) ? 'ltsa' : '')) +
-      '</select></div><p id="plant-no-sla" hidden>Availability: No. SLA times: 0. Response time bands: disabled.</p>' +
+      ('</select></div><p id="plant-no-sla" hidden>' + esc(t('ui.availability.no.sla.times.0.response.time.bands.disabled')) + '</p>') +
       '<div id="plant-terms"><div class="form-row"><div class="field">' +
-      booleanField('plant-availability', 'Availability guarantee', sla.availability) +
-      '</div><div class="field"><label for="plant-pct">Availability</label><select id="plant-pct">' +
-      selectOptions({ '': 'Select', 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
-      '</select></div></div><div class="field"><label for="plant-timezone">Plant time zone</label>' +
+      booleanField('plant-availability', t('ui.availability.guarantee'), sla.availability) +
+      ('</div><div class="field"><label for="plant-pct">' + esc(t('ui.availability')) + '</label><select id="plant-pct">') +
+      selectOptions({ '': t('ui.select'), 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
+      ('</select></div></div><div class="field"><label for="plant-timezone">' + esc(t('ui.plant.time.zone')) + '</label>') +
       '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || '') + '"></div>' +
       '<div class="form-row"><div class="field">' +
-      numberField('plant-response', 'First response (minutes)', sla.response_minutes, '1') +
-      '</div><div class="field">' + numberField('plant-reaction', 'Reaction after taking charge (minutes)', sla.reaction_minutes, '1') +
+      numberField('plant-response', t('ui.first.response.minutes'), sla.response_minutes, '1') +
+      '</div><div class="field">' + numberField('plant-reaction', t('ui.reaction.after.taking.charge.minutes'), sla.reaction_minutes, '1') +
       '</div></div>' +
       [0, 1, 2].map(function (i) {
         var band = (sla.bands || [])[i] || {};
         var prefix = 'plant-band-' + i;
         return '<div class="form-row"><div class="field">' +
-          booleanField(prefix + '-enabled', 'Response band ' + (i + 1), !!band.enabled) +
-          '</div><div class="field"><label for="' + prefix + '-start">From</label><input type="time" id="' + prefix +
+          booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), !!band.enabled) +
+          '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
           '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
-          '-end">To</label><input type="time" id="' + prefix + '-end" value="' + esc(band.end || '') +
-          '"></div><div class="field">' + numberField(prefix + '-minutes', 'Response (minutes)', band.minutes, '1') + '</div></div>';
-      }).join('') + termFields('onsite', 'Boot on site') + termFields('resolution', 'Resolution time') +
-      '</div><h3>Service level</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">Service</th>' +
+          ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
+          '"></div><div class="field">' + numberField(prefix + '-minutes', t('ui.response.minutes'), band.minutes, '1') + '</div></div>';
+      }).join('') + termFields('onsite', t('ui.boot.on.site')) + termFields('resolution', t('ui.resolution.time')) +
+      ('</div><h3>' + esc(t('ui.service.level')) + '</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">' + esc(t('ui.service')) + '</th>') +
       familyKeys.map(function (family) {
         return '<th scope="col"><label for="plant-family-' + family + '">' + COMPONENT_FAMILIES[family] +
-          ' supplied</label><br><input type="checkbox" id="plant-family-' + family + '"' + (scope[family] ? ' checked' : '') + '></th>';
+          (' ' + esc(t('ui.supplied')) + '</label><br><input type="checkbox" id="plant-family-') + family + '"' + (scope[family] ? ' checked' : '') + '></th>';
       }).join('') + '</tr></thead><tbody>' + Object.keys(PLANT_SERVICES).map(function (service) {
         return '<tr><th scope="row">' + PLANT_SERVICES[service] + '</th>' + familyKeys.map(function (family) {
-          var choices = { no: 'No', yes: 'Yes', na: 'N/A – not applicable', outside: 'N/A – outside scope' };
-          if (service === 'remote') choices = { yes: 'Yes – mandatory', outside: 'N/A – outside scope' };
-          if (service === 'strategic') choices.quote = 'Mandatory – to be quoted';
-          if (service === 'extended') choices.included = 'Included – availability';
+          var choices = { no: t('ui.no'), yes: t('ui.yes'), na: t('ui.n.a.not.applicable'), outside: t('ui.n.a.outside.scope') };
+          if (service === 'remote') choices = { yes: t('ui.yes.mandatory'), outside: t('ui.n.a.outside.scope') };
+          if (service === 'strategic') choices.quote = t('ui.mandatory.to.be.quoted');
+          if (service === 'extended') choices.included = t('ui.included.availability');
           return '<td><select id="plant-service-' + family + '-' + service + '" aria-label="' +
             esc(COMPONENT_FAMILIES[family] + ' – ' + PLANT_SERVICES[service]) + '">' +
             selectOptions(choices, (scope[family] || {})[service]) + '</select></td>';
@@ -5927,11 +5964,11 @@
     var value = function (id) { return el(id).value; };
     function term(key) {
       var enabled = value(key + '-enabled');
-      if (!enabled) throw new Error('Specify whether ' + key + ' is in the contract.');
+      if (!enabled) throw new Error(t('ui.specify.whether') + ' ' + key + ' ' + t('ui.is.in.the.contract'));
       return { enabled: enabled === 'yes', value: enabled === 'yes' ? Number(value(key + '-value')) : 0, unit: value(key + '-unit') };
     }
     var type = value('support');
-    if (!type) throw new Error('Select a support category.');
+    if (!type) throw new Error(t('ui.select.a.support.category'));
     var serviceScope = {};
     Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
       if (!el('family-' + family).checked) return;
@@ -5942,7 +5979,7 @@
     });
     var sla = null;
     if (type !== 'std_no_sla') {
-      if (!value('availability')) throw new Error('Specify whether availability is guaranteed.');
+      if (!value('availability')) throw new Error(t('ui.specify.whether.availability.is.guaranteed'));
       sla = {
         availability: value('availability') === 'yes',
         availability_pct: value('availability') === 'yes' ? Number(value('pct')) : 0,
@@ -6048,7 +6085,7 @@
               (canManageSites && enabledTypes.has(type) && !members.length
                 ? '<button class="btn btn-sm btn-danger" data-delete-category="' + esc(key) +
                   '" data-segment="' + esc(segment) + '" data-support-type="' + esc(type) +
-                  '">Delete support category</button>' : '') + '</div>');
+                  ('">' + esc(t('ui.delete.support.category')) + '</button>') : '') + '</div>');
             members.forEach(function (site) { addSite(site, depth + 2); });
           });
         });
@@ -6063,12 +6100,12 @@
             '<strong class="project-node__title">' + esc(zone.name) + '</strong>' +
             (canManageSites
               ? '<div class="project-node__actions">' +
-                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + '">Edit Zone</button>' +
-                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + '">Add support category</button>' : '') +
+                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + ('">' + esc(t('ui.edit.zone')) + '</button>') +
+                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + ('">' + esc(t('ui.add.support.category')) + '</button>') : '') +
                 '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
-                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + '>Delete Zone</button>' +
+                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + ('>' + esc(t('ui.delete.zone')) + '</button>') +
                 '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
-                  esc(zone.id) + '">Remove linked projects, subzones and any warehouses first</small>' : '')
+                  esc(zone.id) + ('">' + esc(t('ui.remove.linked.projects.subzones.and.any.warehouses.first')) + '</small>') : '')
               : '') + '</div>');
           walk(zone.id, depth + 1);
         });
@@ -6082,7 +6119,7 @@
       '<div class="page-head projects-header"><h1>' + esc(t('sites.title')) + '</h1>' +
       (canManageSites
         ? '<div class="projects-header__actions">' +
-          (state.v15 ? '<button class="btn" id="zone-new">+ Create Zone</button>' : '') +
+          (state.v15 ? ('<button class="btn" id="zone-new">' + esc(t('ui.create.zone.216')) + '</button>') : '') +
           '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button></div>'
         : '<span class="muted">' + esc(t('sites.readOnly')) + '</span>') + '</div>' +
       '<div class="card projects-card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
@@ -6090,7 +6127,7 @@
       '<div class="field"><input type="search" id="site-q" aria-label="Search projects" placeholder="' +
         esc(t('sites.searchPh')) + '" value="' + esc(state.siteSearch || '') + '"></div>' +
       /* v9.1 (#15, R4): business-line filter for the project list */
-      '<div class="field"><select id="site-segment" aria-label="Project category">' +
+      ('<div class="field"><select id="site-segment" aria-label="' + esc(t('ui.project.category')) + '">') +
         '<option value="">' + esc(t('common.all')) + ' · ' + esc(t('list.filter.segment')) + '</option>' +
         state.segments.map(function (sg) {
           return '<option value="' + esc(sg.key) + '"' + (segF === sg.key ? ' selected' : '') + '>' +
@@ -6300,7 +6337,7 @@
         '<button class="btn btn-sm btn-danger" data-gdel="' + g.id + '">' + esc(t('common.delete')) + '</button></td></tr>';
     }).join('');
     view.innerHTML =
-      '<div class="page-head"><h1>' + 'Engineers &amp; Teams' + '</h1>' +
+      '<div class="page-head"><h1>' + t('ui.engineers.teams') + '</h1>' +
       '<button class="btn btn-primary" id="group-new">+ ' + esc(t('groups.new')) + '</button></div>' +
       '<p class="muted">' + esc(t('groups.sub')) + '</p>' +
       '<div class="card"><div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
@@ -6314,7 +6351,7 @@
     var directory = await sb.from('profiles').select('id,display_name,email,role,country,skills,cert_level,is_active')
       .in('role', ['engineer', 'tech_manager']).order('display_name');
     if (!directory.error) {
-      view.insertAdjacentHTML('beforeend', '<section class="card"><h2>Engineers</h2>' +
+      view.insertAdjacentHTML('beforeend', ('<section class="card"><h2>' + esc(t('ui.engineers')) + '</h2>') +
         (directory.data || []).map(function (u) {
           var teams = (state.groupMembers || []).filter(function (m) {
             return m.member_type === 'profile' && m.member_id === u.id;
@@ -6322,7 +6359,7 @@
           return '<div class="sf-row"><span><b>' + esc(u.display_name || u.email) + '</b><br>' +
             esc([u.country, u.skills].filter(Boolean).join(' · ')) + '</span><span>' +
             esc(teams.join(', ') || '—') + ' ' + certBadge(u.cert_level) + '</span></div>';
-        }).join('') + '<p><a href="#/planning">Planning</a></p></section>');
+        }).join('') + ('<p><a href="#/planning">' + esc(t('ui.planning')) + '</a></p></section>'));
     }
     function refresh() { loadReferenceData().then(function () { viewGroups(view); }); }
     document.getElementById('group-new').onclick = function () {
@@ -6364,8 +6401,8 @@
         '<input type="text" id="g-name" value="' + esc(group.name || '') + '"></div>' +
       '<div class="field"><label>' + esc(t('groups.description')) + '</label>' +
         '<textarea id="g-desc" style="height:52px">' + esc(group.description || '') + '</textarea></div>' +
-      (state.v24 ? '<div class="field"><label for="g-zone">Coverage zone</label><select id="g-zone">' +
-        zoneOptions(group.zone_id, 'No zone assigned') + '</select></div>' : '') +
+      (state.v24 ? ('<div class="field"><label for="g-zone">' + esc(t('ui.coverage.zone')) + '</label><select id="g-zone">') +
+        zoneOptions(group.zone_id, t('ui.no.zone.assigned')) + '</select></div>' : '') +
       (state.v8
         ? '<div class="field"><label>' + esc(t('groups.projects')) + '</label>' +
           '<div class="check-list">' +
@@ -6547,18 +6584,18 @@
       '<div class="card"><h2 class="section-title">' + esc(t('settings.dictTitle')) + '</h2>' +
       '<p class="muted">' + esc(t('settings.dictSub')) + '</p>' +
       '<h3>' + esc(t('sites.segment')) + '</h3>' +
-      '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th>' + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
+      ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th>') + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
       '<tbody id="ds-segments">' + dictRows('segments', state.segments, true) + '</tbody></table>' +
       '<button class="btn btn-sm" id="ds-seg-add">+ ' + esc(t('settings.addRow')) + '</button>' +
       '<h3 style="margin-top:18px">' + esc(t('settings.sources')) + '</h3>' +
-      '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th></th></tr></thead>' +
+      ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th></th></tr></thead>') +
       '<tbody id="ds-sources">' + dictRows('sources', state.sources, false) + '</tbody></table>' +
       '<button class="btn btn-sm" id="ds-src-add">+ ' + esc(t('settings.addRow')) + '</button>' +
       '<div class="form-actions"><button class="btn btn-primary" id="ds-save">' + esc(t('common.save')) + '</button></div></div>' +
       (canTrackers
         ? '<div class="card"><h2 class="section-title">' + esc(t('settings.trackers')) + '</h2>' +
           '<p class="muted">' + esc(t('settings.trackersSub')) + '</p>' +
-          '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th>' + esc(t('settings.prefix')) + '</th>' +
+          ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th>') + esc(t('settings.prefix')) + '</th>' +
           '<th>' + esc(t('settings.color')) + '</th><th>' + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
           '<tbody id="tk-body">' + trackerRows + '</tbody></table>' +
           '<button class="btn btn-sm" id="tk-add">+ ' + esc(t('settings.addRow')) + '</button>' +
@@ -6837,10 +6874,10 @@
   }
 
   function openWorkflowCreate(view) {
-    var close = openModal('New workflow',
-      '<div class="field"><label for="wf-new-name">Workflow name</label><input id="wf-new-name"></div>' +
-      '<div class="field"><label for="wf-new-template">Start from</label><select id="wf-new-template">' +
-      workflowOptions('', 'Blank workflow') + '</select></div>',
+    var close = openModal(t('ui.new.workflow'),
+      ('<div class="field"><label for="wf-new-name">' + esc(t('ui.workflow.name')) + '</label><input id="wf-new-name"></div>') +
+      ('<div class="field"><label for="wf-new-template">' + esc(t('ui.start.from')) + '</label><select id="wf-new-template">') +
+      workflowOptions('', t('ui.blank.workflow')) + '</select></div>',
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     document.getElementById('m-cancel').onclick = close;
@@ -6865,14 +6902,14 @@
   function openWorkflowTracker(view, tracker, currentWorkflow) {
     var existing = tracker || {};
     var selectedWorkflow = existing.workflow_key || currentWorkflow;
-    var close = openModal(tracker ? 'Edit tracker workflow' : 'New tracker',
-      '<div class="form-row"><div class="field"><label for="wf-tracker-name">Tracker name</label>' +
+    var close = openModal(tracker ? t('ui.edit.tracker.workflow') : t('ui.new.tracker'),
+      ('<div class="form-row"><div class="field"><label for="wf-tracker-name">' + esc(t('ui.tracker.name')) + '</label>') +
         '<input id="wf-tracker-name" value="' + esc(existing.name_en || '') + '"></div>' +
-      '<div class="field"><label for="wf-tracker-prefix">Ticket prefix</label>' +
+      ('<div class="field"><label for="wf-tracker-prefix">' + esc(t('ui.ticket.prefix')) + '</label>') +
         '<input id="wf-tracker-prefix" value="' + esc(existing.prefix || '') + '"></div></div>' +
-      '<div class="field"><label for="wf-tracker-workflow">Workflow</label><select id="wf-tracker-workflow">' +
+      ('<div class="field"><label for="wf-tracker-workflow">' + esc(t('ui.workflow')) + '</label><select id="wf-tracker-workflow">') +
         workflowOptions(selectedWorkflow) + '</select></div>' +
-      '<fieldset class="check-list"><legend>States available in this tracker</legend>' +
+      ('<fieldset class="check-list"><legend>' + esc(t('ui.states.available.in.this.tracker')) + '</legend>') +
       '<div id="wf-tracker-states"></div></fieldset>' +
       (state.v23 ? '<div id="wf-tracker-rules"></div>' : ''),
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
@@ -6888,12 +6925,12 @@
       configuration.transition_edges = sameWorkflow && Array.isArray(existing.transition_edges)
         ? structuredClone(existing.transition_edges) : null;
       rulesPanel.innerHTML =
-        '<fieldset class="tracker-rule-group"><legend>Tracker transitions</legend>' +
+        ('<fieldset class="tracker-rule-group"><legend>' + esc(t('ui.tracker.transitions')) + '</legend>') +
         '<label><input id="wf-tracker-inherit" type="checkbox"' +
-          (configuration.transition_edges === null ? ' checked' : '') + '> Use workflow transitions</label>' +
+          (configuration.transition_edges === null ? ' checked' : '') + ('> ' + esc(t('ui.use.workflow.transitions')) + '</label>') +
         '<div id="wf-tracker-edges" style="overflow-x:auto"></div></fieldset>' +
-        '<fieldset class="tracker-rule-group"><legend>Custom fields by state</legend>' +
-        '<div class="field"><label for="wf-field-state">State</label><select id="wf-field-state"></select></div>' +
+        ('<fieldset class="tracker-rule-group"><legend>' + esc(t('ui.custom.fields.by.state')) + '</legend>') +
+        ('<div class="field"><label for="wf-field-state">' + esc(t('ui.state')) + '</label><select id="wf-field-state"></select></div>') +
         '<div id="wf-field-rules"></div></fieldset>';
       var inherit = document.getElementById('wf-tracker-inherit');
       function drawEdges() {
@@ -6901,7 +6938,7 @@
         matrix.hidden = inherit.checked;
         var states = selectedTrackerStates();
         var edges = L.buildTransitions(configuration.transition_edges || []);
-        matrix.innerHTML = '<table class="tbl"><thead><tr><th>From / to</th>' +
+        matrix.innerHTML = ('<table class="tbl"><thead><tr><th>' + esc(t('ui.from.to')) + '</th>') +
           states.map(function (row) { return '<th>' + esc(wfStateName(row)) + '</th>'; }).join('') +
           '</tr></thead><tbody>' + states.map(function (from) {
             return '<tr><th>' + esc(wfStateName(from)) + '</th>' + states.map(function (to) {
@@ -6937,11 +6974,11 @@
         var current = configuration.field_rules[stateSelect.value] || {};
         var container = document.getElementById('wf-field-rules');
         container.innerHTML = state.customFields.map(function (field) {
-          return '<div class="field"><label>' + esc(lang === 'zh' ? field.label_zh || field.label_en : field.label_en || field.key) +
+          return '<div class="field"><label>' + esc(customFieldLabel(field)) +
             '<select data-tracker-field="' + esc(field.key) + '">' +
             selectOptions(field.type === 'signature' ? { '': 'Default', readonly: 'Read-only', hidden: 'Hidden' } : modes,
               (Object.hasOwn(current, field.key) ? current[field.key] : '')) + '</select></label></div>';
-        }).join('') || '<p class="muted">Create a custom field on the Fields page first.</p>';
+        }).join('') || ('<p class="muted">' + esc(t('ui.create.a.custom.field.on.the.fields.page.first')) + '</p>');
         container.onchange = function (event) {
           var key = event.target.dataset.trackerField;
           if (!key) return;
@@ -7009,7 +7046,7 @@
 
   async function viewWorkflow(view) {
     if (!state.v7) {
-      view.innerHTML = '<div class="page"><div class="inline-err">migration_v7 required</div></div>';
+      view.innerHTML = ('<div class="page"><div class="inline-err">' + esc(t('ui.migration.v7.required')) + '</div></div>');
       return;
     }
     var workflows = state.v22 ? state.ticketWorkflows : Object.keys(L.WORKFLOW_TEMPLATES).map(function (key) {
@@ -7030,16 +7067,16 @@
     }).join('');
     view.innerHTML =
       '<div class="page-head projects-header"><h1>' + esc(t('workflow.title')) + '</h1>' +
-        (state.v22 ? '<div class="projects-header__actions"><button class="btn" id="wf-new">+ New workflow</button>' +
-          '<button class="btn btn-primary" id="wf-tracker-new">+ New tracker</button></div>' : '') + '</div>' +
-      '<div class="field"><label for="wf-select">Workflow</label><select id="wf-select">' +
+        (state.v22 ? ('<div class="projects-header__actions"><button class="btn" id="wf-new">' + esc(t('ui.new.workflow.239')) + '</button>') +
+          ('<button class="btn btn-primary" id="wf-tracker-new">' + esc(t('ui.new.tracker.240')) + '</button></div>') : '') + '</div>' +
+      ('<div class="field"><label for="wf-select">' + esc(t('ui.workflow')) + '</label><select id="wf-select">') +
         selectOptions(Object.fromEntries(workflows.map(function (workflow) { return [workflow.key, workflow.name]; })), wfKey) +
       '</select></div>' +
-      (state.v22 ? '<div class="card"><h2>Trackers</h2><div class="workflow-trackers">' +
+      (state.v22 ? ('<div class="card"><h2>' + esc(t('ui.trackers')) + '</h2><div class="workflow-trackers">') +
         state.trackers.map(function (tracker) {
           var binding = workflows.find(function (workflow) { return workflow.key === tracker.workflow_key; });
           return '<button class="btn btn-sm" data-wf-tracker="' + esc(tracker.key) + '">' +
-            esc(trackerName(tracker.key)) + '<span class="muted">' + esc(binding ? binding.name : 'Project default') +
+            esc(trackerName(tracker.key)) + '<span class="muted">' + esc(binding ? binding.name : t('ui.project.default')) +
             '</span></button>';
         }).join('') + '</div></div>' : '') +
       '<div class="card"><div class="page-head"><h2>' + esc(t('workflow.states')) + '</h2>' +
@@ -7050,11 +7087,11 @@
         '<th>' + esc(t('workflow.color')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + states.map(function (s, index) {
         return '<tr data-wf-state="' + esc(s.key) + '"><td>' +
-          (state.v22 ? '<span class="wf-drag" draggable="true" data-wf-drag="' + esc(s.key) + '" title="Drag to reorder">⠿</span> ' : '') +
+          (state.v22 ? '<span class="wf-drag" draggable="true" data-wf-drag="' + esc(s.key) + ('" title="' + esc(t('ui.drag.to.reorder')) + '">⠿</span> ') : '') +
           '<b>' + esc(s.key) + '</b></td><td>' + esc(s.name_en || '—') + '</td>' +
           '<td>' + esc(s.name_zh || '—') + '</td>' +
           '<td>' + (s.kind === 'end' ? '✓' : '—') + '</td>' +
-          '<td><input type="color" disabled value="' + esc(s.color_bg || '#f1f5f9') + '" aria-label="State color"></td>' +
+          '<td><input type="color" disabled value="' + esc(s.color_bg || '#f1f5f9') + ('" aria-label="' + esc(t('ui.state.color')) + '"></td>') +
           '<td><div class="workflow-trackers">' + (state.v22
             ? '<button class="btn btn-sm" data-wf-up="' + index + '" aria-label="Move ' + esc(s.name_en) + ' up"' +
               (index === 0 ? ' disabled' : '') + '>↑</button>' +
@@ -7190,7 +7227,7 @@
           sort: Number(document.getElementById('wfs-sort').value) || 0
         };
         if (!/^[a-z][a-z0-9_]*$/.test(row.key) || !row.name_en) {
-          throw new Error('Enter a state name and a key such as awaiting_parts.');
+          throw new Error(t('ui.enter.a.state.name.and.a.key.such.as.awaiting.parts'));
         }
         row.name_zh = row.name_zh || row.name_en;
         var r = st.key
@@ -7205,7 +7242,7 @@
   /* v7.14: custom-field management — 9 types, bound per tracker. */
   async function viewCustomFields(view) {
     if (!state.v7) {
-      view.innerHTML = '<div class="page"><div class="inline-err">migration_v7 required</div></div>';
+      view.innerHTML = ('<div class="page"><div class="inline-err">' + esc(t('ui.migration.v7.required')) + '</div></div>');
       return;
     }
     var trk = viewCustomFields._trk || 'support';
@@ -7227,7 +7264,7 @@
         '<th>' + esc(t('cf.visibleStatuses')) + '</th><th>' + esc(t('common.active')) + '</th>' +
         '<th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + (list.map(function (f) {
-        var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+        var label = customFieldLabel(f);
         return '<tr><td><b>' + esc(f.key) + '</b></td><td>' + esc(label) + '</td>' +
           '<td>' + esc(typeName(f.type)) + '</td>' +
           '<td>' + (f.required ? '✓' : '—') + '</td>' +
@@ -7276,6 +7313,14 @@
         '<input type="text" id="cfi-len" value="' + esc(field.label_en || '') + '"></div>' +
       '<div class="field"><label>' + esc(t('cf.labelZh')) + '</label>' +
         '<input type="text" id="cfi-lzh" value="' + esc(field.label_zh || '') + '"></div>' +
+      (state.v27Labels ? L.LANGUAGES.filter(function (locale) {
+        return locale !== 'en' && locale !== 'zh';
+      }).map(function (locale) {
+        return '<div class="field"><label for="cfi-label-' + locale + '">' +
+          esc(t('cf.localizedLabel', { language: LANGUAGE_NAMES[locale] })) + '</label>' +
+          '<input id="cfi-label-' + locale + '" data-field-locale="' + locale + '" maxlength="200" value="' +
+          esc((field.translations || {})[locale] || '') + '"></div>';
+      }).join('') : '') +
       '<div class="field"><label>' + esc(t('cf.options')) + '</label>' +
         '<input type="text" id="cfi-opts" value="' +
         esc(Array.isArray(field.options) ? field.options.join(', ') : '') + '"></div>' +
@@ -7297,7 +7342,7 @@
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           '<select id="cfi-dep-field" style="flex:2;min-width:140px"><option value="">' + esc(t('common.none')) + '</option>' +
           state.customFields.filter(function (x) { return x.key !== field.key; }).map(function (x) {
-            var lb = lang === 'zh' ? (x.label_zh || x.label_en) : (x.label_en || x.label_zh);
+            var lb = customFieldLabel(x);
             return '<option value="' + esc(x.key) + '"' +
               (field.depends_on && field.depends_on.field === x.key ? ' selected' : '') + '>' +
               esc(lb || x.key) + '</option>';
@@ -7337,6 +7382,13 @@
           required: document.getElementById('cfi-req').checked,
           is_active: document.getElementById('cfi-active').checked
         };
+        if (state.v27Labels) {
+          row.translations = {};
+          document.querySelectorAll('[data-field-locale]').forEach(function (input) {
+            var label = input.value.trim();
+            if (label) row.translations[input.dataset.fieldLocale] = label;
+          });
+        }
         /* v8: dependency + per-state required (migration_v8 columns). */
         if (state.v8cf) {
           row.required_states = document.getElementById('cfi-reqstates').value.split(',')
@@ -7587,8 +7639,8 @@
       }
     }
     var body =
-      (state.v15 ? '<div class="field"><label for="s-zone">Zone</label><select id="s-zone">' +
-        zoneOptions(site.zone_id, 'Select zone') + '</select></div>' : '') +
+      (state.v15 ? ('<div class="field"><label for="s-zone">' + esc(t('ui.zone')) + '</label><select id="s-zone">') +
+        zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>' : '') +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('sites.code')) + '<span class="req">*</span></label>' +
           '<input type="text" id="s-code" placeholder="' + esc(t('sites.codePh')) +
@@ -7672,17 +7724,17 @@
           '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button></div></div>'
         : '');
     if (state.v19) {
-      body += '<h3>Spare parts warehouses</h3>' + warehouseReferenceField('s', site.warehouse_ref_id);
+      body += ('<h3>' + esc(t('ui.spare.parts.warehouses')) + '</h3>') + warehouseReferenceField('s', site.warehouse_ref_id);
       if (state.v20) {
         var dedicatedOwners = site.dedicated_warehouse_owners || [site.dedicated_warehouse_owner];
-        body += '<fieldset class="field"><legend>Dedicated on-site warehouses</legend>' +
+        body += ('<fieldset class="field"><legend>' + esc(t('ui.dedicated.on.site.warehouses')) + '</legend>') +
           '<label><input id="s-warehouse-longi" type="checkbox"' +
           (dedicatedOwners.includes('longi') ? ' checked' : '') + '> LONGi</label> ' +
           '<label><input id="s-warehouse-customer" type="checkbox"' +
-          (dedicatedOwners.includes('customer') ? ' checked' : '') + '> Customer</label></fieldset>';
+          (dedicatedOwners.includes('customer') ? ' checked' : '') + ('> ' + esc(t('ui.customer')) + '</label></fieldset>');
       } else {
-        body += '<div class="field"><label for="s-dedicated-warehouse">Dedicated on-site warehouse</label>' +
-          '<select id="s-dedicated-warehouse">' + selectOptions({ '': 'None', customer: 'Customer', longi: 'LONGi' },
+        body += ('<div class="field"><label for="s-dedicated-warehouse">' + esc(t('ui.dedicated.on.site.warehouse')) + '</label>') +
+          '<select id="s-dedicated-warehouse">' + selectOptions({ '': 'None', get customer() { return t('ui.customer'); }, longi: 'LONGi' },
             site.dedicated_warehouse_owner || '') + '</select></div>';
       }
     }
@@ -7769,7 +7821,7 @@
         }
         if (state.v15) {
           fields.zone_id = document.getElementById('s-zone').value || null;
-          if (!fields.zone_id) throw new Error('Select a zone for this project.');
+          if (!fields.zone_id) throw new Error(t('ui.select.a.zone.for.this.project'));
           Object.assign(fields, readPlantService());
           if (state.v19) {
             fields.warehouse_ref_id = document.getElementById('s-warehouse-ref').value || null;
@@ -7837,11 +7889,11 @@
   }
 
   function warehouseReferenceField(prefix, value) {
-    var options = { '': 'Use the warehouse configured for this zone or its parent' };
+    var options = { '': t('ui.use.the.warehouse.configured.for.this.zone.or.its.parent') };
     state.warehouseReferences.forEach(function (warehouse) {
       if (warehouse.inventory_owner !== 'customer') options[warehouse.id] = warehouse.name;
     });
-    return '<div class="field"><label for="' + prefix + '-warehouse-ref">Reference warehouse</label>' +
+    return '<div class="field"><label for="' + prefix + ('-warehouse-ref">' + esc(t('ui.reference.warehouse')) + '</label>') +
       '<select id="' + prefix + '-warehouse-ref">' + selectOptions(options, value || '') + '</select></div>';
   }
 
@@ -7866,9 +7918,9 @@
       stockByWarehouse.get(row.warehouse_id).push(row);
     });
     var canManage = L.can('part.manage', state.profile.role);
-    var ownerLabels = { longi: 'LONGi', customer: 'Customer', unspecified: 'Unspecified' };
+    var ownerLabels = { longi: 'LONGi', get customer() { return t('ui.customer'); }, unspecified: 'Unspecified' };
     var requestedPlant = new URLSearchParams(window.location.hash.split('?')[1] || '').get('plant');
-    var format = new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en', { maximumFractionDigits: 6 });
+    var format = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 6 });
 
     function location(warehouse) {
       var site = sites.get(warehouse.site_id);
@@ -7893,29 +7945,29 @@
       return (stockByWarehouse.get(warehouse.id) || []).map(function (row) {
         var part = parts.get(row.part_id) || {};
         return '<li>' + esc([part.code, part.name].filter(Boolean).join(' · ') || row.part_id) +
-          ' · ' + esc(format.format(L.availableStock(row.qty, row.reserved_qty))) + ' ' + esc(part.unit || '') + ' available</li>';
+          ' · ' + esc(format.format(L.availableStock(row.qty, row.reserved_qty))) + ' ' + esc(part.unit || '') + (' ' + esc(t('ui.available')) + '</li>');
       }).join('');
     }
 
-    var plantOptions = { '': 'All plants in the selected zone' };
+    var plantOptions = { '': t('ui.all.plants.in.the.selected.zone') };
     state.sites.filter(function (site) { return !site.is_inbox; }).forEach(function (site) {
       var zone = zonePath(zones.get(site.zone_id));
       plantOptions[site.id] = (zone ? zone + ' / ' : '') + site.name;
     });
 
-    view.innerHTML = '<div class="page-head projects-header"><h1>Warehouses</h1>' +
+    view.innerHTML = ('<div class="page-head projects-header"><h1>' + esc(t('ui.warehouses')) + '</h1>') +
       '<a class="btn" href="#/parts">' + esc(t('nav.parts')) + '</a></div>' +
-      '<div class="card"><div class="field"><label for="warehouse-zone">Zone</label>' +
-        '<select id="warehouse-zone">' + zoneOptions(state.warehouseZone, 'All zones') + '</select></div>' +
-        '<div class="field"><label for="warehouse-plant">Plant total warehouse</label>' +
+      ('<div class="card"><div class="field"><label for="warehouse-zone">' + esc(t('ui.zone')) + '</label>') +
+        '<select id="warehouse-zone">' + zoneOptions(state.warehouseZone, t('ui.all.zones')) + '</select></div>' +
+        ('<div class="field"><label for="warehouse-plant">' + esc(t('ui.plant.total.warehouse')) + '</label>') +
         '<select id="warehouse-plant">' + selectOptions(plantOptions, requestedPlant || state.warehousePlant || '') + '</select></div>' +
         '<h2 id="warehouse-summary-title"></h2>' +
         '<p class="muted" id="warehouse-summary-help"></p>' +
-        '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Part</th><th>On hand</th><th>Reserved</th>' +
-        '<th>Available</th><th id="warehouse-owner-column">By owner</th><th>Physical locations</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>' +
-      '<div class="card"><h2>Physical warehouses</h2>' +
-        '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Warehouse</th><th>Location</th><th>Inventory owner</th>' +
-        '<th>Warehouse manager</th><th>Stock</th>' + '<th>' + esc(t('common.actions')) + '</th>' +
+        ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.part')) + '</th><th>' + esc(t('ui.on.hand')) + '</th><th>' + esc(t('ui.reserved')) + '</th>') +
+        ('<th>' + esc(t('ui.available.260')) + '</th><th id="warehouse-owner-column">' + esc(t('ui.by.owner')) + '</th><th>' + esc(t('ui.physical.locations')) + '</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>') +
+      ('<div class="card"><h2>' + esc(t('ui.physical.warehouses')) + '</h2>') +
+        ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.warehouse')) + '</th><th>' + esc(t('ui.location')) + '</th><th>' + esc(t('ui.inventory.owner')) + '</th>') +
+        ('<th>' + esc(t('ui.warehouse.manager')) + '</th><th>' + esc(t('ui.stock')) + '</th>') + '<th>' + esc(t('common.actions')) + '</th>' +
         '</tr></thead><tbody id="warehouse-locations"></tbody></table></div></div>';
     var zoneSelect = document.getElementById('warehouse-zone');
     var plantSelect = document.getElementById('warehouse-plant');
@@ -7926,10 +7978,10 @@
       var selectedPlant = sites.get(plantSelect.value);
       var plantMode = !!selectedPlant;
       document.getElementById('warehouse-summary-title').textContent = plantMode
-        ? selectedPlant.name + ' · Total Warehouse' : 'LONGi stock by part';
+        ? selectedPlant.name + ' ' + t('ui.total.warehouse') : t('ui.longi.stock.by.part');
       document.getElementById('warehouse-summary-help').textContent = plantMode
-        ? 'Includes stock physically stored at this plant, grouped by inventory owner.'
-        : 'Available stock excludes reserved quantities. The zone total includes LONGi warehouses in its subzones and plants.';
+        ? t('ui.includes.stock.physically.stored.at.this.plant.grouped.by.inventory.owner')
+        : t('ui.available.stock.excludes.reserved.quantities.the.zone.total.includes.longi.warehouses');
       document.getElementById('warehouse-owner-column').hidden = !plantMode;
       var zoneWarehouses = warehouses.filter(function (warehouse) {
         return plantMode ? warehouse.site_id === selectedPlant.id && warehouse.type !== 'off_site'
@@ -7949,7 +8001,7 @@
           total.byOwner[owner] = (total.byOwner[owner] || 0) + available;
           total.locations.push('<li><strong>' + esc(warehouse.name) + '</strong> · ' +
             (plantMode ? esc(ownerLabels[owner]) : esc(location(warehouse))) +
-            ' · ' + esc(format.format(available)) + ' available</li>');
+            ' · ' + esc(format.format(available)) + (' ' + esc(t('ui.available')) + '</li>'));
         });
       });
       document.getElementById('warehouse-totals').innerHTML = Array.from(totals, function (entry) {
@@ -7966,7 +8018,7 @@
               ' ' + esc(part.unit || '') + '</li>';
           }).join('') + '</ul></td>' : '') + '<td><ul>' + total.locations.join('') + '</ul></td></tr>';
       }).join('') || '<tr><td colspan="' + (plantMode ? 6 : 5) + '"><div class="empty">' +
-        (plantMode ? 'No stock at this plant' : 'No LONGi stock in this zone') + '</div></td></tr>';
+        (plantMode ? t('ui.no.stock.at.this.plant') : t('ui.no.longi.stock.in.this.zone')) + '</div></td></tr>';
       var table = document.getElementById('warehouse-locations');
       table.innerHTML = zoneWarehouses.map(function (warehouse) {
         var items = physicalStock(warehouse);
@@ -7975,12 +8027,12 @@
           esc(warehouse.code) + '</span></td><td>' + esc(location(warehouse)) +
           '</td><td>' + esc(owner) + '</td><td>' + esc((warehouseLogistics(warehouse).contacts || [])
             .map(warehouseContactName).filter(Boolean).join(', ') || '—') + '</td><td>' + (items
-            ? '<details><summary>View stock</summary><ul>' + items + '</ul></details>'
+            ? ('<details><summary>' + esc(t('ui.view.stock')) + '</summary><ul>') + items + '</ul></details>'
             : esc(t('parts.noStock'))) + '</td>' +
-          '<td><button class="btn btn-sm" data-warehouse-copy="' + esc(warehouse.id) + '">Copy details</button> ' +
+          '<td><button class="btn btn-sm" data-warehouse-copy="' + esc(warehouse.id) + ('">' + esc(t('ui.copy.details')) + '</button> ') +
           (canManage ? '<button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
             esc(t('common.edit')) + '</button>' : '') + '</td></tr>';
-      }).join('') || '<tr><td colspan="6"><div class="empty">No warehouses in this zone</div></td></tr>';
+      }).join('') || ('<tr><td colspan="6"><div class="empty">' + esc(t('ui.no.warehouses.in.this.zone')) + '</div></td></tr>');
       table.querySelectorAll('[data-warehouse-copy]').forEach(function (button) {
         button.onclick = function () {
           copyWarehouseDetails(warehouses.find(function (item) { return item.id === button.dataset.warehouseCopy; }));
@@ -8769,12 +8821,12 @@
       supplier: ['supplier', 'primarysupplier'] },
       template: 'code,name,warehouse_code,qty,category,unit,min_qty,owner\nBAT-001,Battery module,WH-EU-01,10, ESS,pcs,2,longi' },
     sites: { fields: [
-      { key: 'code', req: true, label: 'Project code' }, { key: 'name', req: true, label: 'Project name' },
-      { key: 'country', req: false, label: 'Country (2-letter)' }, { key: 'city', req: false, label: 'City' },
+      { key: 'code', req: true, get label() { return t('ui.project.code'); } }, { key: 'name', req: true, get label() { return t('ui.project.name'); } },
+      { key: 'country', req: false, get label() { return t('ui.country.2.letter'); } }, { key: 'city', req: false, label: 'City' },
       { key: 'address', req: false, label: 'Address' },
       { key: 'latitude', req: false, label: 'Latitude' }, { key: 'longitude', req: false, label: 'Longitude' },
-      { key: 'parent_code', req: false, label: 'Parent site code' },
-      { key: 'remote_owner_email', req: false, label: 'Remote owner email' },
+      { key: 'parent_code', req: false, get label() { return t('ui.parent.site.code'); } },
+      { key: 'remote_owner_email', req: false, get label() { return t('ui.remote.owner.email'); } },
       { key: 'description', req: false, label: 'Description' } ], aliases: {
       code: ['code', 'sitecode'], name: ['name', 'sitename'],
       /* v6.1: Massimo's bilingual header normalizes to 'countryiso'. */
@@ -8785,16 +8837,16 @@
       description: ['description', 'desc'] },
       template: 'code,name,country,city,latitude,longitude,parent_code,remote_owner_email\nIT-MDC-01,Montalto di Castro,IT,Montalto di Castro,42.35,11.61,IT,,massimo@longi.com' },
     warehouses: { fields: [
-      { key: 'code', req: true, label: 'Warehouse code' }, { key: 'name', req: true, label: 'Warehouse name' },
-      { key: 'parent_code', req: false, label: 'Parent warehouse code' },
-      { key: 'type', req: false, label: 'Type (on_site/off_site)' },
+      { key: 'code', req: true, get label() { return t('ui.warehouse.code'); } }, { key: 'name', req: true, get label() { return t('ui.warehouse.name'); } },
+      { key: 'parent_code', req: false, get label() { return t('ui.parent.warehouse.code'); } },
+      { key: 'type', req: false, get label() { return t('ui.type.on.site.off.site'); } },
       { key: 'address', req: false, label: 'Address' },
-      { key: 'contact_name', req: false, label: 'Contact name' },
-      { key: 'contact_phone', req: false, label: 'Contact phone' },
-      { key: 'contact_email', req: false, label: 'Contact email' },
+      { key: 'contact_name', req: false, get label() { return t('ui.contact.name'); } },
+      { key: 'contact_phone', req: false, get label() { return t('ui.contact.phone'); } },
+      { key: 'contact_email', req: false, get label() { return t('ui.contact.email'); } },
       /* v6.1: prefix match — Massimo's header is the long
          "Delivery notes (opening hours, delivery instructions…)". */
-      { key: 'delivery_notes', req: false, label: 'Delivery notes', prefix: true } ], aliases: {
+      { key: 'delivery_notes', req: false, get label() { return t('ui.delivery.notes'); }, prefix: true } ], aliases: {
       code: ['code', 'warehousecode'], name: ['name', 'warehousename'],
       parent_code: ['parentcode', 'parentwarehousecode', 'parent'],
       type: ['type', 'warehousetype'], address: ['address'],
@@ -8806,7 +8858,7 @@
       delivery_notes: ['deliverynotes', 'delivery'] },
       template: 'code,name,parent_code,type,address,contact_name,contact_phone\nWH-EU-01,EU central warehouse,,off_site, Rotterdam NL,Jan Jansen,+31101234567' },
     contacts: { fields: [
-      { key: 'first_name', req: true, label: 'First name' }, { key: 'last_name', req: false, label: 'Last name' },
+      { key: 'first_name', req: true, get label() { return t('ui.first.name'); } }, { key: 'last_name', req: false, get label() { return t('ui.last.name'); } },
       { key: 'company', req: false, label: 'Company' }, { key: 'role', req: false, label: 'Role' },
       { key: 'phone', req: false, label: 'Phone' }, { key: 'email', req: false, label: 'Email' },
       /* v6.1: Key People "Group" column → contacts.group_name */
@@ -8817,20 +8869,20 @@
       group_name: ['groupname', 'group'] },
       template: 'first_name,last_name,company,role,phone,email\nMario,Rossi,Rapsody,Field technician,+393331234567,mario.rossi@rapsody.it' },
     contracts: { fields: [
-      { key: 'site_code', req: true, label: 'Project code' },
-      { key: 'response_hours', req: false, label: 'Response hours' },
-      { key: 'onsite_hours', req: false, label: 'On-site hours' },
-      { key: 'resolve_hours', req: false, label: 'Resolve hours' },
-      { key: 'availability_pct', req: false, label: 'Availability %' },
-      { key: 'valid_from', req: false, label: 'Valid from (YYYY-MM-DD)' },
-      { key: 'valid_to', req: false, label: 'Valid to (YYYY-MM-DD)' },
+      { key: 'site_code', req: true, get label() { return t('ui.project.code'); } },
+      { key: 'response_hours', req: false, get label() { return t('ui.response.hours'); } },
+      { key: 'onsite_hours', req: false, get label() { return t('ui.on.site.hours'); } },
+      { key: 'resolve_hours', req: false, get label() { return t('ui.resolve.hours'); } },
+      { key: 'availability_pct', req: false, get label() { return t('ui.availability.296'); } },
+      { key: 'valid_from', req: false, get label() { return t('ui.valid.from.yyyy.mm.dd'); } },
+      { key: 'valid_to', req: false, get label() { return t('ui.valid.to.yyyy.mm.dd'); } },
       { key: 'coverage', req: false, label: 'Coverage' },
-      { key: 'phone_enabled', req: false, label: 'Phone enabled (true/false)' },
-      { key: 'onsite_enabled', req: false, label: 'On-site enabled (true/false)' },
-      { key: 'support_24_7', req: false, label: '24/7 (true/false)' },
-      { key: 'penalty_response', req: false, label: 'Penalty response' },
-      { key: 'penalty_onsite', req: false, label: 'Penalty on-site' },
-      { key: 'penalty_resolve', req: false, label: 'Penalty resolve' } ], aliases: {
+      { key: 'phone_enabled', req: false, get label() { return t('ui.phone.enabled.true.false'); } },
+      { key: 'onsite_enabled', req: false, get label() { return t('ui.on.site.enabled.true.false'); } },
+      { key: 'support_24_7', req: false, get label() { return t('ui.24.7.true.false'); } },
+      { key: 'penalty_response', req: false, get label() { return t('ui.penalty.response'); } },
+      { key: 'penalty_onsite', req: false, get label() { return t('ui.penalty.on.site'); } },
+      { key: 'penalty_resolve', req: false, get label() { return t('ui.penalty.resolve'); } } ], aliases: {
       site_code: ['sitecode', 'site', 'code'],
       response_hours: ['responsehours', 'response'], onsite_hours: ['onsitehours', 'onsite'],
       resolve_hours: ['resolvehours', 'resolve'], availability_pct: ['availabilitypct', 'availability'],
@@ -8841,14 +8893,14 @@
       penalty_resolve: ['penaltyresolve'] },
       template: 'site_code,response_hours,resolve_hours,availability_pct,valid_from,valid_to,onsite_enabled,support_24_7\nIT-MDC-01,3,5,98,2026-01-01,2028-12-31,true,true' },
     engineers: { fields: [
-      { key: 'first_name', req: true, label: 'First name' }, { key: 'last_name', req: false, label: 'Last name' },
+      { key: 'first_name', req: true, get label() { return t('ui.first.name'); } }, { key: 'last_name', req: false, get label() { return t('ui.last.name'); } },
       { key: 'company', req: false, label: 'Company' }, { key: 'role', req: false, label: 'Role' },
       { key: 'phone', req: false, label: 'Phone' }, { key: 'email', req: false, label: 'Email' },
       /* v6.1: Massimo Engineers sheet columns */
-      { key: 'country', req: false, label: 'Country (2-letter)' },
+      { key: 'country', req: false, get label() { return t('ui.country.2.letter'); } },
       { key: 'skills', req: false, label: 'Skills' },
-      { key: 'cert_level', req: false, label: 'Cert level' },
-      { key: 'project_scope', req: false, label: 'Project scope (site names)' },
+      { key: 'cert_level', req: false, get label() { return t('ui.cert.level'); } },
+      { key: 'project_scope', req: false, get label() { return t('ui.project.scope.site.names'); } },
       { key: 'language', req: false, label: 'Language' } ], aliases: {
       first_name: ['firstname', 'name', 'givenname'], last_name: ['lastname', 'surname', 'familyname'],
       company: ['company', 'organisation', 'organization'], role: ['role', 'title', 'position'],
@@ -9257,7 +9309,7 @@
                 if (rec.skills) pfields.skills = rec.skills;
                 var cl = String(rec.cert_level || '').toLowerCase();
                 if (cl === 'associate' || cl === 'professional') pfields.cert_level = cl;
-                if (rec.language) pfields.language = rec.language.toLowerCase().indexOf('zh') !== -1 ? 'zh' : 'en';
+                if (rec.language) pfields.language = normalizeLanguage(rec.language);
                 if (scopeIds.length) pfields.project_scope = scopeIds;
                 var pur = await sb.from('profiles').update(pfields).eq('id', pex.data.id);
                 if (pur.error) throw pur.error;
@@ -9314,10 +9366,10 @@
   }
 
   var WAREHOUSE_ADDRESS_FIELDS = {
-    country: 'Country', city: 'City', street: 'Street or square', postcode: 'Postal code', province: 'Province / region'
+    country: 'Country', city: 'City', get street() { return t('ui.street.or.square'); }, get postcode() { return t('ui.postal.code'); }, get province() { return t('ui.province.region'); }
   };
   var WAREHOUSE_CONTACT_FIELDS = {
-    first_name: 'First name', last_name: 'Last name', email: 'Email', mobile: 'Mobile phone'
+    get first_name() { return t('ui.first.name'); }, get last_name() { return t('ui.last.name'); }, email: 'Email', get mobile() { return t('ui.mobile.phone'); }
   };
 
   function warehouseLogistics(warehouse) {
@@ -9339,7 +9391,7 @@
     return [contact.first_name, contact.last_name].filter(Boolean).join(' ');
   }
 
-  var WAREHOUSE_OPENING_PERIODS = { morning: 'Morning', afternoon: 'Afternoon' };
+  var WAREHOUSE_OPENING_PERIODS = { get morning() { return t('ui.morning'); }, get afternoon() { return t('ui.afternoon'); } };
 
   function warehouseLogisticsForm(warehouse) {
     var details = warehouseLogistics(warehouse);
@@ -9348,39 +9400,39 @@
         '" data-warehouse-' + scope + '="' + key + '" value="' + esc(value || '') + '"></label>';
     }
     function contactFields(contact) {
-      return '<fieldset class="warehouse-logistics__contact"><legend>Warehouse contact</legend>' +
+      return ('<fieldset class="warehouse-logistics__contact"><legend>' + esc(t('ui.warehouse.contact')) + '</legend>') +
         '<div class="form-row">' + Object.keys(WAREHOUSE_CONTACT_FIELDS).map(function (key) {
           var type = key === 'email' ? 'email' : key === 'mobile' ? 'tel' : 'text';
           return input(key, WAREHOUSE_CONTACT_FIELDS[key], contact[key], type, 'contact');
-        }).join('') + '</div><button type="button" class="btn btn-sm" data-remove-warehouse-contact>Remove contact</button></fieldset>';
+        }).join('') + ('</div><button type="button" class="btn btn-sm" data-remove-warehouse-contact>' + esc(t('ui.remove.contact')) + '</button></fieldset>');
     }
-    return '<fieldset class="warehouse-logistics"><legend>Warehouse address</legend><div class="form-row">' +
+    return ('<fieldset class="warehouse-logistics"><legend>' + esc(t('ui.warehouse.address')) + '</legend><div class="form-row">') +
       Object.keys(WAREHOUSE_ADDRESS_FIELDS).map(function (key) {
         return input(key, WAREHOUSE_ADDRESS_FIELDS[key], (details.address || {})[key], 'text', 'address');
       }).join('') + '</div></fieldset>' +
-      '<fieldset class="warehouse-logistics"><legend>Opening hours</legend>' +
+      ('<fieldset class="warehouse-logistics"><legend>' + esc(t('ui.opening.hours')) + '</legend>') +
       Object.keys(WAREHOUSE_OPENING_PERIODS).map(function (period) {
         var times = (details.opening_hours || {})[period] || {};
         var label = WAREHOUSE_OPENING_PERIODS[period];
         return '<div class="form-row">' +
-          input(period + '_from', label + ' opening', times.from, 'time', 'hours') +
-          input(period + '_to', label + ' closing', times.to, 'time', 'hours') + '</div>';
+          input(period + '_from', t('ui.periodOpening', { period: label }), times.from, 'time', 'hours') +
+          input(period + '_to', t('ui.periodClosing', { period: label }), times.to, 'time', 'hours') + '</div>';
       }).join('') + '<div class="form-row">' +
-      input('shipping_hours', 'Opening hours notes', details.shipping_hours, 'text', 'hours') +
-      input('receiving_hours', 'Receiving hours (if different)', details.receiving_hours, 'text', 'hours') +
-      '</div></fieldset><fieldset class="warehouse-logistics"><legend>Forklift</legend><div class="form-row">' +
-      '<label class="field"><span>Forklift available</span><select data-warehouse-forklift="availability">' +
-      selectOptions({ '': 'Not specified', yes: 'Yes', no: 'No' },
+      input('shipping_hours', t('ui.opening.hours.notes'), details.shipping_hours, 'text', 'hours') +
+      input('receiving_hours', t('ui.receiving.hours.if.different'), details.receiving_hours, 'text', 'hours') +
+      ('</div></fieldset><fieldset class="warehouse-logistics"><legend>' + esc(t('ui.forklift')) + '</legend><div class="form-row">') +
+      ('<label class="field"><span>' + esc(t('ui.forklift.available')) + '</span><select data-warehouse-forklift="availability">') +
+      selectOptions({ '': t('ui.not.specified'), yes: t('ui.yes'), no: t('ui.no') },
         details.forklift_available === true ? 'yes' : details.forklift_available === false ? 'no' : '') +
       '</select></label>' +
       '<label class="field" data-warehouse-capacity' + (details.forklift_available === true ? '' : ' hidden') + '>' +
-      '<span>Rated capacity (tonnes)</span><input type="number" step="any" min="0" data-warehouse-forklift="capacity"' +
+      ('<span>' + esc(t('ui.rated.capacity.tonnes')) + '</span><input type="number" step="any" min="0" data-warehouse-forklift="capacity"') +
       ' value="' + esc(details.forklift_capacity_tonnes || '') + '"' +
       (details.forklift_available === true ? '' : ' disabled') + '></label>' +
       '</div></fieldset><div id="warehouse-contact-list">' +
       ((details.contacts || []).length ? details.contacts : [{}]).map(contactFields).join('') +
       '</div><template id="warehouse-contact-template">' + contactFields({}) + '</template>' +
-      '<button type="button" class="btn btn-sm" data-add-warehouse-contact>+ Add contact</button>';
+      ('<button type="button" class="btn btn-sm" data-add-warehouse-contact>' + esc(t('ui.add.contact')) + '</button>');
   }
 
   function bindWarehouseLogisticsForm(container) {
@@ -9407,7 +9459,7 @@
     function read(scope, attribute) {
       var fields = {};
       scope.querySelectorAll('[data-warehouse-' + attribute + ']').forEach(function (field) {
-        if (!field.reportValidity()) throw new Error('Check the warehouse details.');
+        if (!field.reportValidity()) throw new Error(t('ui.check.the.warehouse.details'));
         fields[field.dataset['warehouse' + attribute[0].toUpperCase() + attribute.slice(1)]] = field.value.trim();
       });
       return fields;
@@ -9416,7 +9468,7 @@
       return read(row, 'contact');
     }).filter(function (row) { return Object.values(row).some(Boolean); });
     if ((requireContact && !contacts.length) || contacts.some(function (contact) { return !warehouseContactName(contact); })) {
-      throw new Error('Enter a name for each warehouse contact.');
+      throw new Error(t('ui.enter.a.name.for.each.warehouse.contact'));
     }
     var hours = read(container, 'hours');
     var opening = {};
@@ -9425,17 +9477,17 @@
       var to = hours[period + '_to'];
       if (!from && !to) return;
       if (!from || !to || from >= to) {
-        throw new Error('Enter both opening and closing times in order for the ' + period + ' period.');
+        throw new Error(t('ui.enter.both.opening.and.closing.times.in.order.for.the') + ' ' + period + ' period.');
       }
       opening[period] = { from: from, to: to };
     });
     if (opening.morning && opening.afternoon && opening.morning.to > opening.afternoon.from) {
-      throw new Error('Morning and afternoon opening hours must be in order and cannot overlap.');
+      throw new Error(t('ui.morning.and.afternoon.opening.hours.must.be.in.order.and.cannot.overlap'));
     }
     var availability = container.querySelector('[data-warehouse-forklift="availability"]').value;
     var capacity = container.querySelector('[data-warehouse-forklift="capacity"]').valueAsNumber;
     if (availability === 'yes' && (!Number.isFinite(capacity) || capacity <= 0)) {
-      throw new Error('Enter a forklift capacity greater than zero in tonnes.');
+      throw new Error(t('ui.enter.a.forklift.capacity.greater.than.zero.in.tonnes'));
     }
 
     var address = read(container, 'address');
@@ -9470,17 +9522,17 @@
     var content = [
       [warehouse.name, warehouse.code].filter(Boolean).join(' · '),
       address && 'Address: ' + address,
-      periods.length && 'Opening hours: ' + periods.join(' / '),
-      details.shipping_hours && 'Opening hours notes: ' + details.shipping_hours,
-      details.receiving_hours && 'Receiving hours: ' + details.receiving_hours,
-      forklift && 'Forklift available: ' + forklift,
+      periods.length && t('ui.opening.hours.327') + ' ' + periods.join(' / '),
+      details.shipping_hours && t('ui.opening.hours.notes.328') + ' ' + details.shipping_hours,
+      details.receiving_hours && t('ui.receiving.hours') + ' ' + details.receiving_hours,
+      forklift && t('ui.forklift.available.330') + ' ' + forklift,
       contacts.length && 'Contacts:\n' + contacts.join('\n')
     ].filter(Boolean).join('\n');
     try {
       await navigator.clipboard.writeText(content);
-      toast('Warehouse details copied', 'ok');
+      toast(t('ui.warehouse.details.copied'), 'ok');
     } catch (e) {
-      var close = openModal('Copy warehouse details',
+      var close = openModal(t('ui.copy.warehouse.details'),
         '<textarea id="warehouse-copy-text" class="input" rows="8" readonly>' + esc(content) + '</textarea>',
         '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>');
       var area = document.getElementById('warehouse-copy-text');
@@ -9491,11 +9543,11 @@
   }
 
   function openSiteWarehouseSetup(site, warehouses, done) {
-    var owners = { '': 'Select owner', longi: 'LONGi', customer: 'Customer' };
+    var owners = { '': t('ui.select.owner'), longi: 'LONGi', get customer() { return t('ui.customer'); } };
     var close = openModal(t('parts.newWarehouse'),
-      '<div class="field"><label for="w-owner">Inventory owner</label><select id="w-owner">' +
+      ('<div class="field"><label for="w-owner">' + esc(t('ui.inventory.owner')) + '</label><select id="w-owner">') +
         selectOptions(owners, '') + '</select></div>' +
-      (state.v21 ? '' : '<div class="field"><label for="w-cname">Warehouse manager</label>' +
+      (state.v21 ? '' : ('<div class="field"><label for="w-cname">' + esc(t('ui.warehouse.manager')) + '</label>') +
         '<input type="text" id="w-cname" required autocomplete="off"></div>') +
       '<dl class="kv"><dt>' + esc(t('parts.name')) + '</dt><dd id="w-auto-name"></dd>' +
         '<dt>' + esc(t('parts.code')) + '</dt><dd id="w-auto-code"></dd></dl>' +
@@ -9527,7 +9579,7 @@
       codeOutput.textContent = existing ? existing.code : owner ? site.code + '-WH-' + owner.toUpperCase() : '—';
       nameOutput.textContent = existing ? existing.name : owner ? site.name + ' ' + owners[owner] + ' Warehouse' : '—';
       note.hidden = !existing;
-      note.textContent = existing ? 'This warehouse already exists. Save to update its details.' : '';
+      note.textContent = existing ? t('ui.this.warehouse.already.exists.save.to.update.its.details') : '';
       saveButton.disabled = !owner || (!logisticsFields && !managerInput.value.trim());
     }
     ownerSelect.onchange = refreshWarehouseDetails;
@@ -9580,10 +9632,10 @@
           '<input type="text" value="' + esc(site.code + ' — ' + site.name) + '" disabled></div>'
         : '') +
       (state.v19 && !warehouse.created_from_project
-        ? '<div class="field"><label for="w-owner">Inventory owner</label><select id="w-owner">' +
-          selectOptions({ '': 'Unspecified', longi: 'LONGi', customer: 'Customer' }, warehouse.inventory_owner || '') + '</select></div>' +
-          (!site && !warehouse.site_id ? '<div class="field"><label for="w-zone">Physical zone</label><select id="w-zone">' +
-            zoneOptions(warehouse.zone_id, 'No zone') + '</select></div>' : '')
+        ? ('<div class="field"><label for="w-owner">' + esc(t('ui.inventory.owner')) + '</label><select id="w-owner">') +
+          selectOptions({ '': 'Unspecified', longi: 'LONGi', get customer() { return t('ui.customer'); } }, warehouse.inventory_owner || '') + '</select></div>' +
+          (!site && !warehouse.site_id ? ('<div class="field"><label for="w-zone">' + esc(t('ui.physical.zone')) + '</label><select id="w-zone">') +
+            zoneOptions(warehouse.zone_id, t('ui.no.zone')) + '</select></div>' : '')
         : '') +
       '<div class="field"><label>' + esc(t('parts.parentWarehouse')) + '</label>' +
         '<select id="w-parent"><option value="">' + esc(t('common.none')) + '</option>' +
@@ -10010,7 +10062,7 @@
     var canPartManage = L.can('part.manage', state.profile.role);
     if (state.v15 && site.is_inbox) {
       view.innerHTML = '<div class="page-head"><h1>INBOX</h1></div><div class="card">' +
-        '<p>Incoming tickets</p><button class="btn btn-primary" id="inbox-tickets">Open queue</button></div>';
+        ('<p>' + esc(t('ui.incoming.tickets')) + '</p><button class="btn btn-primary" id="inbox-tickets">' + esc(t('ui.open.queue')) + '</button></div>');
       document.getElementById('inbox-tickets').onclick = function () {
         state.listFilters = Object.assign(blankFilters(), { site: site.id, status: 'open' });
         nav('#/tickets');
@@ -10233,7 +10285,7 @@
         (pw ? '<span class="muted" style="font-size:12px">← ' + esc(pw.code) + '</span>' : '') +
         '<span class="grow"></span>' +
         (L.can('part.view', state.profile.role) ? '<button class="btn btn-sm" data-site-warehouse-copy="' +
-          esc(w.id) + '">Copy details</button>' : '') +
+          esc(w.id) + ('">' + esc(t('ui.copy.details')) + '</button>') : '') +
         (canPartManage ? '<button class="btn btn-sm" data-whedit="' + w.id + '">' + esc(t('common.edit')) + '</button> ' +
           '<button class="btn btn-sm btn-danger" data-whdel="' + w.id + '">' + esc(t('common.delete')) + '</button>' : '') +
       '</div>';
@@ -10241,7 +10293,7 @@
     var whcard =
       '<div class="card"><h2>' + esc(t('sites.warehouses')) + '</h2>' +
         (state.v19 && L.can('part.view', state.profile.role) ? '<a class="btn btn-sm" href="#/warehouses?plant=' +
-          encodeURIComponent(site.id) + '">Open plant total warehouse</a>' : '') +
+          encodeURIComponent(site.id) + ('">' + esc(t('ui.open.plant.total.warehouse')) + '</a>') : '') +
       (whRows || '<div class="empty">—</div>') +
       (canPartManage ? '<div class="form-actions"><button class="btn btn-sm btn-primary" id="wh-new">+ ' +
         esc(t('parts.newWarehouse')) + '</button> ' +
@@ -10435,7 +10487,7 @@
     if (state.v15 && !site.is_inbox && L.can('site.manage', state.profile.role)) {
       var moveButton = document.createElement('button');
       moveButton.className = 'btn btn-sm';
-      moveButton.textContent = 'Move to Zone';
+      moveButton.textContent = t('ui.move.to.zone');
       document.getElementById('back-btn').after(moveButton);
       moveButton.onclick = function () { openMoveToZone(site, render); };
     }
@@ -10673,8 +10725,8 @@
         '<input type="' + (date ? 'date' : 'text') + '" id="' + id + '" value="' + esc(v || '') + '"></div>';
     }
     var body =
-      (state.v24 ? txt('c-ref', contract.contract_reference, 'Contract reference') +
-        txt('c-party', contract.contract_counterparty, 'Contracting customer') : '') +
+      (state.v24 ? txt('c-ref', contract.contract_reference, t('ui.contract.reference')) +
+        txt('c-party', contract.contract_counterparty, t('ui.contracting.customer')) : '') +
       '<div class="form-row">' +
         '<div class="field"><label><input type="checkbox" id="c-phone"' +
           (contract.phone_enabled ? ' checked' : '') + ' style="width:auto;margin-right:6px">' +
@@ -10698,7 +10750,7 @@
               esc(nm + (c.company ? ' (' + c.company + ')' : '')) + '</label>';
           }).join('') + '</div></div>'
         : '') +
-      (site.support_type ? '<p class="muted">Ticket deadlines use the SLA settings configured on the project.</p>' : '') +
+      (site.support_type ? ('<p class="muted">' + esc(t('ui.ticket.deadlines.use.the.sla.settings.configured.on.the.project')) + '</p>') : '') +
       '<div class="form-row">' +
         num('c-resp', contract.response_hours, t('contract.responseHours')) +
         num('c-onsite-h', contract.onsite_hours, t('contract.onsiteHours')) +
@@ -10972,7 +11024,7 @@
     list.forEach(function (e) { state.nameCache[e.id] = e.display_name || e.email; });
 
     var cols = '200px repeat(' + nDays + ', minmax(70px, 1fr))';
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var todayKey = ymd(new Date());
     var headCells = days.map(function (d) {
       /* v4: today's column header — blue tint (was red). */
@@ -11086,7 +11138,7 @@
             return '<option value="' + s.id + '"' + (planUi.site === s.id ? ' selected' : '') + '>' +
               esc(s.code + ' — ' + s.name) + '</option>';
           }).join('') + '</select></div>' +
-        '<div class="f"><label>&nbsp;</label><div style="display:flex;gap:6px;align-items:center">' +
+        ('<div class="f"><label>&nbsp;</label><div style="display:flex;gap:6px;align-items:center">') +
           [1, 2, 4].map(function (w) {
             return '<button class="btn btn-sm' + (planUi.weeks === w ? ' btn-primary' : '') + '" data-weeks="' + w + '">' +
               esc(t('plan.weeks' + w)) + '</button>';
@@ -11154,7 +11206,7 @@
       ticketId: existing.ticket_id || null  // preserved across panel re-renders
     };
     var covSites = existing.covered_site_ids || [];
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var dayLabel = new Date(day + 'T12:00:00')
       .toLocaleDateString(loc, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     var curKey = L.resolveDayState({
@@ -11595,7 +11647,7 @@
       var b = (byDay[k] = byDay[k] || { shifts: [], tickets: [] });
       b.tickets.push(x);
     });
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var title = first.toLocaleDateString(loc, { year: 'numeric', month: 'long' });
     var dows = [];
     for (var w = 0; w < 7; w++) {
@@ -11659,13 +11711,14 @@
 
   /* -------------------------------- boot -------------------------------- */
   async function boot() {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    applyLanguage('en');
     if (KEY_MISSING || CDN_MISSING) { render(); return; }
     // Password-recovery landing: Supabase redirects here with #type=recovery.
     var isRecovery = window.location.hash.indexOf('type=recovery') !== -1;
     sb.auth.onAuthStateChange(function (event) {
       if (event === 'SIGNED_OUT' && state.profile) {
         state.user = null; state.profile = null; state.nameCache = {};
+        applyLanguage('en');
         nav('#/login');
       }
     });
