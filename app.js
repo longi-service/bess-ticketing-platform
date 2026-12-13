@@ -4999,9 +4999,12 @@
       return '<details class="mail-reader-history" open><summary>' + esc(t('ticketReader.history')) +
         ' (' + history.length + ')</summary><div class="mail-reader-scroll">' + history.map(function (m) {
           var item = readerMessages.get(m.id);
-          return '<details class="ticket-mail-message"' + (m.id === message.id ? ' open' : '') + '><summary><strong>' +
-            esc(m.subject) + '</strong> · ' + esc(fmtDate(L.emailMessageTime(m))) + '</summary>' +
-            messageBody(item.text, item.heading) + item.timing + '</details>';
+          var received = m.direction === 'inbound';
+          var sender = received ? m.sender_name || m.sender_email : displayName(m.author_id);
+          return '<article class="ticket-mail-message reader-history-card ' + (received ? 'is-received' : 'is-sent') +
+            '"><header><strong>' + esc(sender || m.subject) + '</strong><span>' +
+            esc(t(received ? 'ui.mailReceived' : 'ui.mailSent')) + ' · ' + esc(fmtDate(L.emailMessageTime(m))) +
+            '</span></header>' + messageBody(item.text, item.heading) + item.timing + '</article>';
         }).join('') + '</div></details>';
     }
     function openReader(message) {
@@ -5048,9 +5051,12 @@
         '<span class="communication-time email-row-time">' + esc(answer
           ? t('ui.risposta.di') + ' ' + answerBy + (answer.reply_to_message_id === m.id ? '' : ' (' + t('ui.estimated') + ')') : inbound ? t('ui.tempo.in.attesa.del.team') : t('ui.tempo.senza.risposta.dallinterlocutore')) +
         ' · ' + communicationClock(at, answer && L.emailMessageTime(answer)) + '</span>' : '';
-      var heading = inbound ? t('ui.from') + ' ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
-        t('ui.to') + ' ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
       var sender = inbound ? m.sender_name || m.sender_email : m.author_id ? displayName(m.author_id) : '';
+      var from = [sender, m.sender_email !== sender ? m.sender_email : ''].filter(Boolean).join(' · ');
+      var recipients = (m.recipients_to || []).join(', ');
+      var copies = (m.recipients_cc || []).join(', ');
+      var heading = [from && t('ui.from') + ' ' + from, recipients && t('ui.to') + ' ' + recipients,
+        copies && t('mail.copy') + ' ' + copies].filter(Boolean).join(' · ');
       var identity = state.v26 ? ' · ' + esc(inbound ? t('ui.mailReceived') : m.status === 'sent' ? t('ui.mailSent') : t('ui.mailStatus.' + m.status)) +
         (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
       readerMessages.set(m.id, { text: text, heading: heading, timing: timing });
@@ -5205,7 +5211,7 @@
         var responses = L.emailReplies(messages);
         var name = t(thread.is_primary ? 'ui.conversazione.principale' : 'ui.conversazione.parallela');
         if (messages.length) name += ' · ' + messages[0].subject;
-        return { name: name, rows: messages.map(function (message) {
+        return { name: name, tone: thread.is_primary ? 'ticket-time-email' : 'ticket-time-parallel', rows: messages.map(function (message) {
           var direction = t(message.direction === 'inbound' ? 'ui.mailReceived' : 'ui.mailSent');
           var answer = responses.get(message.id);
           var at = L.emailMessageTime(message);
@@ -5245,8 +5251,8 @@
           link: '#/ticket/' + child.id, note: ticketStatusName(child.status, child.workflow_key) };
       });
       var sections = emailSections.concat([
-        { name: t('ui.chat.interna.62'), rows: chatRows },
-        { name: t('ticketReader.subTickets'), rows: childRows }
+        { name: t('ui.chat.interna.62'), tone: 'ticket-time-chat', rows: chatRows },
+        { name: t('ticketReader.subTickets'), tone: 'ticket-time-child', rows: childRows }
       ]);
       var min = Date.parse(ticket.created_at);
       var max = closeAt ? Date.parse(closeAt) : Date.parse(now);
@@ -5257,31 +5263,75 @@
           if (Date.parse(row.start) > max) max = Date.parse(now);
         });
       });
+      milestones.forEach(function (event) {
+        min = Math.min(min, Date.parse(event.at));
+        max = Math.max(max, Date.parse(event.at));
+      });
       var range = Math.max(1, max - min);
+      function rowEnd(row) {
+        return row.stop || (closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
+      }
+      function position(at) {
+        return Math.max(0, Math.min(100, (Date.parse(at) - min) / range * 100));
+      }
+      function segment(row, graph) {
+        var offset = position(row.start);
+        var width = Math.max(0, position(rowEnd(row)) - offset);
+        return '<i class="' + (!row.stop ? 'timeline-pending' : '') + '" style="inset-inline-start:' +
+          offset + '%;width:' + width + '%"' + (graph ? ' title="' +
+            esc(row.label + ' · ' + L.elapsedHHMM(row.start, rowEnd(row))) + '"' : '') + '></i>';
+      }
       function interval(row) {
-        var stop = row.stop || (closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
-        var offset = (Date.parse(row.start) - min) / range * 100;
-        var width = Math.max(0, Math.min(100 - offset, (Date.parse(stop) - Date.parse(row.start)) / range * 100));
+        var stop = rowEnd(row);
         var heading = row.link ? '<a href="' + row.link + '" data-timeline-ticket>' + esc(row.label) + '</a>' : esc(row.label);
         return '<article class="ticket-overview-interval"><strong>' + heading + '</strong> · ' +
           '<time>' + esc(L.elapsedHHMM(row.start, stop)) + '</time>' +
           (row.note ? ' · ' + esc(row.note) : !row.stop ? ' · ' + esc(t('ticketReader.pending')) : '') +
           '<small>' + esc(fmtDate(row.start)) + ' → ' + esc(fmtDate(stop)) + '</small>' +
-          '<span class="timeline-track" aria-hidden="true"><i style="inset-inline-start:' + offset + '%;width:' + width + '%"></i></span></article>';
+          '<span class="timeline-track" aria-hidden="true">' + segment(row, false) + '</span></article>';
       }
+      var tickFormat = new Intl.DateTimeFormat(currentLocale(), range > 86400000
+        ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+      var graph = '<div class="ticket-time-graph"><div class="ticket-time-axis" aria-hidden="true">' +
+        [0, 0.5, 1].map(function (ratio) {
+          return '<time>' + esc(tickFormat.format(new Date(min + ratio * range))) + '</time>';
+        }).join('') + '</div><div class="ticket-time-lane ticket-time-lifecycle">' +
+        '<button type="button" class="ticket-lane-label" data-timeline-lane="overview">' +
+        esc(t('ticketReader.overview')) + '</button><div class="ticket-lane-track" aria-hidden="true">' +
+        segment({ start: ticket.created_at, stop: closeAt, label: t('ticketReader.totalTime') }, true) +
+        milestones.filter(function (event) { return !event.lane; }).map(function (event) {
+          return '<b style="inset-inline-start:' + position(event.at) + '%" title="' +
+            esc(event.label + ' · ' + fmtDate(event.at)) + '"></b>';
+        }).join('') + '</div></div>' + sections.map(function (section, index) {
+          if (!section.rows.length) return '';
+          return '<div class="ticket-time-lane ' + section.tone + '"><button type="button" class="ticket-lane-label" ' +
+            'data-timeline-lane="' + index + '">' + esc(section.name) + '</button>' +
+            '<div class="ticket-lane-track" aria-hidden="true">' + section.rows.map(function (row) {
+              return segment(row, true);
+            }).join('') + '</div></div>';
+        }).join('') + '</div>';
       milestones.sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });
       container.innerHTML = '<div class="ticket-overview-summary"><strong>' +
         esc(t('ticketReader.totalTime')) + ' · ' + esc(L.elapsedHHMM(ticket.created_at, closeAt, Date.parse(now))) +
         '</strong><p>' + esc(fmtDate(ticket.created_at)) + ' → ' + esc(closeAt ? fmtDate(closeAt) : t('ticketReader.pending')) +
         '</p><small>' + esc(t('ticketReader.overlap')) + '</small></div>' +
-        '<details class="ticket-overview-section" open><summary>' + esc(t('ticketReader.overview')) + '</summary>' +
+        graph + '<details id="timeline-lane-overview" class="ticket-overview-section" open><summary>' + esc(t('ticketReader.overview')) + '</summary>' +
         '<ol class="ticket-overview-events">' + milestones.map(function (event) {
           return '<li><time>' + esc(fmtDate(event.at)) + '</time> · ' + esc(event.label) +
             (event.lane ? '<small>' + esc(event.lane) + '</small>' : '') + '</li>';
-        }).join('') + '</ol></details>' + sections.map(function (section) {
-          return '<details class="ticket-overview-section"><summary>' + esc(section.name) + ' (' + section.rows.length +
+        }).join('') + '</ol></details>' + sections.map(function (section, index) {
+          return '<details id="timeline-lane-' + index + '" class="ticket-overview-section ' + section.tone + '"><summary>' + esc(section.name) + ' (' + section.rows.length +
             ')</summary>' + (section.rows.map(interval).join('') || '<p>—</p>') + '</details>';
         }).join('');
+      container.querySelectorAll('[data-timeline-lane]').forEach(function (button) {
+        button.onclick = function () {
+          var section = document.getElementById('timeline-lane-' + button.dataset.timelineLane);
+          if (!section) return;
+          section.open = true;
+          section.querySelector('summary').focus({ preventScroll: true });
+          section.scrollIntoView({ block: 'nearest' });
+        };
+      });
       container.querySelectorAll('[data-timeline-ticket]').forEach(function (link) {
         link.addEventListener('click', close);
       });
