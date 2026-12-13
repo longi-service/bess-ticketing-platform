@@ -1105,8 +1105,8 @@
 
   function currentRoute() {
     var h = window.location.hash || '#/dashboard';
-    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})(?:\?task=([0-9a-f-]{36}))?$/i);
-    if (m) return { name: 'detail', id: m[1], task: m[2] };
+    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})(?:\?(task|email|chat)=([a-z0-9_-]{1,80}))?$/i);
+    if (m) return { name: 'detail', id: m[1], target: m[2], item: m[3] };
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
@@ -1116,7 +1116,7 @@
 
   function requireAuth(route) {
     if (!state.profile) {
-      if (route.task) state.taskAfterLogin = window.location.hash;
+      if (route.item) state.ticketDetailAfterLogin = window.location.hash;
       nav('#/login'); return false;
     }
     return true;
@@ -1149,7 +1149,7 @@
     try {
       if (route.name === 'dashboard') await viewDashboard(view);
       else if (route.name === 'tickets') await viewTicketList(view);
-      else if (route.name === 'detail') await viewTicketDetail(view, route.id, route.task);
+      else if (route.name === 'detail') await viewTicketDetail(view, route.id, route.target, route.item);
       else if (route.name === 'tasks') await viewMyTasks(view);
       else if (route.name === 'new') viewNewTicket(view);
       else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
@@ -1523,8 +1523,8 @@
       if (!h || h === '#/login') { go('#/dashboard'); return; }
       render(); return;
     }
-    var destination = state.taskAfterLogin || '#/dashboard';
-    state.taskAfterLogin = null;
+    var destination = state.ticketDetailAfterLogin || '#/dashboard';
+    state.ticketDetailAfterLogin = null;
     go(destination);
   }
 
@@ -2745,7 +2745,7 @@
     return true;
   }
 
-  async function viewTicketDetail(view, id, selectedTask) {
+  async function viewTicketDetail(view, id, target, item) {
     var tr = await sb.from('tickets').select('*').eq('id', id).single();
     if (tr.error || !tr.data) {
       if (await showChatOnly(view, id)) return;
@@ -3315,8 +3315,23 @@
       openServiceReportModal(ticket, function () { render(); });
     };
     if (state.v29 && !isCustomer) await Promise.all([
-      bindTaskMention(ticket, view), renderTicketTasks(ticket, selectedTask)
+      bindTaskMention(ticket, view), renderTicketTasks(ticket, target === 'task' ? item : null)
     ]);
+    if (view.isConnected && !isCustomer && item && (target === 'email' || target === 'chat')) {
+      var message = target === 'email' ? view.querySelector('#ticket-mail-panel [data-email-open="' + CSS.escape(item) + '"]') :
+        view.querySelector('#chat-' + CSS.escape(item));
+      if (message) {
+        var thread = message.closest('[data-ticket-thread]');
+        if (thread) thread.open = true;
+        if (target === 'chat') {
+          message.tabIndex = -1;
+          message.classList.add('chat-timeline-focus');
+        }
+        message.focus({ preventScroll: true });
+        message.scrollIntoView({ block: 'center' });
+        if (target === 'email') message.click();
+      } else toast(t('detail.notFoundOrNoAccess'), 'error');
+    }
     var nsb = document.getElementById('new-sub-btn');
     if (nsb) nsb.onclick = function () {
       /* v7.10: spare-part approval sub-ticket goes to HQ (dispatcher/admin). */
@@ -5370,7 +5385,7 @@
   }
 
   async function openTicketOverviewTimeline(ticket, events) {
-    var close = openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
+    openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
       '<div id="ticket-overview-timeline" aria-live="polite">' + esc(t('common.loading')) + '</div>', '', true);
     var container = document.getElementById('ticket-overview-timeline');
     try {
@@ -5507,11 +5522,10 @@
       }
       function timelineAction(destination, label, attributes, contents) {
         if (!destination) return esc(label);
-        if (destination.link) return '<a href="' + esc(destination.link) + '" data-timeline-ticket' +
+        var href = destination.link || '#/ticket/' + ticket.id +
+          (destination.email ? '?email=' + encodeURIComponent(destination.email) : '?chat=' + encodeURIComponent(destination.chat));
+        return '<a href="' + esc(href) + '" target="_blank" rel="noopener" data-timeline-ticket' +
           attributes + '>' + contents + '</a>';
-        return '<button type="button" class="timeline-jump" ' + (destination.email
-          ? 'data-timeline-email="' + esc(destination.email) : 'data-timeline-chat="' + esc(destination.chat)) +
-          '"' + attributes + '>' + contents + '</button>';
       }
       function segment(row, graph) {
         var offset = position(row.start);
@@ -5573,33 +5587,6 @@
           section.querySelector('summary').focus({ preventScroll: true });
           section.scrollIntoView({ block: 'nearest' });
         };
-      });
-      container.querySelectorAll('[data-timeline-email],[data-timeline-chat]').forEach(function (button) {
-        button.onclick = function () {
-          var email = button.dataset.timelineEmail;
-          var target = email ? document.querySelector('#ticket-mail-panel [data-email-open="' + CSS.escape(email) + '"]') :
-            document.getElementById('chat-' + button.dataset.timelineChat);
-          if (!target) { toast(t('detail.notFoundOrNoAccess'), 'error'); return; }
-          close();
-          var thread = target.closest('[data-ticket-thread]');
-          if (thread) thread.open = true;
-          if (!email) target.tabIndex = -1;
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'center' });
-          if (email) target.click();
-          else {
-            var previous = document.querySelector('.chat-timeline-focus');
-            if (previous) previous.classList.remove('chat-timeline-focus');
-            target.classList.add('chat-timeline-focus');
-          }
-        };
-      });
-      container.querySelectorAll('[data-timeline-ticket]').forEach(function (link) {
-        link.addEventListener('click', function (event) {
-          if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-          close();
-          if (link.hash === window.location.hash) { event.preventDefault(); render(); }
-        });
       });
     } catch (error) {
       if (container.isConnected) container.textContent = translateRpcError(error.message);

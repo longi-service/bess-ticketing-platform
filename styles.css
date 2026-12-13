@@ -1249,16 +1249,6 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .task-tree-count { margin-block: 4px 10px; }
 .task-card .btn { margin: 5px 5px 0 0; }
 .ticket-time-task { --lane-color: #9a3973; }
-.timeline-jump:not([data-timeline-segment]) {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #215793;
-  font: inherit;
-  text-align: start;
-  text-decoration: underline;
-  cursor: pointer;
-}
 .ticket-time-lane:not(.ticket-time-lifecycle) .ticket-lane-track { height: 24px; }
 .ticket-lane-track [data-timeline-segment] {
   position: absolute;
