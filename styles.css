@@ -434,7 +434,7 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 
 /* ---------------- v3: ticket detail two-column (U1) ---------------- */
 .t-detail { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-@media (max-width: 900px) { .t-detail { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .t-detail { grid-template-columns: minmax(0, 1fr); } .t-detail > div { min-width: 0; } }
 /* (micro-label typography unified above) */
 .sf-row {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
@@ -1078,3 +1078,69 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 
 .side-user-actions { flex-wrap: wrap; }
 .side-user-actions .lang-toggle { min-width: 90px; }
+
+.mail-reader-row {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.mail-reader-row:hover, .mail-reader-row:focus-visible { background: #edf4ff; }
+.mail-reader-row > strong { display: block; }
+.mail-reader-row > span { margin-inline-end: 6px; }
+.mail-reader-selected { padding-block-end: 12px; }
+.mail-reader-history, .ticket-overview-section {
+  margin-block: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.mail-reader-history > summary, .ticket-overview-section > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.mail-reader-scroll { max-height: 48vh; overflow-y: auto; }
+.chat-participants {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.chat-participants label { display: block; padding: 4px; }
+#start-ticket-chat { margin-block: 8px; }
+#ticket-overview-btn { margin-inline-start: 4px; }
+.ticket-overview-summary p { margin-block: 4px; }
+.ticket-overview-events { padding-inline-start: 24px; }
+.ticket-overview-events li, .ticket-overview-interval { padding-block: 8px; }
+.ticket-overview-events small, .ticket-overview-interval small {
+  display: block;
+  color: var(--text-muted);
+}
+.timeline-track {
+  display: block;
+  position: relative;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 5px;
+  background: #e6edf7;
+}
+.timeline-track i {
+  position: absolute;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.mail-reader-modal .modal-foot {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+}

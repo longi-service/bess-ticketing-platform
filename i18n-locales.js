@@ -363,7 +363,20 @@
     "mail.linkNotice": "Hello, we have linked this report to ticket {number}. We’ll post further updates in the main conversation. Please quote this ticket number in future correspondence. Thank you.",
     "mail.addRecipient": "Add to {field}",
     "mail.blindCopy": "BCC",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Conversation history",
+    "ticketReader.markRead": "Mark as READ",
+    "ticketReader.read": "Read",
+    "ticketReader.newChat": "New internal message",
+    "ticketReader.participants": "Chat participants",
+    "ticketReader.watcher": "Watcher",
+    "ticketReader.choosePeople": "Select at least one colleague.",
+    "ticketReader.timeline": "Ticket timeline",
+    "ticketReader.overview": "Overview",
+    "ticketReader.subTickets": "Sub-tickets",
+    "ticketReader.totalTime": "Total elapsed time",
+    "ticketReader.pending": "Pending",
+    "ticketReader.overlap": "The timelines share the same scale. Waiting periods can overlap."
   },
   "it": {
     "ui.warehouses": "Magazzini",
@@ -1786,7 +1799,20 @@
     "mail.linkNotice": "Buongiorno, abbiamo collegato questa segnalazione al ticket {number}. Gli aggiornamenti proseguiranno nella conversazione principale. Per ogni ulteriore comunicazione, indicare questo numero di ticket. Grazie.",
     "mail.addRecipient": "Aggiungi in {field}",
     "mail.blindCopy": "CCN",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Cronologia della conversazione",
+    "ticketReader.markRead": "Segna come letto",
+    "ticketReader.read": "Letto",
+    "ticketReader.newChat": "Nuovo messaggio interno",
+    "ticketReader.participants": "Partecipanti alla chat",
+    "ticketReader.watcher": "Watcher",
+    "ticketReader.choosePeople": "Seleziona almeno un collega.",
+    "ticketReader.timeline": "Timeline del ticket",
+    "ticketReader.overview": "Riepilogo",
+    "ticketReader.subTickets": "Sottoticket",
+    "ticketReader.totalTime": "Tempo totale trascorso",
+    "ticketReader.pending": "In attesa",
+    "ticketReader.overlap": "Le linee usano la stessa scala. I periodi di attesa possono sovrapporsi."
   },
   "fr": {
     "ui.warehouses": "Entrepôts",
@@ -3208,7 +3234,20 @@
     "mail.linkNotice": "Bonjour, nous avons rattaché ce signalement au ticket {number}. Les prochaines mises à jour seront publiées dans la conversation principale. Merci d’indiquer ce numéro dans vos prochains échanges.",
     "mail.addRecipient": "Ajouter à {field}",
     "mail.blindCopy": "CCI",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Historique de la conversation",
+    "ticketReader.markRead": "Marquer comme lu",
+    "ticketReader.read": "Lu",
+    "ticketReader.newChat": "Nouveau message interne",
+    "ticketReader.participants": "Participants à la discussion",
+    "ticketReader.watcher": "Observateur",
+    "ticketReader.choosePeople": "Sélectionnez au moins un collègue.",
+    "ticketReader.timeline": "Chronologie du ticket",
+    "ticketReader.overview": "Vue d’ensemble",
+    "ticketReader.subTickets": "Sous-tickets",
+    "ticketReader.totalTime": "Temps total écoulé",
+    "ticketReader.pending": "En attente",
+    "ticketReader.overlap": "Les chronologies utilisent la même échelle. Les périodes d’attente peuvent se chevaucher."
   },
   "de": {
     "ui.warehouses": "Lagerhäuser",
@@ -4631,7 +4670,20 @@
     "mail.linkNotice": "Guten Tag, wir haben diese Meldung dem Ticket {number} zugeordnet. Weitere Informationen folgen in der Hauptkonversation. Bitte geben Sie bei Rückfragen diese Ticketnummer an. Vielen Dank.",
     "mail.addRecipient": "Zu {field} hinzufügen",
     "mail.blindCopy": "BCC",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Gesprächsverlauf",
+    "ticketReader.markRead": "Als gelesen markieren",
+    "ticketReader.read": "Gelesen",
+    "ticketReader.newChat": "Neue interne Nachricht",
+    "ticketReader.participants": "Chat-Teilnehmer",
+    "ticketReader.watcher": "Beobachter",
+    "ticketReader.choosePeople": "Wählen Sie mindestens eine Person aus.",
+    "ticketReader.timeline": "Ticket-Zeitleiste",
+    "ticketReader.overview": "Übersicht",
+    "ticketReader.subTickets": "Untertickets",
+    "ticketReader.totalTime": "Gesamte verstrichene Zeit",
+    "ticketReader.pending": "Ausstehend",
+    "ticketReader.overlap": "Die Zeitleisten verwenden dieselbe Skala. Wartezeiten können sich überschneiden."
   },
   "es": {
     "ui.warehouses": "Almacenes",
@@ -6054,7 +6106,20 @@
     "mail.linkNotice": "Hola, hemos vinculado este aviso al ticket {number}. Publicaremos las siguientes novedades en la conversación principal. Indique este número en futuras comunicaciones. Gracias.",
     "mail.addRecipient": "Añadir a {field}",
     "mail.blindCopy": "CCO",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Historial de la conversación",
+    "ticketReader.markRead": "Marcar como leído",
+    "ticketReader.read": "Leído",
+    "ticketReader.newChat": "Nuevo mensaje interno",
+    "ticketReader.participants": "Participantes del chat",
+    "ticketReader.watcher": "Seguidor",
+    "ticketReader.choosePeople": "Selecciona al menos un compañero.",
+    "ticketReader.timeline": "Cronología del ticket",
+    "ticketReader.overview": "Resumen",
+    "ticketReader.subTickets": "Subtickets",
+    "ticketReader.totalTime": "Tiempo total transcurrido",
+    "ticketReader.pending": "Pendiente",
+    "ticketReader.overlap": "Las cronologías comparten la misma escala. Los periodos de espera pueden solaparse."
   },
   "pt": {
     "ui.warehouses": "Armazéns",
@@ -7477,7 +7542,20 @@
     "mail.linkNotice": "Olá, associámos esta ocorrência ao chamado {number}. As próximas atualizações serão feitas na conversa principal. Por favor, indique este número em comunicações futuras. Obrigado.",
     "mail.addRecipient": "Adicionar a {field}",
     "mail.blindCopy": "BCC",
-    "mail.copy": "CC"
+    "mail.copy": "CC",
+    "ticketReader.history": "Histórico da conversa",
+    "ticketReader.markRead": "Marcar como lido",
+    "ticketReader.read": "Lido",
+    "ticketReader.newChat": "Nova mensagem interna",
+    "ticketReader.participants": "Participantes na conversa",
+    "ticketReader.watcher": "Observador",
+    "ticketReader.choosePeople": "Selecione pelo menos um colega.",
+    "ticketReader.timeline": "Cronologia do chamado",
+    "ticketReader.overview": "Resumo",
+    "ticketReader.subTickets": "Subchamados",
+    "ticketReader.totalTime": "Tempo total decorrido",
+    "ticketReader.pending": "Pendente",
+    "ticketReader.overlap": "As cronologias usam a mesma escala. Os períodos de espera podem sobrepor-se."
   },
   "zh": {
     "ui.warehouses": "仓库",
@@ -7927,7 +8005,20 @@
     "mail.linkNotice": "您好，我们已将此报告关联至工单 {number}。后续更新将在主会话中发布。请在今后的沟通中注明该工单编号。谢谢。",
     "mail.addRecipient": "添加至{field}",
     "mail.blindCopy": "密送",
-    "mail.copy": "抄送"
+    "mail.copy": "抄送",
+    "ticketReader.history": "会话历史",
+    "ticketReader.markRead": "标记为已读",
+    "ticketReader.read": "已读",
+    "ticketReader.newChat": "新建内部消息",
+    "ticketReader.participants": "聊天参与者",
+    "ticketReader.watcher": "关注者",
+    "ticketReader.choosePeople": "请至少选择一位同事。",
+    "ticketReader.timeline": "工单时间线",
+    "ticketReader.overview": "概览",
+    "ticketReader.subTickets": "子工单",
+    "ticketReader.totalTime": "总耗时",
+    "ticketReader.pending": "等待中",
+    "ticketReader.overlap": "时间线使用相同刻度。等待时间可能重叠。"
   }
 };
   Object.keys(catalogs).forEach(function (language) {

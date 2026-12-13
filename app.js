@@ -528,6 +528,13 @@
         state.v27Labels = !localizedFieldsProbe.error;
       } catch (e) {}
     }
+    state.v28 = false;
+    if (state.v26) {
+      try {
+        var groupChatProbe = await sb.from('ticket_chat_messages').select('batch_id', { head: true });
+        state.v28 = !groupChatProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -2527,9 +2534,24 @@
   }
 
   /* ---------------------------- ticket detail --------------------------- */
+  async function showChatOnly(view, id) {
+    if (!state.v28 || state.profile.role === 'customer') return false;
+    var result = await sb.rpc('ticket_chat_context', { p_ticket: id });
+    var ticket = result.data && result.data[0];
+    if (result.error || !ticket || !view.isConnected) return false;
+    ticket.id = id;
+    await resolveNames(ticket.assigned_to ? [ticket.assigned_to] : []);
+    view.innerHTML = '<div class="page-head"><h1>' + esc(L.formatTicketNo(ticket.ticket_no)) +
+      '</h1><a class="btn" href="#/tickets">' + esc(t('detail.backToList')) +
+      '</a></div><section class="card" id="ticket-chat-panel"></section>';
+    await renderTicketChat(ticket);
+    return true;
+  }
+
   async function viewTicketDetail(view, id) {
     var tr = await sb.from('tickets').select('*').eq('id', id).single();
     if (tr.error || !tr.data) {
+      if (await showChatOnly(view, id)) return;
       /* v7.15: a missing or RLS-hidden ticket surfaces PostgREST's raw
          PGRST116 text ("Cannot coerce the result to a single JSON
          object"). Show a friendly notice instead; not-found and
@@ -2549,6 +2571,7 @@
     }
     // Client-side visibility check mirrors the contract (RLS already filtered).
     if (!L.canViewTicket(ticket, state.profile)) {
+      if (await showChatOnly(view, id)) return;
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
       return;
     }
@@ -2637,6 +2660,8 @@
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
         (canTriageEmail ? t('ui.smista.email') : t('ui.route.to.project')) + '</button> ' : '') +
       (canTakeCharge ? ('<button class="btn btn-primary btn-sm" id="take-charge">' + esc(t('ui.take.charge')) + '</button>') : '') +
+      (state.v28 && !isCustomer ? '<button class="btn btn-sm" id="ticket-overview-btn">' +
+        esc(t('ticketReader.timeline')) + '</button>' : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
@@ -3065,6 +3090,8 @@
     };
 
     /* ----- timeline (synthesized — no audit table in v1 contract) ----- */
+    var timelineButton = document.getElementById('ticket-overview-btn');
+    if (timelineButton) timelineButton.onclick = function () { openTicketOverviewTimeline(ticket, events); };
     renderTimeline(ticket, comments, photos, events);
     if (state.v3 && !isCustomer) loadRelatedTickets(ticket.id);
     if (!isCustomer && state.v7) loadSubTickets(ticket);
@@ -4780,7 +4807,7 @@
     if (!panel) return;
     var results = await Promise.all([
       sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
-      sb.rpc('ticket_chat_colleagues', { p_ticket: ticket.id })
+      sb.rpc(state.v28 ? 'ticket_chat_participants' : 'ticket_chat_colleagues', { p_ticket: ticket.id })
     ]);
     if (!panel.isConnected) return;
     var error = results[0].error || results[1].error;
@@ -4806,26 +4833,56 @@
     messages.forEach(function (m) {
       if (m.reply_to_message_id && !replies.has(m.reply_to_message_id)) replies.set(m.reply_to_message_id, m);
     });
+    var deliveries = new Map();
+    messages.forEach(function (m) {
+      var key = m.batch_id || m.id;
+      if (!deliveries.has(key)) deliveries.set(key, []);
+      deliveries.get(key).push(m);
+    });
+    function chatMessage(rows) {
+      var m = rows[0];
+      var personal = rows.find(function (row) { return row.recipient_id === me; });
+      var referenced = rows.find(function (row) { return row.reply_to_message_id; });
+      return '<article class="ticket-chat-message' + (personal && !seen.has(personal.id) ? ' communication-unread' : '') +
+        '" id="chat-' + (m.batch_id || m.id) + '"><header><strong>' + esc(displayName(m.author_id)) + '</strong> · ' +
+        esc(staffFunction(m.author_function)) + ' <small>' + esc(fmtDate(m.created_at)) + '</small></header>' +
+        (referenced ? '<a href="#" data-chat-original="' + referenced.reply_to_message_id + '">' +
+          esc(t('ui.vedi.richiesta')) + '</a>' : '') + '<div class="ticket-mail-body">' + esc(m.body) + '</div>' +
+        rows.map(function (row) {
+          var answer = replies.get(row.id);
+          var target = staffFunction(row.recipient_function) + ' · ' + displayName(row.recipient_id);
+          return '<div class="communication-time">' + esc((answer ? t('ui.risposta.di') : t('ui.in.attesa.di')) + ' ' + target) +
+            ' · ' + communicationClock(row.created_at, answer && answer.created_at) + '</div>';
+        }).join('') +
+        (personal && colleagues.some(function (p) { return p.id === m.author_id; })
+          ? '<button class="btn btn-sm" data-chat-reply="' + personal.id + '">' + esc(t('ui.rispondi.nella.chat')) + '</button>' : '') + '</article>';
+    }
+    var previousParticipants = new Set(messages.filter(function (m) { return m.batch_id; }).flatMap(function (m) {
+      return [m.author_id, m.recipient_id];
+    }));
+    var defaultPeople = colleagues.filter(function (p) {
+      return p.is_watcher || previousParticipants.has(p.id);
+    }).map(function (p) { return p.id; });
+    if (!defaultPeople.length && people[ticket.assigned_to]) defaultPeople.push(ticket.assigned_to);
+    if (requested && !defaultPeople.includes(requested.author_id)) defaultPeople.push(requested.author_id);
     panel.innerHTML = ('<h2>' + esc(t('ui.chat.interna.62'))) + (unread.length ? ' <span class="communication-badge">' + unread.length + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') +
       ('</h2><p><strong>' + esc(t('ui.assegnato.a')) + '</strong> ') + esc(displayName(ticket.assigned_to)) +
       (ticket.assigned_group_id ? ' · ' + esc(groupName(ticket.assigned_group_id)) : '') + '</p>' +
       (unread.length ? ('<button class="btn btn-sm" id="chat-mark-read">' + esc(t('ui.segna.chat.come.letta')) + '</button>') : '') +
-      (messages.map(function (m) {
-        var answer = replies.get(m.id);
-        var target = staffFunction(m.recipient_function) + ' · ' + displayName(m.recipient_id);
-        return '<article class="ticket-chat-message' + (m.recipient_id === me && !seen.has(m.id) ? ' communication-unread' : '') +
-          '" id="chat-' + m.id + '"><header><strong>' + esc(displayName(m.author_id)) + '</strong> · ' + esc(staffFunction(m.author_function)) +
-          ' → ' + esc(target) + ' <small>' + esc(fmtDate(m.created_at)) + '</small></header>' +
-          (m.reply_to_message_id ? '<a href="#" data-chat-original="' + m.reply_to_message_id + ('">' + esc(t('ui.vedi.richiesta')) + '</a>') : '') +
-          '<div class="ticket-mail-body">' + esc(m.body) + '</div><div class="communication-time">' +
-          (answer ? t('ui.risposta.di') + ' ' : t('ui.in.attesa.di') + ' ') + esc(target) + ' · ' +
-          communicationClock(m.created_at, answer && answer.created_at) + '</div>' +
-          (m.recipient_id === me && colleagues.some(function (p) { return p.id === m.author_id; })
-            ? '<button class="btn btn-sm" data-chat-reply="' + m.id + ('">' + esc(t('ui.rispondi.nella.chat')) + '</button>') : '') + '</article>';
-      }).join('') || ('<p class="muted">' + esc(t('ui.nessun.messaggio.interno')) + '</p>')) +
-      (colleagues.length ? ('<form id="ticket-chat-form"><div class="field"><label for="chat-recipient">' + esc(t('ui.destinatario.interno')) + '</label>') +
-        '<select id="chat-recipient" required' + (requested ? ' disabled' : '') + '>' +
-        selectOptions(people, requested ? requested.author_id : people[ticket.assigned_to] ? ticket.assigned_to : '') + '</select></div>' +
+      (Array.from(deliveries.values()).map(chatMessage).join('') || '<p class="muted">' + esc(t('ui.nessun.messaggio.interno')) + '</p>') +
+      (colleagues.length ? (state.v28 && !requested ?
+        '<button class="btn btn-primary" id="start-ticket-chat">' + esc(t('ticketReader.newChat')) + '</button>' : '') +
+        '<form id="ticket-chat-form"' + (state.v28 && !requested ? ' hidden' : '') + '>' +
+        (state.v28 ? '<fieldset class="chat-participants"><legend>' + esc(t('ticketReader.participants')) + '</legend>' +
+          colleagues.map(function (p) {
+            var required = requested && requested.author_id === p.id;
+            return '<label><input type="checkbox" name="chat-participant" value="' + p.id + '"' +
+              (defaultPeople.includes(p.id) ? ' checked' : '') + (required ? ' disabled' : '') + '> ' +
+              esc(people[p.id]) + (p.is_watcher ? ' · ' + esc(t('ticketReader.watcher')) : '') + '</label>';
+          }).join('') + '</fieldset>' :
+          '<div class="field"><label for="chat-recipient">' + esc(t('ui.destinatario.interno')) + '</label>' +
+          '<select id="chat-recipient" required' + (requested ? ' disabled' : '') + '>' +
+          selectOptions(people, requested ? requested.author_id : people[ticket.assigned_to] ? ticket.assigned_to : '') + '</select></div>') +
         (requested ? ('<p>' + esc(t('ui.risposta.a')) + ' ') + esc(displayName(requested.author_id)) +
           (' <button type="button" class="btn btn-sm" id="chat-cancel-reply">' + esc(t('ui.annulla.risposta')) + '</button></p>') : '') +
         '<div class="field"><label for="chat-body">' + (requested ? t('ui.reply') : t('ui.messaggio.interno')) +
@@ -4843,7 +4900,8 @@
     panel.querySelectorAll('[data-chat-original]').forEach(function (link) {
       link.onclick = function (event) {
         event.preventDefault();
-        var original = document.getElementById('chat-' + link.dataset.chatOriginal);
+        var originalRow = messages.find(function (m) { return m.id === link.dataset.chatOriginal; });
+        var original = originalRow && document.getElementById('chat-' + (originalRow.batch_id || originalRow.id));
         if (original) original.scrollIntoView({ block: 'center' });
       };
     });
@@ -4859,6 +4917,12 @@
     var cancel = panel.querySelector('#chat-cancel-reply');
     if (cancel) cancel.onclick = function () { renderTicketChat(ticket); };
     var form = panel.querySelector('#ticket-chat-form');
+    var start = panel.querySelector('#start-ticket-chat');
+    if (start) start.onclick = function () {
+      form.hidden = false;
+      start.hidden = true;
+      panel.querySelector('#chat-body').focus();
+    };
     if (form) form.onsubmit = async function (event) {
       event.preventDefault();
       var body = panel.querySelector('#chat-body').value.trim();
@@ -4866,10 +4930,12 @@
       var button = form.querySelector('[type=submit]');
       button.disabled = true;
       try {
-        var result = await sb.rpc('post_ticket_chat', {
-          p_ticket: ticket.id, p_recipient: panel.querySelector('#chat-recipient').value,
-          p_body: body, p_reply: requested ? requested.id : null
-        });
+        var params = { p_ticket: ticket.id, p_body: body, p_reply: requested ? requested.id : null };
+        if (state.v28) {
+          params.p_recipients = Array.from(form.querySelectorAll('[name="chat-participant"]:checked'), function (input) { return input.value; });
+          if (!params.p_recipients.length) { toast(t('ticketReader.choosePeople'), 'error'); return; }
+        } else params.p_recipient = panel.querySelector('#chat-recipient').value;
+        var result = await sb.rpc(state.v28 ? 'post_ticket_group_chat' : 'post_ticket_chat', params);
         if (result.error) throw result.error;
         await Promise.all([renderTicketChat(ticket), refreshCommunicationHeading(ticket)]);
       } catch (e) { apiError(e); }
@@ -4918,6 +4984,57 @@
     function known(email) {
       return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
     }
+    var readerMessages = new Map();
+    function messageBody(text, heading) {
+      return '<p class="muted">' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
+        (text.quoted ? '<details class="email-quote"><summary>' + esc(t('ui.mostra.testo.citato')) + '</summary>' +
+          '<div class="ticket-mail-body">' + esc(text.quoted) + '</div></details>' : '');
+    }
+    function readerHistory(message, includeSelected) {
+      var history = messages.filter(function (m) {
+        return m.thread_id === message.thread_id && (m.status === 'sent' || m.status === 'received') &&
+          (includeSelected || m.id !== message.id);
+      }).sort(function (a, b) { return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a)); });
+      if (!history.length) return '';
+      return '<details class="mail-reader-history" open><summary>' + esc(t('ticketReader.history')) +
+        ' (' + history.length + ')</summary><div class="mail-reader-scroll">' + history.map(function (m) {
+          var item = readerMessages.get(m.id);
+          return '<details class="ticket-mail-message"' + (m.id === message.id ? ' open' : '') + '><summary><strong>' +
+            esc(m.subject) + '</strong> · ' + esc(fmtDate(L.emailMessageTime(m))) + '</summary>' +
+            messageBody(item.text, item.heading) + item.timing + '</details>';
+        }).join('') + '</div></details>';
+    }
+    function openReader(message) {
+      var item = readerMessages.get(message.id);
+      var inbound = message.direction === 'inbound';
+      var unread = inbound && !seen.has(message.id);
+      openModal(message.subject, '<section class="mail-reader-selected">' +
+        '<small>' + esc(fmtDate(L.emailMessageTime(message))) + '</small>' + messageBody(item.text, item.heading) +
+        item.timing + '</section>' + readerHistory(message, false),
+        (inbound ? '<button class="btn" id="reader-read"' + (unread ? '' : ' disabled') + '>' +
+          esc(t(unread ? 'ticketReader.markRead' : 'ticketReader.read')) + '</button>' : '') +
+        (inbound || message.status === 'draft' ? '<button class="btn btn-primary" id="reader-reply">' +
+          esc(t(inbound ? 'ui.reply' : 'ui.edit.draft')) + '</button>' : ''), true);
+      var modal = document.querySelector('#m-back .modal');
+      modal.classList.add('mail-reader-modal');
+      startCommunicationClocks(modal);
+      var readButton = document.getElementById('reader-read');
+      if (readButton && unread) readButton.onclick = async function () {
+        readButton.disabled = true;
+        try {
+          var result = await sb.rpc('ack_ticket_communication', { p_ticket: ticket.id, p_email: [message.id], p_chat: [] });
+          if (result.error) throw result.error;
+          seen.add(message.id);
+          if (readButton.isConnected) readButton.textContent = t('ticketReader.read');
+          await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+        } catch (error) { apiError(error); readButton.disabled = false; }
+      };
+      var replyButton = document.getElementById('reader-reply');
+      if (replyButton) replyButton.onclick = function () {
+        openTicketMailComposer(ticket, inbound ? null : message, inbound ? message : null, false,
+          readerHistory(message, true), function () { if (panel.isConnected) openReader(message); }).catch(apiError);
+      };
+    }
     function messageHtml(m, replies, previousBodies) {
       var inbound = m.direction === 'inbound';
       var unread = state.v26 && inbound && !seen.has(m.id);
@@ -4936,6 +5053,17 @@
       var sender = inbound ? m.sender_name || m.sender_email : m.author_id ? displayName(m.author_id) : '';
       var identity = state.v26 ? ' · ' + esc(inbound ? t('ui.mailReceived') : m.status === 'sent' ? t('ui.mailSent') : t('ui.mailStatus.' + m.status)) +
         (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
+      readerMessages.set(m.id, { text: text, heading: heading, timing: timing });
+      if (state.v28) return '<article class="ticket-mail-message' + (unread ? ' communication-unread' : '') +
+        '"><button type="button" class="mail-reader-row" data-email-open="' + m.id + '"><strong>' + esc(m.subject) +
+        '</strong><span>' + identity.slice(3) + ' · ' + esc(fmtDate(at)) + '</span>' +
+        (unread ? '<span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>' : '') +
+        timing + '</button>' +
+        (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id + '">' +
+          esc(t('ui.registra.risposta.a.questa.email')) + '</button>' : '') +
+        (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
+          ? ' <button class="btn btn-sm" data-mail-contact="' + m.id + '">' + esc(t('ui.create.contact')) + '</button>' : '') +
+        '</article>';
       return '<details class="ticket-mail-message' + (unread ? ' communication-unread' : '') + '"><summary><strong>' +
         esc(m.subject) + '</strong>' + identity + ' · ' + esc(fmtDate(at)) +
         (unread ? (' <span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>') : '') + timing + '</summary>' +
@@ -4976,7 +5104,7 @@
         (count ? ' <span class="communication-badge">' + count + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') + '</summary>' +
         '<div class="mail-actions">' +
         (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
-        (count ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
+        (count && !state.v28 ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
         (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + ('">' + esc(t('ui.registra.risposta.ricevuta')) + '</button>') : '') +
         '</div>' + (renderEmailHistory(history) || ('<p class="muted">' + esc(t('ui.nessun.messaggio.nella.conversazione.principale')) + '</p>')) + '</details>';
     });
@@ -4987,6 +5115,12 @@
       ('<button class="btn" data-mail-action="received">' + esc(t('ui.record.incoming.email')) + '</button></div>') +
       (groups.join('') || renderEmailHistory(messages) || ('<p class="muted">' + esc(t('ui.no.email.on.this.ticket')) + '</p>'));
     if (state.v26) startCommunicationClocks(panel);
+    panel.querySelectorAll('[data-email-open]').forEach(function (button) {
+      button.onclick = function () {
+        var selected = messages.find(function (message) { return message.id === button.dataset.emailOpen; });
+        if (selected) openReader(selected);
+      };
+    });
     panel.querySelectorAll('[data-email-read]').forEach(function (button) {
       button.onclick = async function () {
         button.disabled = true;
@@ -5021,7 +5155,142 @@
     });
   }
 
-  async function openTicketMailComposer(ticket, draft, reply, notice) {
+  async function openTicketOverviewTimeline(ticket, events) {
+    var close = openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
+      '<div id="ticket-overview-timeline" aria-live="polite">' + esc(t('common.loading')) + '</div>', '', true);
+    var container = document.getElementById('ticket-overview-timeline');
+    try {
+      var results = await Promise.all([
+        sb.from('ticket_mail_threads').select('*').eq('ticket_id', ticket.id),
+        sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id).in('status', ['sent', 'received']).order('created_at'),
+        sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
+        sb.from('tickets').select('id,ticket_no,title,tracker,status,workflow_key,created_at,updated_at,resolved_at,closed_at')
+          .eq('parent_ticket_id', ticket.id).order('created_at')
+      ]);
+      var error = results.find(function (result) { return result.error; });
+      if (error) throw error.error;
+      var threads = results[0].data || [];
+      var mail = results[1].data || [];
+      var chat = results[2].data || [];
+      var children = results[3].data || [];
+      var read = mail.length ? await sb.from('ticket_mail_reads').select('message_id,acknowledged_at')
+        .eq('profile_id', state.profile.id).in('message_id', mail.map(function (m) { return m.id; })) : { data: [] };
+      if (read.error) throw read.error;
+      await resolveNames(mail.map(function (m) { return m.author_id; }).concat(chat.flatMap(function (m) {
+        return [m.author_id, m.recipient_id];
+      })).filter(Boolean));
+      if (!container.isConnected) return;
+
+      var milestones = [];
+      var now = new Date().toISOString();
+      var closeAt = ticket.closed_at || (ticket.status === 'closed' ? ticket.updated_at : null);
+      function add(at, label, lane) {
+        if (at && Number.isFinite(Date.parse(at))) milestones.push({ at: at, label: label, lane: lane });
+      }
+      add(ticket.created_at, t('detail.tl.created'), '');
+      add(L.responseStoppedAt(ticket), t('detail.tl.responded'), '');
+      add(ticket.visited_at, t('detail.tl.visited'), '');
+      add(ticket.resolved_at, t('detail.tl.resolved'), '');
+      add(closeAt, t('detail.tl.closed'), '');
+      (events || []).filter(function (event) { return event.kind === 'status' || event.kind === 'assigned'; })
+        .forEach(function (event) {
+          var label = event.kind === 'status' ? statusLabelPair(event.detail) :
+            event.detail && event.detail.indexOf('u:') === 0 ? displayName(event.detail.slice(2)) :
+            event.detail && event.detail.indexOf('g:') === 0 ? groupName(event.detail.slice(2)) : event.detail;
+          add(event.created_at, t(event.kind === 'status' ? 'detail.tl.status' : 'detail.tl.assigned') + ' · ' + (label || ''), '');
+        });
+
+      var emailSections = threads.map(function (thread) {
+        var messages = mail.filter(function (message) { return message.thread_id === thread.id; });
+        var responses = L.emailReplies(messages);
+        var name = t(thread.is_primary ? 'ui.conversazione.principale' : 'ui.conversazione.parallela');
+        if (messages.length) name += ' · ' + messages[0].subject;
+        return { name: name, rows: messages.map(function (message) {
+          var direction = t(message.direction === 'inbound' ? 'ui.mailReceived' : 'ui.mailSent');
+          var answer = responses.get(message.id);
+          var at = L.emailMessageTime(message);
+          var label = direction + ' · ' + message.subject;
+          add(at, label, name);
+          var recipient = message.direction === 'inbound'
+            ? answer && answer.author_id ? displayName(answer.author_id) + ' · ' + staffFunction(answer.author_function) : t('ui.team.assistenza')
+            : answer ? answer.sender_name || answer.sender_email : (message.recipients_to || []).join(', ');
+          if (recipient) label += ' → ' + recipient;
+          if (answer && answer.reply_to_message_id !== message.id) label += ' (' + t('ui.estimated') + ')';
+          var receipt = (read.data || []).find(function (r) { return r.message_id === message.id; });
+          if (receipt) add(receipt.acknowledged_at, t('ticketReader.read') + ' · ' + message.subject, name);
+          return { start: at, stop: answer ? L.emailMessageTime(answer) : null, label: label };
+        }) };
+      });
+      var replies = new Map();
+      var chatMilestones = new Set();
+      chat.forEach(function (row) {
+        if (row.reply_to_message_id && !replies.has(row.reply_to_message_id)) replies.set(row.reply_to_message_id, row);
+      });
+      var chatRows = chat.map(function (row) {
+        var reply = replies.get(row.id);
+        var author = displayName(row.author_id) + ' · ' + staffFunction(row.author_function);
+        var target = displayName(row.recipient_id) + ' · ' + staffFunction(row.recipient_function);
+        var batch = row.batch_id || row.id;
+        if (!chatMilestones.has(batch)) add(row.created_at, author, t('ui.chat.interna.62'));
+        chatMilestones.add(batch);
+        return { start: row.created_at, stop: reply && reply.created_at, label: author + ' → ' + target };
+      });
+      var childRows = children.map(function (child) {
+        var label = L.formatTicketNo(child.ticket_no) + ' · ' + trackerName(child.tracker) + ' · ' + child.title;
+        add(child.created_at, t('detail.tl.created') + ' · ' + label, t('ticketReader.subTickets'));
+        add(child.resolved_at, t('detail.tl.resolved') + ' · ' + label, t('ticketReader.subTickets'));
+        var childClose = child.closed_at || (child.status === 'closed' ? child.updated_at : null);
+        add(childClose, t('detail.tl.closed') + ' · ' + label, t('ticketReader.subTickets'));
+        return { start: child.created_at, stop: childClose, label: label,
+          link: '#/ticket/' + child.id, note: ticketStatusName(child.status, child.workflow_key) };
+      });
+      var sections = emailSections.concat([
+        { name: t('ui.chat.interna.62'), rows: chatRows },
+        { name: t('ticketReader.subTickets'), rows: childRows }
+      ]);
+      var min = Date.parse(ticket.created_at);
+      var max = closeAt ? Date.parse(closeAt) : Date.parse(now);
+      sections.forEach(function (section) {
+        section.rows.forEach(function (row) {
+          min = Math.min(min, Date.parse(row.start));
+          if (row.stop) max = Math.max(max, Date.parse(row.stop));
+          if (Date.parse(row.start) > max) max = Date.parse(now);
+        });
+      });
+      var range = Math.max(1, max - min);
+      function interval(row) {
+        var stop = row.stop || (closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
+        var offset = (Date.parse(row.start) - min) / range * 100;
+        var width = Math.max(0, Math.min(100 - offset, (Date.parse(stop) - Date.parse(row.start)) / range * 100));
+        var heading = row.link ? '<a href="' + row.link + '" data-timeline-ticket>' + esc(row.label) + '</a>' : esc(row.label);
+        return '<article class="ticket-overview-interval"><strong>' + heading + '</strong> · ' +
+          '<time>' + esc(L.elapsedHHMM(row.start, stop)) + '</time>' +
+          (row.note ? ' · ' + esc(row.note) : !row.stop ? ' · ' + esc(t('ticketReader.pending')) : '') +
+          '<small>' + esc(fmtDate(row.start)) + ' → ' + esc(fmtDate(stop)) + '</small>' +
+          '<span class="timeline-track" aria-hidden="true"><i style="inset-inline-start:' + offset + '%;width:' + width + '%"></i></span></article>';
+      }
+      milestones.sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });
+      container.innerHTML = '<div class="ticket-overview-summary"><strong>' +
+        esc(t('ticketReader.totalTime')) + ' · ' + esc(L.elapsedHHMM(ticket.created_at, closeAt, Date.parse(now))) +
+        '</strong><p>' + esc(fmtDate(ticket.created_at)) + ' → ' + esc(closeAt ? fmtDate(closeAt) : t('ticketReader.pending')) +
+        '</p><small>' + esc(t('ticketReader.overlap')) + '</small></div>' +
+        '<details class="ticket-overview-section" open><summary>' + esc(t('ticketReader.overview')) + '</summary>' +
+        '<ol class="ticket-overview-events">' + milestones.map(function (event) {
+          return '<li><time>' + esc(fmtDate(event.at)) + '</time> · ' + esc(event.label) +
+            (event.lane ? '<small>' + esc(event.lane) + '</small>' : '') + '</li>';
+        }).join('') + '</ol></details>' + sections.map(function (section) {
+          return '<details class="ticket-overview-section"><summary>' + esc(section.name) + ' (' + section.rows.length +
+            ')</summary>' + (section.rows.map(interval).join('') || '<p>—</p>') + '</details>';
+        }).join('');
+      container.querySelectorAll('[data-timeline-ticket]').forEach(function (link) {
+        link.addEventListener('click', close);
+      });
+    } catch (error) {
+      if (container.isConnected) container.textContent = translateRpcError(error.message);
+    }
+  }
+
+  async function openTicketMailComposer(ticket, draft, reply, notice, history, back) {
     var bcc = [];
     if (draft) {
       var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
@@ -5048,7 +5317,7 @@
           return address.toLowerCase() !== (reply.sender_email || '').toLowerCase();
         }).join(', ') : '') +
       ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
-      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea'),
+      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') + (history || ''),
       ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +
       ('<button class="btn btn-primary" id="mail-send">' + esc(t('ui.send.email')) + '</button>'), true);
     function field(key) { return document.getElementById('mail-' + key); }
@@ -5063,7 +5332,7 @@
         if (email && !list.includes(email)) field(key).value = list.concat(email).join(', ');
       };
     });
-    field('cancel').onclick = close;
+    field('cancel').onclick = function () { close(); if (back) back(); };
     var activeDraft = draft && draft.id;
     async function save(send) {
       var buttons = [field('draft'), field('send')];
@@ -5095,7 +5364,7 @@
           toast(sent.data.simulated ? t('ui.demo.email.simulated') : t('ui.email.accepted.by.the.mail.server'), 'ok');
         }
         close();
-        await renderTicketMail(ticket);
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
       } catch (e) { apiError(e); }
       finally { buttons.forEach(function (b) { b.disabled = false; }); }
     }
