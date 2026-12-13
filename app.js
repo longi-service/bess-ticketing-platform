@@ -1133,9 +1133,113 @@
     return true;
   }
 
+  // Background checks are read-only. Apply changes once the current editor is safe to replace.
+  var refreshBusy = false;
+  var refreshView = null;
+  var refreshStamp = null;
+  var refreshScopes = ['dashboard', 'tickets', 'tasks', 'detail', 'planning', 'calendar', 'sla-alerts'];
+  var editedViews = new WeakSet();
+  document.addEventListener('input', rememberDeskEdit);
+  document.addEventListener('change', rememberDeskEdit);
+
+  function rememberDeskEdit(event) {
+    var control = event.target;
+    if (!control.matches || !control.matches('input, textarea, select')) return;
+    if (control.closest('#ticket-chat-form, #comment-tabs, #task-mention') || control.id === 'comment-input') {
+      var view = control.closest('#view');
+      if (view) editedViews.add(view);
+    }
+  }
+
+  async function deskRefreshStamp(route) {
+    var queries = [];
+    if (route.name === 'detail') {
+      queries.push(
+        sb.from('tickets').select('*').eq('id', route.id).order('id'),
+        sb.from('tickets').select('id,status,updated_at,closed_at,title').eq('parent_ticket_id', route.id).order('id'),
+        sb.from('ticket_comments').select('id,body,is_internal,created_at').eq('ticket_id', route.id).order('id')
+      );
+      if (state.v24) queries.push(sb.from('ticket_mail_messages').select('id,ticket_id,status,subject,sent_at,body').eq('ticket_id', route.id).order('id'));
+      if (state.v26) queries.push(
+        sb.from('ticket_chat_messages').select('id,body,recipient_id,created_at').eq('ticket_id', route.id).order('id'),
+        sb.rpc('ticket_communication_updates', { p_tickets: [route.id] })
+      );
+    } else {
+      queries.push(baseTicketQuery('id,status,updated_at,title,assigned_to').order('updated_at', { ascending: false }).order('id').limit(500));
+    }
+    if (['planning', 'calendar'].includes(route.name)) {
+      queries.push(sb.from('shifts').select('*').order('day', { ascending: false }).order('id').limit(500));
+    }
+    if (state.v29 && (route.name === 'detail' || route.name === 'tasks')) {
+      var ids = [route.id];
+      if (route.name === 'detail' && state.v30) {
+        var family = await sb.rpc('ticket_task_family', { p_ticket: route.id });
+        if (family.error) throw family.error;
+        ids = Array.from(new Set(ids.concat((family.data || []).map(function (row) { return row.ticket_id; }))));
+        queries.push(family);
+      }
+      var taskQuery = sb.from('ticket_tasks').select('*').order('id');
+      var tasks = await (route.name === 'tasks' ? taskQuery.eq('assignee_id', state.profile.id) : taskQuery.in('ticket_id', ids));
+      if (tasks.error) throw tasks.error;
+      queries.push(tasks, { data: Array.from(await blockedTaskIds(tasks.data || [])).sort() });
+    }
+    var results = await Promise.all(queries);
+    var error = results.find(function (result) { return result.error; });
+    if (error) throw error.error;
+    return JSON.stringify(results.map(function (result) { return result.data; }));
+  }
+
+  async function refreshDesk() {
+    var view = document.getElementById('view');
+    if (refreshBusy || !view || !state.profile || document.hidden) return;
+    var route = currentRoute();
+    if (!refreshScopes.includes(route.name)) return;
+    refreshBusy = true;
+    try {
+      var stamp = await deskRefreshStamp(route);
+      if (!view.isConnected || view !== document.getElementById('view')) return;
+      if (view !== refreshView) { refreshView = view; refreshStamp = stamp; return; }
+      if (stamp === refreshStamp) return;
+
+      var timeline = document.getElementById('ticket-overview-timeline');
+      var active = document.activeElement;
+      if (timeline && timeline.refreshTimeline) {
+        if (timeline.refreshStamp !== stamp && await timeline.refreshTimeline()) timeline.refreshStamp = stamp;
+        return;
+      }
+      if (document.querySelector('#modal-root .modal, .sidebar-open') || editedViews.has(view) ||
+          (view.contains(active) && active.matches('input, textarea, select')) ||
+          view.querySelector('button[disabled]:focus')) return;
+
+      var y = window.scrollY;
+      var focusedWork = view.querySelector('.task-focused, .chat-timeline-focus');
+      var opened = Array.from(view.querySelectorAll('details[open]')).filter(function (item) {
+        return item.id || item.dataset.ticketThread;
+      }).map(function (item) { return { id: item.id, thread: item.dataset.ticketThread }; });
+      await render({ background: true });
+      opened.forEach(function (item) {
+        var detail = item.id ? document.getElementById(item.id) :
+          document.querySelector('[data-ticket-thread="' + CSS.escape(item.thread) + '"]');
+        if (detail && detail.tagName === 'DETAILS') detail.open = true;
+      });
+      if (focusedWork) {
+        var restored = document.getElementById(focusedWork.id);
+        if (restored) restored.classList.add(focusedWork.classList.contains('task-focused') ? 'task-focused' : 'chat-timeline-focus');
+      }
+      window.scrollTo(0, y);
+      refreshView = document.getElementById('view');
+      refreshStamp = stamp;
+    } catch (error) {
+      // Keep the current view on temporary network errors and retry on the next poll.
+    } finally { refreshBusy = false; }
+  }
+
+  setInterval(refreshDesk, 5000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshDesk(); });
+
   window.addEventListener('hashchange', render);
 
-  async function render() {
+  async function render(options) {
     var route = currentRoute();
     if (KEY_MISSING || CDN_MISSING) { viewLogin(true); return; }
     if (route.name === 'login') {
@@ -1149,7 +1253,7 @@
     try {
       if (route.name === 'dashboard') await viewDashboard(view);
       else if (route.name === 'tickets') await viewTicketList(view);
-      else if (route.name === 'detail') await viewTicketDetail(view, route.id, route.target, route.item);
+      else if (route.name === 'detail') await viewTicketDetail(view, route.id, options && options.background ? null : route.target, options && options.background ? null : route.item);
       else if (route.name === 'tasks') await viewMyTasks(view);
       else if (route.name === 'new') viewNewTicket(view);
       else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
@@ -1182,6 +1286,8 @@
     } catch (e) {
       view.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
+    if (!(options && options.background)) refreshDesk();
+
   }
 
   /* ------------------------------- shell -------------------------------- */
@@ -5160,6 +5266,8 @@
         } else params.p_recipient = panel.querySelector('#chat-recipient').value;
         var result = await sb.rpc(state.v28 ? 'post_ticket_group_chat' : 'post_ticket_chat', params);
         if (result.error) throw result.error;
+        var mainView = panel.closest('#view');
+        if (mainView && !mainView.querySelector('#comment-input')?.value.trim()) editedViews.delete(mainView);
         await Promise.all([renderTicketChat(ticket), refreshCommunicationHeading(ticket)]);
       } catch (e) { apiError(e); }
       finally { button.disabled = false; }
@@ -5384,10 +5492,18 @@
     });
   }
 
-  async function openTicketOverviewTimeline(ticket, events) {
-    openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
+  async function openTicketOverviewTimeline(ticket, events, existing) {
+    if (!existing) openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
       '<div id="ticket-overview-timeline" aria-live="polite">' + esc(t('common.loading')) + '</div>', '', true);
-    var container = document.getElementById('ticket-overview-timeline');
+    var container = existing || document.getElementById('ticket-overview-timeline');
+    container.refreshTimeline = async function () {
+      var latest = await Promise.all([
+        sb.from('tickets').select('*').eq('id', ticket.id).single(),
+        state.v82 ? sb.from('ticket_events').select('*').eq('ticket_id', ticket.id).order('created_at') : { data: [] }
+      ]);
+      if (latest[0].error || latest[1].error || !container.isConnected) return false;
+      return openTicketOverviewTimeline(latest[0].data, latest[1].data, container);
+    };
     try {
       var results = await Promise.all([
         sb.from('ticket_mail_threads').select('*').eq('ticket_id', ticket.id),
@@ -5567,6 +5683,14 @@
             }).join('') + '</div></div>';
         }).join('') + '</div>';
       milestones.sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });
+      var modal = container.closest('.modal');
+      var focused = document.activeElement;
+      var focusLane = container.contains(focused) && focused.dataset.timelineLane;
+      var focusLink = container.contains(focused) && focused.getAttribute('href');
+      var scroll = modal.scrollTop;
+      var expanded = new Set(Array.from(container.querySelectorAll('details[open]'), function (item) {
+        return item.querySelector('summary').textContent.replace(/ \(\d+\)$/, '');
+      }));
       container.innerHTML = '<div class="ticket-overview-summary"><strong>' +
         esc(t('ticketReader.totalTime')) + ' · ' + esc(L.elapsedHHMM(ticket.created_at, closeAt, Date.parse(now))) +
         '</strong><p>' + esc(fmtDate(ticket.created_at)) + ' → ' + esc(closeAt ? fmtDate(closeAt) : t('ticketReader.pending')) +
@@ -5579,6 +5703,17 @@
           return '<details id="timeline-lane-' + index + '" class="ticket-overview-section ' + section.tone + '"><summary>' + esc(section.name) + ' (' + section.rows.length +
             ')</summary>' + (section.rows.map(interval).join('') || '<p>—</p>') + '</details>';
         }).join('');
+      if (existing) {
+        container.querySelectorAll('details').forEach(function (item) {
+          item.open = expanded.has(item.querySelector('summary').textContent.replace(/ \(\d+\)$/, ''));
+        });
+        modal.scrollTop = scroll;
+        var replacement = focusLane ? container.querySelector('[data-timeline-lane="' + CSS.escape(focusLane) + '"]') :
+          focusLink && Array.from(container.querySelectorAll('a')).find(function (link) {
+            return link.getAttribute('href') === focusLink;
+          });
+        if (replacement) replacement.focus({ preventScroll: true });
+      }
       container.querySelectorAll('[data-timeline-lane]').forEach(function (button) {
         button.onclick = function () {
           var section = document.getElementById('timeline-lane-' + button.dataset.timelineLane);
@@ -5588,8 +5723,9 @@
           section.scrollIntoView({ block: 'nearest' });
         };
       });
+      return true;
     } catch (error) {
-      if (container.isConnected) container.textContent = translateRpcError(error.message);
+      if (container.isConnected && !existing) container.textContent = translateRpcError(error.message);
     }
   }
 
