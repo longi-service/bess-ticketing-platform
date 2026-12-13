@@ -472,6 +472,13 @@
       var operationsProbe = await sb.from('ticket_mail_messages').select('id', { head: true });
       state.v24 = !operationsProbe.error;
     } catch (e) {}
+    state.v25 = false;
+    if (state.v24) {
+      try {
+        var threadProbe = await sb.from('ticket_mail_threads').select('id', { head: true });
+        state.v25 = !threadProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -728,6 +735,7 @@
    *  columns/selectOpts are passed straight to .select() (default '*'). */
   function baseTicketQuery(columns, selectOpts) {
     var q = sb.from('tickets').select(columns || '*', selectOpts);
+    if (state.v25) q = q.is('mail_merged_into', null);
     var p = state.profile, role = p.role, me = p.id;
     if (role === 'admin' || role === 'dispatcher') { /* no extra filter */ }
     else if (role === 'pm') {
@@ -2464,6 +2472,12 @@
       return;
     }
     var ticket = tr.data;
+    if (ticket.mail_merged_into) {
+      view.innerHTML = '<div class="card"><p>Ingresso ' + esc(L.formatTicketNo(ticket.ticket_no)) +
+        ' archiviato. La conversazione è disponibile nel ticket di destinazione.</p>' +
+        '<a class="btn btn-primary" href="#/ticket/' + esc(ticket.mail_merged_into) + '">Apri ticket di destinazione</a></div>';
+      return;
+    }
     // Client-side visibility check mirrors the contract (RLS already filtered).
     if (!L.canViewTicket(ticket, state.profile)) {
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
@@ -2507,6 +2521,8 @@
     var canUpload = L.canUploadPhoto(ticket, p);
     var ticketSite = state.sites.find(function (site) { return site.id === ticket.site_id; });
     var canRoute = state.v15 && ticket.status === 'open' && L.can('ticket.edit.core', role);
+    var canTriageEmail = state.v25 && canRoute && inboxTicket && ticket.intake_channel === 'email' &&
+      ['admin', 'dispatcher'].includes(role);
     var canTakeCharge = state.v15 && !L.responseStoppedAt(ticket) && ticketSite && !ticketSite.is_inbox &&
       !['resolved', 'closed'].includes(ticket.status) &&
       ((ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)) || L.can('ticket.edit.core', role));
@@ -2548,7 +2564,8 @@
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
-      (canRoute ? '<button class="btn btn-sm" id="route-ticket">Route to project</button> ' : '') +
+      (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
+        (canTriageEmail ? 'Smista email' : 'Route to project') + '</button> ' : '') +
       (canTakeCharge ? '<button class="btn btn-primary btn-sm" id="take-charge">Take charge</button>' : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
@@ -2733,7 +2750,10 @@
         }, 1000);
       }
     }
-    if (canRoute) document.getElementById('route-ticket').onclick = function () { openTicketRouting(ticket); };
+    if (canRoute) document.getElementById('route-ticket').onclick = function () {
+      if (canTriageEmail) openInboxEmailTriage(ticket);
+      else openTicketRouting(ticket);
+    };
     if (canTakeCharge) document.getElementById('take-charge').onclick = async function () {
       this.disabled = true;
       try {
@@ -4654,47 +4674,74 @@
       panel.remove();
       return;
     }
-    var result = await sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id)
-      .order('created_at', { ascending: false });
-    if (result.error) { panel.textContent = result.error.message; return; }
-    var messages = result.data || [];
+    var openThreads = new Set(Array.from(panel.querySelectorAll('[data-ticket-thread][open]'), function (thread) {
+      return thread.dataset.ticketThread;
+    }));
+    var hasThreadView = Boolean(panel.querySelector('[data-ticket-thread]'));
+    var results = await Promise.all([
+      sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id).order('created_at', { ascending: false }),
+      state.v25 ? sb.from('ticket_mail_threads').select('*').eq('ticket_id', ticket.id)
+        .order('is_primary', { ascending: false }).order('id') : { data: [] }
+    ]);
+    var error = results[0].error || results[1].error;
+    if (error) { panel.textContent = error.message; return; }
+    var messages = results[0].data || [];
+    var threads = results[1].data || [];
     function known(email) {
       return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
     }
-    panel.innerHTML = '<h2>Ticket email</h2><div class="mail-actions">' +
-      '<button class="btn btn-primary" data-mail-action="compose">Compose email</button>' +
+    function messageHtml(m) {
+      var inbound = m.direction === 'inbound';
+      var heading = inbound ? 'From ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
+        'To ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
+      return '<details class="ticket-mail-message"><summary><strong>' + esc(m.subject) + '</strong> · ' +
+        esc(m.status) + ' · ' + esc(fmtDate(m.created_at)) + '</summary><p>' + esc(heading) +
+        '</p><div class="ticket-mail-body">' + esc(m.body) + '</div><div class="mail-actions">' +
+        (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + '">Edit draft</button>' : '') +
+        (inbound ? '<button class="btn" data-mail-reply="' + m.id + '">Reply</button>' : '') +
+        (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
+          ? '<button class="btn" data-mail-contact="' + m.id + '">Create contact</button>' : '') + '</div></details>';
+    }
+    var groups = threads.map(function (thread) {
+      var history = messages.filter(function (message) { return message.thread_id === thread.id; });
+      var firstEmail = history.slice().reverse().find(function (m) { return m.direction === 'inbound'; });
+      var label = firstEmail ? firstEmail.subject : history.length ? history[history.length - 1].subject : '';
+      var reply = history.find(function (message) { return message.direction === 'inbound'; });
+      var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary;
+      return '<details class="ticket-mail-thread" data-ticket-thread="' + thread.id + '"' +
+        (expanded ? ' open' : '') + '><summary><strong>' +
+        (thread.is_primary ? 'Conversazione principale' : 'Conversazione parallela') + '</strong>' +
+        (label ? ' · ' + esc(label) : '') + (firstEmail ? ' · ' + esc(firstEmail.sender_name || firstEmail.sender_email) : '') +
+        ' · ' + history.length + (history.length === 1 ? ' messaggio' : ' messaggi') + '</summary>' +
+        (!thread.is_primary && reply ? '<div class="mail-actions"><button class="btn" data-mail-notice="' + reply.id +
+          '">Comunica il numero del ticket</button></div>' : '') +
+        (history.map(messageHtml).join('') || '<p class="muted">Nessun messaggio nella conversazione principale.</p>') + '</details>';
+    });
+    var secondary = threads.filter(function (thread) { return !thread.is_primary; }).length;
+    panel.innerHTML = '<h2>Ticket email</h2>' +
+      (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' conversazione parallela' : ' conversazioni parallele') + '</p>' : '') +
+      '<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">Compose email</button>' +
       '<button class="btn" data-mail-action="received">Record incoming email</button></div>' +
-      (messages.map(function (m) {
-        var inbound = m.direction === 'inbound';
-        var heading = inbound ? 'From ' + [m.sender_name, m.sender_email].filter(Boolean).join(' · ') :
-          'To ' + m.recipients_to.join(', ') + (m.recipients_cc.length ? ' · CC ' + m.recipients_cc.join(', ') : '');
-        return '<details class="ticket-mail-message"><summary><strong>' + esc(m.subject) + '</strong> · ' +
-          esc(m.status) + ' · ' + esc(fmtDate(m.created_at)) + '</summary><p>' + esc(heading) +
-          '</p><div class="ticket-mail-body">' + esc(m.body) + '</div><div class="mail-actions">' +
-          (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + '">Edit draft</button>' : '') +
-          (inbound ? '<button class="btn" data-mail-reply="' + m.id + '">Reply</button>' : '') +
-          (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
-            ? '<button class="btn" data-mail-contact="' + m.id + '">Create contact</button>' : '') + '</div></details>';
-      }).join('') || '<p class="muted">No email on this ticket.</p>');
+      (groups.join('') || messages.map(messageHtml).join('') || '<p class="muted">No email on this ticket.</p>');
     panel.querySelector('[data-mail-action="compose"]').onclick = function () { openTicketMailComposer(ticket); };
     panel.querySelector('[data-mail-action="received"]').onclick = function () { openTicketMailReceipt(ticket); };
-    panel.querySelectorAll('[data-mail-draft],[data-mail-reply],[data-mail-contact]').forEach(function (button) {
+    panel.querySelectorAll('[data-mail-draft],[data-mail-reply],[data-mail-contact],[data-mail-notice]').forEach(function (button) {
       button.onclick = function () {
         var message = messages.find(function (m) {
-          return m.id === (button.dataset.mailDraft || button.dataset.mailReply || button.dataset.mailContact);
+          return m.id === (button.dataset.mailDraft || button.dataset.mailReply || button.dataset.mailContact || button.dataset.mailNotice);
         });
         if (button.dataset.mailContact) {
           openContactModal({ first_name: message.sender_name || message.sender_email.split('@')[0], email: message.sender_email },
             async function () { await loadReferenceData(); await renderTicketMail(ticket); });
         } else {
-          openTicketMailComposer(ticket, button.dataset.mailDraft ? message : null, button.dataset.mailReply ? message : null)
+          openTicketMailComposer(ticket, button.dataset.mailDraft ? message : null, (button.dataset.mailReply || button.dataset.mailNotice) ? message : null, Boolean(button.dataset.mailNotice))
             .catch(apiError);
         }
       };
     });
   }
 
-  async function openTicketMailComposer(ticket, draft, reply) {
+  async function openTicketMailComposer(ticket, draft, reply, notice) {
     var bcc = [];
     if (draft) {
       var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
@@ -4706,6 +4753,9 @@
       options[c.email] = [c.first_name, c.last_name, c.email].filter(Boolean).join(' ');
     });
     var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
+    var noticeBody = notice ? 'Buongiorno, abbiamo associato questa segnalazione al ticket ' +
+      L.formatTicketNo(ticket.ticket_no) + '. Proseguiremo gli aggiornamenti nella conversazione principale di quel ticket. ' +
+      'Vi chiediamo di utilizzare quel riferimento per eventuali aggiornamenti. Grazie.' : '';
     var close = openModal('Compose ticket email',
       '<div class="field"><label for="mail-address-book">Address book</label><select id="mail-address-book">' +
       selectOptions(options, '') + '</select></div><div class="mail-actions">' +
@@ -4713,9 +4763,12 @@
         return '<button class="btn" data-mail-add="' + kind.toLowerCase() + '">Add to ' + kind + '</button>';
       }).join('') + '</div>' +
       ticketMailField('mail-to', 'To', draft ? draft.recipients_to.join(', ') : reply && reply.sender_email) +
-      ticketMailField('mail-cc', 'CC', draft && draft.recipients_cc.join(', ')) +
+      ticketMailField('mail-cc', 'CC', draft ? draft.recipients_cc.join(', ') : notice && reply
+        ? (reply.recipients_cc || []).filter(function (address) {
+          return address.toLowerCase() !== (reply.sender_email || '').toLowerCase();
+        }).join(', ') : '') +
       ticketMailField('mail-bcc', 'BCC', bcc.join(', ')) +
-      ticketMailField('mail-subject', 'Subject', subject) + ticketMailField('mail-body', 'Message', draft && draft.body, 'textarea'),
+      ticketMailField('mail-subject', 'Subject', subject) + ticketMailField('mail-body', 'Message', draft ? draft.body : noticeBody, 'textarea'),
       '<button class="btn" id="mail-cancel">Cancel</button><button class="btn" id="mail-draft">Save draft</button>' +
       '<button class="btn btn-primary" id="mail-send">Send email</button>', true);
     function field(key) { return document.getElementById('mail-' + key); }
@@ -5362,6 +5415,82 @@
     return '<div class="field"><label for="' + prefix + '-zone">Zone</label><select id="' + prefix + '-zone"></select></div>' +
       '<div class="field"><label for="' + prefix + '-segment">Category</label><select id="' + prefix + '-segment">' +
       selectOptions({ '': 'Select category', ci: 'C&I (AIO)', utility: 'Utility' }, '') + '</select></div>';
+  }
+
+  function openInboxEmailTriage(ticket) {
+    var close = openModal('Smista email in INBOX',
+      '<div class="field"><label for="inbox-mail-action">Azione</label><select id="inbox-mail-action">' +
+      '<option value="">Scegli un’azione</option>' +
+      '<option value="merge">Collega la conversazione a un ticket esistente</option>' +
+      '<option value="subticket">Crea un sottoticket collegato</option>' +
+      '<option value="new">Apri un ticket indipendente</option></select></div>' +
+      '<p id="inbox-mail-hint" class="muted"></p><fieldset id="inbox-mail-target-wrap" hidden>' +
+      '<form id="inbox-mail-search" class="field"><label for="inbox-mail-query">Cerca per numero o titolo</label>' +
+      '<div class="mail-actions"><input id="inbox-mail-query" maxlength="160" placeholder="Numero o titolo">' +
+      '<button class="btn" type="submit">Cerca</button></div></form>' +
+      '<div class="field"><label for="inbox-mail-target">Ticket esistente</label><select id="inbox-mail-target"></select></div></fieldset>',
+      '<button class="btn" id="inbox-mail-cancel">Annulla</button>' +
+      '<button class="btn btn-primary" id="inbox-mail-confirm" disabled>Continua</button>', true);
+    var action = document.getElementById('inbox-mail-action');
+    var target = document.getElementById('inbox-mail-target');
+    var confirm = document.getElementById('inbox-mail-confirm');
+    var targetWrap = document.getElementById('inbox-mail-target-wrap');
+    var pending = 0;
+    async function search() {
+      var request = ++pending;
+      target.replaceChildren(new Option('Ricerca in corso…', ''));
+      confirm.disabled = true;
+      var term = document.getElementById('inbox-mail-query').value.trim();
+      var ids = state.sites.filter(function (s) { return !s.is_inbox; }).map(function (s) { return s.id; });
+      if (!ids.length) { target.replaceChildren(new Option('Nessun ticket disponibile', '')); return; }
+      var query = baseTicketQuery('id,ticket_no,title,site_id').in('site_id', ids)
+        .not('status', 'in', '(closed,resolved)').order('updated_at', { ascending: false }).limit(50);
+      var number = term.match(/^(?:t-?)?0*(\d+)$/i);
+      if (number) query = query.eq('ticket_no', Number(number[1]));
+      else if (term) query = query.ilike('title', '%' + term.replace(/[\\%_*]/g, '') + '%');
+      try {
+        var result = await query;
+        if (request !== pending || !target.isConnected) return;
+        if (result.error) throw result.error;
+        target.replaceChildren(new Option(result.data.length ? 'Seleziona un ticket' : 'Nessun ticket trovato', ''));
+        result.data.forEach(function (item) {
+          target.add(new Option(L.formatTicketNo(item.ticket_no) + ' · ' + item.title + ' · ' + siteShort(item.site_id), item.id));
+        });
+      } catch (e) { apiError(e); }
+    }
+    action.onchange = function () {
+      ++pending;
+      targetWrap.hidden = !action.value || action.value === 'new';
+      confirm.disabled = action.value !== 'new';
+      document.getElementById('inbox-mail-hint').textContent = {
+        merge: 'La conversazione resterà separata nel ticket scelto. L’ingresso sarà rimosso dalla coda.',
+        subticket: 'L’ingresso mantiene il proprio numero e diventa un sottoticket del ticket scelto.',
+        new: 'Scegli l’impianto di destinazione per lavorare su questo ticket con un numero autonomo.'
+      }[action.value] || '';
+      if (!targetWrap.hidden) search();
+    };
+    target.onchange = function () { confirm.disabled = !target.value; };
+    document.getElementById('inbox-mail-search').onsubmit = function (e) { e.preventDefault(); search(); };
+    document.getElementById('inbox-mail-cancel').onclick = close;
+    confirm.onclick = async function () {
+      if (action.value === 'new') { close(); openTicketRouting(ticket); return; }
+      if (!target.value) return;
+      var selectedAction = action.value;
+      confirm.disabled = true;
+      action.disabled = true;
+      targetWrap.disabled = true;
+      try {
+        var result = await sb.rpc('triage_inbox_email', {
+          p_ticket_id: ticket.id, p_target_id: target.value, p_action: selectedAction
+        });
+        if (result.error) throw result.error;
+        close();
+        toast(selectedAction === 'merge' ? 'Conversazione collegata' : 'Sottoticket collegato', 'ok');
+        if (result.data === ticket.id) render();
+        else nav('#/ticket/' + result.data);
+      } catch (e) { apiError(e); }
+      finally { confirm.disabled = !target.value; action.disabled = false; targetWrap.disabled = false; }
+    };
   }
 
   function openTicketRouting(ticket) {

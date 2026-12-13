@@ -955,3 +955,14 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 }
 .ticket-mail-message summary { cursor: pointer; }
 .ticket-mail-body { white-space: pre-wrap; }
+
+.ticket-mail-thread {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  padding: 10px;
+}
+.ticket-mail-thread > summary { cursor: pointer; }
+#inbox-mail-target-wrap { border: 0; min-width: 0; padding: 0; }
+#inbox-mail-search input { flex: 1 1 180px; }
