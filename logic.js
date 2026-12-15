@@ -298,20 +298,18 @@
    */
   function canViewTicket(ticket, user) {
     if (!ticket || !user || !user.id) return false;
-    /* v9.4.2 (2026-12-15, Manolo request): engineer + tech_manager see
-       every ticket, like admin/dispatcher. Mirrors ticket_visible() RLS
-       (migration_20261215_engineer_ticket_visibility.sql). Update rights
-       are unchanged — v2_tickets_update still limits edits to
-       creator/assignee. */
+    /* v9.4.2/v9.4.3 (2026-12-15, Manolo request + user decision):
+       every internal role (admin/dispatcher/pm/engineer/tech_manager)
+       sees every ticket. Mirrors ticket_visible() RLS
+       (migration_20261215_engineer_ticket_visibility.sql). Customers
+       still see only their own. Update rights are unchanged —
+       v2_tickets_update still limits edits to creator/assignee
+       (pm: own-created only). */
     if (user.role === 'admin' || user.role === 'dispatcher' ||
-        user.role === 'engineer' || user.role === 'tech_manager') return true;
+        user.role === 'pm' || user.role === 'engineer' ||
+        user.role === 'tech_manager') return true;
     if (ticket.created_by === user.id) return true;
     if (ticket.assigned_to === user.id) return true;
-    if (user.role === 'pm') {
-      var scope = user.project_scope || [];
-      if (scope.length === 0) return true;
-      return ticket.site_id != null && scope.indexOf(ticket.site_id) !== -1;
-    }
     return false;
   }
 
@@ -324,12 +322,8 @@
     if (ticket.created_by === user.id) return 'creator';
     if (ticket.assigned_to === user.id) return 'assignee';
     if (user.role === 'admin' || user.role === 'dispatcher' ||
-        user.role === 'engineer' || user.role === 'tech_manager') return 'role';
-    if (user.role === 'pm') {
-      var scope = user.project_scope || [];
-      if (scope.length === 0) return 'scope';
-      if (ticket.site_id != null && scope.indexOf(ticket.site_id) !== -1) return 'scope';
-    }
+        user.role === 'pm' || user.role === 'engineer' ||
+        user.role === 'tech_manager') return 'role';
     return null;
   }
 

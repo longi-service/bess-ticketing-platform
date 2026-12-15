@@ -262,11 +262,11 @@ ok('engineer sees own-created ticket (created_by=self rule)',
    L.canViewTicket(TK('e', null, 'siteB'), eng) === true);
 ok('pm empty scope sees all', L.canViewTicket(t2, pmAll) === true);
 ok('pm scoped sees ticket at in-scope site', L.canViewTicket(t1, pmScope) === true);
-ok('pm scoped blocked at out-of-scope site', L.canViewTicket(t2, pmScope) === false);
+ok('pm scoped sees out-of-scope site too (v9.4.3)', L.canViewTicket(t2, pmScope) === true);
 ok('pm scoped sees own-created ticket even out of scope (creator rule)',
    L.canViewTicket(t4, pmScope) === true);
-ok('pm scoped: ticket with null site_id NOT visible via scope',
-   L.canViewTicket(tNoSite, pmScope) === false);
+ok('pm scoped: null-site ticket visible (v9.4.3)',
+   L.canViewTicket(tNoSite, pmScope) === true);
 ok('pm scoped: null-site ticket visible to creator', L.canViewTicket(tNoSite, cust1) === true);
 ok('null ticket → false', L.canViewTicket(null, admin) === false);
 ok('null user → false', L.canViewTicket(t1, null) === false);
@@ -277,7 +277,7 @@ eq('visibilityReason admin → role', L.visibilityReason(t2, admin), 'role');
 eq('visibilityReason creator → creator', L.visibilityReason(t1, cust1), 'creator');
 eq('visibilityReason assignee → assignee', L.visibilityReason(t3, eng), 'assignee');
 eq('visibilityReason engineer other ticket → role', L.visibilityReason(t2, eng), 'role');
-eq('visibilityReason pm scope → scope', L.visibilityReason(t1, pmScope), 'scope');
+eq('visibilityReason pm → role', L.visibilityReason(t1, pmScope), 'role');
 ok('visibilityReason denied → null', L.visibilityReason(t2, cust1) === null);
 
 // canUploadPhoto — contract §7: view + (creator|assignee|dispatcher|admin)

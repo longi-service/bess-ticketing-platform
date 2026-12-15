@@ -4,10 +4,11 @@
 -- can see some specific tickets."
 -- Baseline measured 2026-12-15 (simulated sessions): Hassan (engineer)
 -- saw 4 of 11 tickets, Ioannis (tech_manager) saw 6 of 11.
+-- User decision same day: PM included — every internal role sees every
+-- ticket; only customers stay isolated to their own.
 --
 -- Changes:
---   1. ticket_visible(): engineer + tech_manager can view every ticket,
---      like admin/dispatcher. The SELECT/INSERT policies on
+--   1. ticket_visible(): admin/dispatcher/pm/engineer/tech_manager can
 --      ticket_comments, ticket_attachments, ticket_events,
 --      ticket_watchers, ticket_contacts, ticket_links and
 --      part_transactions reference ticket_visible(), so they follow
@@ -22,12 +23,13 @@
 --     still only modify tickets they created or are assigned to.
 --   - Customer isolation: customers still see only their own tickets,
 --     and only their own profile.
---   - PM visibility: still limited by project_scope.
+--   - PM project_scope still governs site/warehouse dropdowns and
+--     transfer scope; it no longer limits ticket visibility.
 --   - Insert/delete policies.
 --
--- Frontend counterpart: v9.4.2 (logic.js canViewTicket/visibilityReason,
--- app.js baseTicketQuery). Either side can go first; RLS is the real
--- filter, so nothing breaks in between.
+-- Frontend counterpart: v9.4.2 + v9.4.3 (logic.js canViewTicket/
+-- visibilityReason, app.js baseTicketQuery). Either side can go first;
+-- RLS is the real filter, so nothing breaks in between.
 -- Run in the Supabase SQL Editor. Idempotent.
 
 CREATE OR REPLACE FUNCTION public.ticket_visible(tid uuid)
@@ -44,16 +46,9 @@ AS $function$
   SELECT COALESCE((SELECT is_active FROM me), false)
      AND EXISTS (SELECT 1 FROM t)
      AND (
-       (SELECT role FROM me) IN ('admin', 'dispatcher', 'engineer', 'tech_manager')
+       (SELECT role FROM me) IN ('admin', 'dispatcher', 'pm', 'engineer', 'tech_manager')
        OR (SELECT created_by FROM t) = auth.uid()
        OR (SELECT assigned_to FROM t) = auth.uid()
-       OR (
-         (SELECT role FROM me) = 'pm'
-         AND (
-           public.my_scope() = '{}'::uuid[]
-           OR (SELECT site_id FROM t) = ANY (public.my_scope())
-         )
-       )
      )
 $function$;
 
@@ -75,4 +70,5 @@ CREATE POLICY v1_profiles_select ON public.profiles
 --   set local role authenticated;
 --   select count(*) as hassan_visible from public.tickets;   -- was 4
 --   rollback;
--- Same with Ioannis cfdb0edf-046a-4731-9f9b-f74c66c8910f (was 6).
+-- Same with Ioannis cfdb0edf-046a-4731-9f9b-f74c66c8910f (was 6) and
+-- Guan Xin (pm) 723ffbca-41cd-468d-8b29-ba6b7410d83f.
