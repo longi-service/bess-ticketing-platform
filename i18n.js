@@ -144,6 +144,8 @@
 
     /* Ticket list */
     'list.title': 'Tickets',
+    'list.mobileFilters': 'Filters',
+    'list.mobileSort': 'Sort by',
     'list.filter.status': 'Status',
     'list.filter.priority': 'Priority',
     'list.filter.source': 'Source',
@@ -1195,6 +1197,8 @@
 
     /* Ticket list */
     'list.title': '工单列表',
+    'list.mobileFilters': '筛选',
+    'list.mobileSort': '排序方式',
     'list.filter.status': '状态',
     'list.filter.priority': '优先级',
     'list.filter.source': '来源',

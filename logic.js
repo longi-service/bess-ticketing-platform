@@ -26,7 +26,7 @@
   var STATUSES = ['open', 'assigned', 'in_progress', 'pending', 'pending_customer', 'resolved', 'closed'];
   var PRIORITIES = ['low', 'medium', 'high', 'urgent'];
   var SOURCES = ['customer_feedback', 'internal_discovery', 'pm_logged'];
-  var LANGUAGES = ['en', 'zh'];
+  var LANGUAGES = ['en', 'it', 'fr', 'de', 'es', 'pt', 'zh'];
   var TERMINAL_STATUSES = ['resolved', 'closed'];
 
   /** Warning threshold: SLA clock shows "warning" when < 2h remain. */
@@ -243,13 +243,106 @@
   /**
    * ticketSla(ticket, now) → per-clock states for the three independent
    * SLA clocks. Clock stoppers per contract:
-   *   response → ticket.responded_at (first PUBLIC comment)
+   *   response → take-charge for new tickets, first public reply for legacy tickets
    *   onsite   → ticket.visited_at   (actual on-site time)
    *   resolution → ticket.resolved_at (set by the app on resolve)
    */
+  function responseStoppedAt(ticket) {
+    return ticket.taken_in_charge_at || (ticket.first_notified_at ? null : ticket.responded_at);
+  }
+
+  function elapsedHHMM(start, stop, now) {
+    var end = stop ? Date.parse(stop) : now == null ? Date.now() : Number(now);
+    var minutes = Math.floor(Math.max(0, end - Date.parse(start)) / 60000);
+    if (!Number.isFinite(minutes)) return '—';
+    return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+  }
+
+  function splitEmailQuote(value, previousBodies) {
+    var original = String(value || '');
+    var lines = original.replace(/\r\n?/g, '\n').split('\n');
+    var earlierQuote = /^\s*>/.test(lines[0]);
+    var hasContent = Boolean(lines[0].trim()) && !earlierQuote;
+    for (var i = 1; i < lines.length; i++) {
+      var line = lines[i].trim();
+      var isQuotedLine = /^>/.test(line);
+      var headers = lines.slice(i, i + 9).filter(function (item) {
+        return /^(from|da|sent|inviato|to|a|subject|oggetto|date|data):\s*\S/i.test(item.trim());
+      });
+      var attribution = lines.slice(i, i + 3).map(function (item) { return item.trim(); }).join(' ');
+      var replyMarker = attribution.match(/^(?:on\s+.+?\bwrote:|il\s+.+?\bha scritto:)/i);
+      var endsAt = i;
+      if (replyMarker) {
+        while (endsAt < i + 2 && !/wrote:\s*$|ha scritto:\s*$/i.test(lines[endsAt].trim())) endsAt++;
+      }
+      var separator = /^[-_ ]*(original message|messaggio originale)[-_ :]*$/i.test(line);
+      if (hasContent && (headers.length >= 3 || separator ||
+          (!earlierQuote && (replyMarker || isQuotedLine) &&
+           lines.slice(replyMarker ? endsAt + 1 : i).some(function (item) { return /^\s*>/.test(item); }) &&
+           lines.slice(replyMarker ? endsAt + 1 : i).every(function (item) { return !item.trim() || /^\s*>/.test(item); })))) {
+        return { body: lines.slice(0, i).join('\n').trimEnd(), quoted: lines.slice(i).join('\n') };
+      }
+      earlierQuote = earlierQuote || isQuotedLine;
+      hasContent = hasContent || (Boolean(line) && !isQuotedLine);
+    }
+    var normalized = lines.join('\n').trimEnd();
+    var match = (previousBodies || []).map(function (body) { return String(body).replace(/\r\n?/g, '\n').trim(); })
+      .filter(function (body) { return body.length >= 30 && normalized.endsWith('\n\n' + body); })
+      .sort(function (a, b) { return b.length - a.length; })[0];
+    return match ? { body: normalized.slice(0, -match.length).trimEnd(), quoted: match } :
+      { body: original, quoted: '' };
+  }
+
+  function emailReplyRecipients(message, ownAddresses) {
+    var normalize = function (address) { return String(address || '').trim().toLowerCase(); };
+    var used = new Set((ownAddresses || []).map(normalize));
+    function recipients(list) {
+      return list.filter(function (address) {
+        var key = normalize(address);
+        if (!key || used.has(key)) return false;
+        used.add(key);
+        return true;
+      }).map(function (address) { return address.trim(); });
+    }
+    var inbound = message && message.direction === 'inbound' ? [message.sender_email] : [];
+    return {
+      to: recipients(inbound.concat(message && message.recipients_to || [])),
+      cc: recipients(message && message.recipients_cc || [])
+    };
+  }
+
+  function emailMessageTime(message) {
+    return message.direction === 'outbound' && message.status === 'sent' ? message.sent_at || message.created_at : message.created_at;
+  }
+
+  function emailReplies(history) {
+    var delivered = history.filter(function (m) { return m.status === 'received' || m.status === 'sent'; })
+      .slice().sort(function (a, b) { return Date.parse(emailMessageTime(a)) - Date.parse(emailMessageTime(b)); });
+    var messages = new Map(delivered.map(function (m) { return [m.id, m]; }));
+    var replies = new Map();
+    var unreferenced = {};
+    // Walk backwards to find the first later unlinked message on the other side.
+    delivered.slice().reverse().forEach(function (message) {
+      var opposite = message.direction === 'inbound' ? 'outbound' : 'inbound';
+      if (unreferenced[opposite]) replies.set(message.id, unreferenced[opposite]);
+      if (!message.reply_to_message_id) unreferenced[message.direction] = message;
+    });
+    // Prefer a reliable direct reply over a time-based match for legacy mail.
+    var direct = new Map();
+    delivered.forEach(function (message) {
+      var parent = messages.get(message.reply_to_message_id);
+      if (parent && parent.direction !== message.direction &&
+          Date.parse(emailMessageTime(parent)) <= Date.parse(emailMessageTime(message)) && !direct.has(parent.id)) {
+        direct.set(parent.id, message);
+      }
+    });
+    direct.forEach(function (message, parentId) { replies.set(parentId, message); });
+    return replies;
+  }
+
   function ticketSla(ticket, now) {
     return {
-      response:   slaState(ticket.sla_response_at, ticket.responded_at, now),
+      response:   slaState(ticket.sla_response_at, responseStoppedAt(ticket), now),
       onsite:     slaState(ticket.sla_onsite_at,   ticket.visited_at,   now),
       resolution: slaState(ticket.sla_resolve_at,  ticket.resolved_at,  now)
     };
@@ -1282,7 +1375,7 @@
    * status→target pair. Extracted from allowedTransitions so DB-driven
    * workflows reuse the identical role gating.
    */
-  function transitionRuleAllowed(status, to, role, ctx) {
+  function transitionRuleAllowed(status, to, role, ctx, configurable) {
     ctx = ctx || {};
     var isAssignee = !!ctx.isAssignee;
     var isCreator = !!ctx.isCreator;
@@ -1312,7 +1405,11 @@
       case 'pending_customer->in_progress': return role === 'admin' || role === 'dispatcher' ||
                                          ((role === 'engineer' || role === 'tech_manager') && isAssignee);
       case 'closed->open': return role === 'admin' || role === 'dispatcher' || role === 'pm';
-      default: return false;
+      default:
+        if (!configurable || status === 'closed') return false;
+        if (role === 'admin' || role === 'dispatcher') return true;
+        return (role === 'engineer' || role === 'tech_manager') && isAssignee &&
+          to !== 'closed' && to !== 'hq_approval' && status !== 'hq_approval';
     }
   }
 
@@ -1320,10 +1417,10 @@
    * allowedTransitionsWf(transMap, status, role, ctx) — allowedTransitions
    * against a DB-driven transition map (v7 configurable workflow).
    */
-  function allowedTransitionsWf(transMap, status, role, ctx) {
+  function allowedTransitionsWf(transMap, status, role, ctx, configurable) {
     var targets = (transMap && transMap[status]) || [];
     return targets.filter(function (to) {
-      return transitionRuleAllowed(status, to, role, ctx);
+      return transitionRuleAllowed(status, to, role, ctx, configurable);
     });
   }
 
@@ -1646,6 +1743,12 @@
     computeSlaDeadlines: computeSlaDeadlines,
     slaState: slaState,
     ticketSla: ticketSla,
+    responseStoppedAt: responseStoppedAt,
+    elapsedHHMM: elapsedHHMM,
+    splitEmailQuote: splitEmailQuote,
+    emailMessageTime: emailMessageTime,
+    emailReplyRecipients: emailReplyRecipients,
+    emailReplies: emailReplies,
     isSlaBreached: isSlaBreached,
     slaAlertLevel: slaAlertLevel,
     canViewTicket: canViewTicket,

@@ -494,24 +494,25 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
 })();
 
 /* ------------------------------------------------------------------ */
-/* 7. i18n parity — every key in en must exist in zh and vice versa     */
+/* 7. Every supported locale covers English UI keys and placeholders.  */
 /* ------------------------------------------------------------------ */
 (function i18nParity() {
-  const src = fs.readFileSync(__dirname + '/i18n.js', 'utf8');
   const sandbox = {};
-  vm.runInNewContext(src, sandbox);
-  const I18N = sandbox.I18N;
-  ok('I18N exposes en', !!I18N && !!I18N.en);
-  ok('I18N exposes zh', !!I18N && !!I18N.zh);
-  const enKeys = Object.keys(I18N.en).sort();
-  const zhKeys = Object.keys(I18N.zh).sort();
-  const missingInZh = enKeys.filter(k => !(k in I18N.zh));
-  const missingInEn = zhKeys.filter(k => !(k in I18N.en));
-  ok(`i18n: 0 keys missing in zh (missing: ${missingInZh.join(',')})`, missingInZh.length === 0);
-  ok(`i18n: 0 keys missing in en (missing: ${missingInEn.join(',')})`, missingInEn.length === 0);
-  const emptyZh = enKeys.filter(k => !I18N.zh[k] || !String(I18N.zh[k]).trim());
-  ok(`i18n: 0 empty zh values (empty: ${emptyZh.join(',')})`, emptyZh.length === 0);
-  console.log(`i18n: ${enKeys.length} keys in en, ${zhKeys.length} keys in zh`);
+  ['i18n.js', 'i18n-locales.js'].forEach(file => {
+    vm.runInNewContext(fs.readFileSync(__dirname + '/' + file, 'utf8'), sandbox);
+  });
+  const catalogs = sandbox.I18N;
+  const enKeys = Object.keys(catalogs.en);
+  const placeholders = value => Array.from(value.matchAll(/\{([A-Za-z0-9_]+)\}/g), match => match[1]).sort();
+  arrEq('i18n supports the seven account languages', Object.keys(catalogs), L.LANGUAGES);
+  L.LANGUAGES.forEach(locale => {
+    const catalog = catalogs[locale];
+    const missing = enKeys.filter(key => !catalog[key] || !catalog[key].trim());
+    const mismatched = enKeys.filter(key => catalog[key] &&
+      JSON.stringify(placeholders(catalog[key])) !== JSON.stringify(placeholders(catalogs.en[key])));
+    eq('i18n '+locale+' has no missing labels', missing, []);
+    eq('i18n '+locale+' preserves placeholders', mismatched, []);
+  });
 })();
 
 /* ------------------------------------------------------------------ */
@@ -1158,5 +1159,62 @@ eq('dayState Date object works', L.dayState(null, new Date(2026, 9, 10)), 'weeke
 })();
 
 /* ------------------------------------------------------------------ */
+{
+  const notified = '2026-12-07T08:00:00Z';
+  const reply = '2026-12-07T08:15:00Z';
+  const acknowledged = '2026-12-07T09:05:00Z';
+  eq('legacy first response uses first public reply', L.responseStoppedAt({ responded_at: reply }), reply);
+  eq('new first response waits for acknowledgement',
+    L.responseStoppedAt({ first_notified_at: notified, responded_at: reply }), null);
+  eq('new first response stops on acknowledgement',
+    L.responseStoppedAt({ first_notified_at: notified, responded_at: reply, taken_in_charge_at: acknowledged }), acknowledged);
+  eq('acknowledgement elapsed time in HH:mm', L.elapsedHHMM(notified, acknowledged), '01:05');
+  eq('elapsed time preserves hours beyond one day',
+    L.elapsedHHMM(notified, null, Date.parse('2026-12-08T11:05:00Z')), '27:05');
+  eq('elapsed time clamps a timestamp in the future', L.elapsedHHMM(notified, null, Date.parse('2026-12-07T07:59:00Z')), '00:00');
+}
+{
+  const flow = { open: ['checking_stock'], checking_stock: ['closed'] };
+  eq('custom configured state available to dispatcher',
+    L.allowedTransitionsWf(flow, 'open', 'dispatcher', {}, true), ['checking_stock']);
+  eq('custom configured state unavailable to unassigned engineer',
+    L.allowedTransitionsWf(flow, 'open', 'engineer', {}, true), []);
+  eq('configured custom state can close via dispatcher',
+    L.allowedTransitionsWf(flow, 'checking_stock', 'dispatcher', {}, true), ['closed']);
+  eq('configured custom state cannot bypass engineer close restrictions',
+    L.allowedTransitionsWf(flow, 'checking_stock', 'engineer', { isAssignee: true }, true), []);
+}
+{
+  const fresh = 'Domani va bene.';
+  const quote = 'Il 12 dicembre, Help Desk ha scritto:\n> Il tecnico passerà domani.';
+  eq('reply separates quoted Italian email while retaining it', L.splitEmailQuote(fresh + '\r\n\r\n' + quote), {
+    body: fresh, quoted: quote
+  });
+  const interleaved = '> Press reset.\nWe have already tried that.\n> Call support.';
+  eq('quote handling preserves replies written between quoted lines', L.splitEmailQuote(interleaved).body, interleaved);
+  eq('unmatched plain horizontal line stays in the message',
+    L.splitEmailQuote('Measured values\n_______\n500 V').body, 'Measured values\n_______\n500 V');
+  const incoming = { id: 'a', status: 'received', direction: 'inbound', created_at: '2026-12-01T10:00:00Z' };
+  const draft = { id: 'draft', status: 'draft', direction: 'outbound', reply_to_message_id: 'a',
+    created_at: '2026-12-01T10:01:00Z' };
+  const outgoing = { id: 'b', status: 'sent', direction: 'outbound', reply_to_message_id: 'a',
+    created_at: '2026-12-01T10:02:00Z', sent_at: '2026-12-01T10:10:00Z' };
+  const reply = { id: 'c', status: 'received', direction: 'inbound', reply_to_message_id: 'b',
+    created_at: '2026-12-01T11:00:00Z' };
+  const replies = L.emailReplies([reply, draft, incoming, outgoing]);
+  eq('draft does not stop the team response clock', replies.get('a').id, 'b');
+  eq('external reply is paired with original outgoing message', replies.get('b').id, 'c');
+  eq('response time starts from actual send, after draft creation',
+    L.elapsedHHMM(L.emailMessageTime(outgoing), L.emailMessageTime(reply)), '00:50');
+}
+eq('Reply preserves To and CC and removes self and duplicates', L.emailReplyRecipients({
+  direction: 'inbound', sender_email: 'sender@example.test',
+  recipients_to: ['helpdesk@example.test', 'lead@example.test'],
+  recipients_cc: ['LEAD@example.test', 'copy@example.test'], recipients_bcc: ['private@example.test']
+}, ['HelpDesk@example.test']), { to: ['sender@example.test', 'lead@example.test'], cc: ['copy@example.test'] });
+eq('Reply to sent message retains its original recipients', L.emailReplyRecipients({
+  direction: 'outbound', sender_email: 'helpdesk@example.test',
+  recipients_to: ['lead@example.test'], recipients_cc: ['copy@example.test']
+}, []), { to: ['lead@example.test'], cc: ['copy@example.test'] });
 console.log(`\nlogic.test.js: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('Failed:', failures.join(' | ')); process.exit(1); }

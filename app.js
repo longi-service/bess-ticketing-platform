@@ -1,9 +1,8 @@
 /* ============================================================================
  * app.js — BESS Service Desk SPA (v1, vanilla JS, no build step).
  *
- * Data NEVER goes to localStorage (old-demo bug): only the Supabase Auth
- * session (managed by the supabase-js client itself) and the UI language
- * preference ('bess_lang') are persisted locally.
+ * Supabase manages the authentication session. Account language is stored
+ * on the profile, separate from local UI preferences.
  *
  * UI gating uses BessLogic.can / allowedTransitions / canViewTicket; the
  * database RLS policies are the real enforcement — every mutation catches
@@ -26,10 +25,33 @@
   }
 
   /* ------------------------------- i18n -------------------------------- */
-  var lang = (function () {
-    try { return localStorage.getItem('bess_lang') || 'en'; } catch (e) { return 'en'; }
-  })();
-  if (window.I18N && !window.I18N[lang]) lang = 'en';
+  var lang = 'en';
+  var LANGUAGE_NAMES = {
+    en: 'English', it: 'Italiano', fr: 'Français', de: 'Deutsch', es: 'Español',
+    pt: 'Português', zh: '简体中文'
+  };
+
+  function normalizeLanguage(value) {
+    var code = String(value || '').toLowerCase().split(/[-_]/)[0];
+    return L.LANGUAGES.includes(code) ? code : 'en';
+  }
+
+  function currentLocale() {
+    return { en: 'en-GB', pt: 'pt-PT', zh: 'zh-CN' }[lang] || lang;
+  }
+
+  function applyLanguage(language) {
+    lang = normalizeLanguage(language);
+    document.documentElement.lang = currentLocale();
+    var preview = document.getElementById('demo-preview');
+    document.title = t('app.title') + (preview ? ' · Massimo VERSION' : '');
+    if (preview) preview.textContent = 'Massimo VERSION · ' + t('demo.preview');
+  }
+
+  function languagePicker(id) {
+    return '<select class="lang-toggle" id="' + id + '" aria-label="' + esc(t('common.languagePicker')) + '">' +
+      selectOptions(LANGUAGE_NAMES, lang) + '</select>';
+  }
 
   /** t('key', {var: val}) — missing key falls back to English, then the key. */
   function t(key, vars) {
@@ -45,16 +67,23 @@
     return s;
   }
 
-  function setLang(l) {
-    if (!window.I18N[l]) return;
-    lang = l;
-    try { localStorage.setItem('bess_lang', l); } catch (e) {}
-    document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
-    // Persist to profile (fire-and-forget; localStorage is the fallback).
+  async function setLang(locale, control) {
+    var chosen = normalizeLanguage(locale);
+    if (chosen === lang) return;
     if (state.profile && sb) {
-      sb.from('profiles').update({ language: l }).eq('id', state.profile.id)
-        .then(function () {}, function () {});
+      control.disabled = true;
+      try {
+        var result = await sb.from('profiles').update({ language: chosen }).eq('id', state.profile.id)
+          .select('language').single();
+        if (result.error || !result.data) throw new Error(t('common.languageSaveFailed'));
+        state.profile.language = result.data.language;
+      } catch (error) {
+        control.value = lang;
+        toast(t('common.languageSaveFailed'), 'error');
+        return;
+      } finally { control.disabled = false; }
     }
+    applyLanguage(chosen);
     render();
   }
 
@@ -120,16 +149,22 @@
   function dutyDefs() {
     return state.dutyDefs.length ? state.dutyDefs : DUTY_DEFS_FALLBACK;
   }
-  /** statusLabel(key): live DB label when v4, else the i18n fallback. */
-  function statusLabel(key) {
-    var d = state.statusDefMap[key];
-    if (d) return lang === 'zh' ? (d.label_zh || d.label_en || key) : (d.label_en || d.label_zh || key);
-    return t('plan.status.' + key);
+  function localizedDefinition(definition, key, fallback) {
+    var labels = definition && definition.translations;
+    if (labels && labels[lang]) return labels[lang];
+    var predefined = t(key);
+    if (predefined !== key) return predefined;
+    if (!definition) return fallback;
+    return (lang === 'zh' && (definition.label_zh || definition.name_zh)) ||
+      definition.label_en || definition.name_en || fallback;
   }
+
+  function statusLabel(key) {
+    return localizedDefinition(state.statusDefMap[key], 'plan.status.' + key, key);
+  }
+
   function dutyLabel(key) {
-    var d = state.dutyDefMap[key];
-    if (d) return lang === 'zh' ? (d.label_zh || d.label_en || key) : (d.label_en || d.label_zh || key);
-    return t('plan.duty.' + key);
+    return localizedDefinition(state.dutyDefMap[key], 'plan.duty.' + key, key);
   }
   /** statusBadge(key, extra) — tinted badge rendered from the definition colors. */
   function statusBadge(key, extra) {
@@ -212,13 +247,13 @@
   }
 
   /** Human-readable Supabase/RLS error → toast + inline element message. */
-  /* v9.2.4: database RPCs raise English errors (e.g. approve_transfer
-     'Insufficient stock: have %, need %'). Translate the known ones so
-     the Chinese UI never shows a raw English database message. */
+  /* Translate known database messages while preserving diagnostics from external services. */
   function translateRpcError(msg) {
     var m = /Insufficient stock: have (\d+), need (\d+)/.exec(msg || '');
     if (m) return t('transfer.insufficientStock', { have: m[1], need: m[2] });
-    return msg;
+    var key = 'rpcError.' + msg;
+    var description = t(key);
+    return description === key ? msg : description;
   }
   function apiError(err, fallbackKey) {
     var msg = (err && err.message) ? err.message : t(fallbackKey || 'common.error');
@@ -231,7 +266,7 @@
     if (!iso) return t('common.notSet');
     var d = new Date(iso);
     if (isNaN(d)) return t('common.notSet');
-    return d.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-GB',
+    return d.toLocaleString(currentLocale(),
       { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
@@ -318,6 +353,50 @@
       if (!sr.error) state.sites = sr.data || [];
       else apiError(sr.error);
     } catch (e) {}
+    state.zones = [];
+    state.v15 = false;
+    try {
+      var zones = await sb.from('project_zones').select('*').order('name');
+      if (!zones.error) { state.zones = zones.data || []; state.v15 = true; }
+    } catch (e) {}
+    state.zoneSupportCategories = [];
+    state.v17 = false;
+    if (state.v15) {
+      try {
+        var zoneCategories = await sb.from('zone_support_categories').select('zone_id,segment,support_type');
+        if (!zoneCategories.error) {
+          state.zoneSupportCategories = zoneCategories.data || [];
+          state.v17 = true;
+        }
+      } catch (e) {}
+    }
+    state.v19 = false;
+    state.warehouseReferences = [];
+    if (state.v15 && L.can('site.manage', state.profile.role)) {
+      try {
+        state.warehouseReferences = await inventoryRows('warehouses', ['name', 'id'], 'id,name,zone_id,inventory_owner,created_from_project');
+        state.v19 = true;
+      } catch (e) {}
+    } else if (state.v15 && L.can('part.view', state.profile.role)) {
+      try {
+        var warehouseProbe = await sb.from('warehouses').select('inventory_owner').limit(1);
+        state.v19 = !warehouseProbe.error;
+      } catch (e) {}
+    }
+    state.v20 = false;
+    if (state.v19 && L.can('site.manage', state.profile.role)) {
+      try {
+        var dedicatedProbe = await sb.from('sites').select('dedicated_warehouse_owners').limit(1);
+        state.v20 = !dedicatedProbe.error;
+      } catch (e) {}
+    }
+    state.v21 = false;
+    if (L.can('part.view', state.profile.role)) {
+      try {
+        var logisticsProbe = await sb.from('warehouses').select('logistics').limit(1);
+        state.v21 = !logisticsProbe.error;
+      } catch (e) {}
+    }
     // LTSA contracts (v2; table may not exist until migration_v2 is applied).
     try {
       var cr = await sb.from('ltsa_contracts').select('*');
@@ -412,6 +491,71 @@
         }
       } catch (e) { /* v7 features fall back to logic.js templates */ }
     }
+    state.v22 = false;
+    state.ticketWorkflows = [];
+    if (state.v7) {
+      try {
+        var workflowRegistry = await sb.from('ticket_workflows').select('key,name').order('name');
+        if (!workflowRegistry.error) {
+          state.v22 = true;
+          state.ticketWorkflows = workflowRegistry.data || [];
+        }
+      } catch (e) {}
+    }
+    state.v24 = false;
+    try {
+      var operationsProbe = await sb.from('ticket_mail_messages').select('id', { head: true });
+      state.v24 = !operationsProbe.error;
+    } catch (e) {}
+    state.v25 = false;
+    if (state.v24) {
+      try {
+        var threadProbe = await sb.from('ticket_mail_threads').select('id', { head: true });
+        state.v25 = !threadProbe.error;
+      } catch (e) {}
+    }
+    state.v26 = false;
+    if (state.v25) {
+      try {
+        var chatProbe = await sb.from('ticket_chat_messages').select('id', { head: true });
+        state.v26 = !chatProbe.error;
+      } catch (e) {}
+    }
+    state.v27Labels = false;
+    if (state.v7) {
+      try {
+        var localizedFieldsProbe = await sb.from('custom_fields').select('translations', { head: true });
+        state.v27Labels = !localizedFieldsProbe.error;
+      } catch (e) {}
+    }
+    state.v28 = false;
+    if (state.v26) {
+      try {
+        var groupChatProbe = await sb.from('ticket_chat_messages').select('batch_id', { head: true });
+        state.v28 = !groupChatProbe.error;
+      } catch (e) {}
+    }
+    state.v29 = false;
+    if (state.v28) {
+      try {
+        var taskProbe = await sb.from('ticket_tasks').select('id', { head: true });
+        state.v29 = !taskProbe.error;
+      } catch (e) {}
+    }
+    state.v30 = false;
+    if (state.v29) {
+      try {
+        var taskDependencyProbe = await sb.from('ticket_tasks').select('depends_on_task_id', { head: true });
+        state.v30 = !taskDependencyProbe.error;
+      } catch (e) {}
+    }
+    state.v23 = false;
+    if (state.v22) {
+      try {
+        var trackerRuleProbe = await sb.rpc('workflow_tracker_config', { p_tracker: 'support', p_workflow: 'ci' });
+        state.v23 = !trackerRuleProbe.error;
+      } catch (e) {}
+    }
     /* v6.1: feature probe — groups exists only after migration_v6_1.
        New-column writes (contacts.group_name, contact_projects.role,
        sites.default_group_id, tickets.assigned_group_id, spare_parts
@@ -448,7 +592,13 @@
        it affected admins exactly like dispatchers). */
     try {
       var sr = await sb.from('app_settings').select('*');
-      if (!sr.error) (sr.data || []).forEach(function (r) { state.appSettings[r.key] = r.value; });
+      if (!sr.error) (sr.data || []).forEach(function (r) {
+        var value = r.value;
+        if (r.key === 'trackers' && typeof value === 'string') {
+          try { value = JSON.parse(value); } catch (e) {}
+        }
+        state.appSettings[r.key] = value;
+      });
     } catch (e) { /* defaults apply */ }
     /* v8: dictionaries + tracker registry live in app_settings and merge
        over the logic.js defaults, so behavior is unchanged until an admin
@@ -533,6 +683,9 @@
     /* v8: any workflow key may be bound (tracker/segment settings); the
        legacy rule forced everything except 'utility' onto 'ci'. */
     var k = workflowKey || 'ci';
+    if (state.v22 && state.ticketWorkflows.some(function (workflow) { return workflow.key === k; })) {
+      return state.wfTrans[k] || {};
+    }
     if (state.v7 && state.wfTrans[k] && Object.keys(state.wfTrans[k]).length)
       return state.wfTrans[k];
     var tpl = L.WORKFLOW_TEMPLATES[k] || L.WORKFLOW_TEMPLATES.ci;
@@ -545,10 +698,55 @@
    * logic.js; falls back to the legacy fixed flow when nothing is loaded.
    */
   function ticketTransitions(ticket, role, ctx) {
-    var map = wfTransitions(ticket && ticket.workflow_key);
+    var config = trackerWorkflowConfig(ticket);
+    var map = config && Array.isArray(config.transition_edges)
+      ? L.buildTransitions(config.transition_edges) : wfTransitions(ticket && ticket.workflow_key);
+    if (state.v22) {
+      var states = wfStateList(ticket.workflow_key);
+      return L.allowedTransitionsWf(map, ticket.status, role, ctx, true).filter(function (target) {
+        return ticketTrackerAllows(ticket, target);
+      }).sort(function (a, b) {
+        return states.findIndex(function (item) { return item.key === a; }) -
+          states.findIndex(function (item) { return item.key === b; });
+      });
+    }
     if (map && Object.keys(map).length)
       return L.allowedTransitionsWf(map, ticket.status, role, ctx);
     return L.allowedTransitions(ticket.status, role, ctx);
+  }
+
+  function trackerWorkflowConfig(ticket) {
+    var tracker = trackerByKey(ticket.tracker);
+    if (!tracker && Array.isArray(state.appSettings.trackers)) {
+      tracker = state.appSettings.trackers.find(function (item) { return item.key === ticket.tracker; });
+    }
+    return tracker && tracker.workflow_key === ticket.workflow_key ? tracker : null;
+  }
+
+  function trackerTransitionAllows(ticket, target) {
+    var config = trackerWorkflowConfig(ticket);
+    return !config || !Array.isArray(config.transition_edges) || config.transition_edges.some(function (edge) {
+      return edge.from_key === ticket.status && edge.to_key === target;
+    });
+  }
+
+  function ticketTrackerAllows(ticket, target) {
+    if (!state.v22) return true;
+    var tracker = trackerWorkflowConfig(ticket);
+    return !tracker || !Array.isArray(tracker.state_keys) || tracker.state_keys.includes(target);
+  }
+
+  function ticketStatusName(status, workflow) {
+    var label = t('status.' + status);
+    if (label !== 'status.' + status) return label;
+    var definition = (state.wfStates || []).find(function (item) {
+      return item.key === status && (!workflow || item.workflow_key === workflow);
+    });
+    return definition ? wfStateName(definition) : status;
+  }
+
+  function ticketStatusKeys() {
+    return Array.from(new Set(L.STATUSES.concat((state.wfStates || []).map(function (item) { return item.key; }))));
   }
 
   /**
@@ -571,7 +769,7 @@
   /** wfStateName(s) — localized workflow state name. */
   function wfStateName(s) {
     if (!s) return '';
-    return lang === 'zh' ? (s.name_zh || s.name_en || s.key) : (s.name_en || s.name_zh || s.key);
+    return localizedDefinition(s, 'status.' + s.key, s.key);
   }
 
   /** wfStateMap(workflowKey) — key → state row. */
@@ -581,20 +779,33 @@
     return m;
   }
 
-  /**
-   * fieldsForTracker(tracker) — active custom fields bound to a tracker.
-   */
-  function fieldsForTracker(tracker) {
+  function fieldsForTicketState(ticket, status) {
     if (!state.v7) return [];
-    return state.customFields.filter(function (f) {
-      return (f.trackers || []).indexOf(tracker) !== -1;
+    var tracker = state.v23 ? trackerWorkflowConfig(ticket) : null;
+    var rules = (tracker && tracker.field_rules && tracker.field_rules[status]) || {};
+    return state.customFields.flatMap(function (field) {
+      var mode = Object.hasOwn(rules, field.key) ? rules[field.key] : null;
+      if (mode === 'hidden') return [];
+      if (mode) {
+        return [Object.assign({}, field, {
+          required: mode === 'required', required_states: [], depends_on: null, workflow_mode: mode
+        })];
+      }
+      return (field.trackers || []).includes(ticket.tracker) && L.fieldVisibleIn(field, status) ? [field] : [];
     });
+  }
+
+  function missingTrackerFields(ticket, status, values) {
+    return L.validateCustomValues(fieldsForTicketState(ticket, status).filter(function (field) {
+      return field.workflow_mode === 'required';
+    }), values, status).length > 0;
   }
 
   /** Role-aware base ticket query (RLS is the real filter; this trims noise).
    *  columns/selectOpts are passed straight to .select() (default '*'). */
   function baseTicketQuery(columns, selectOpts) {
     var q = sb.from('tickets').select(columns || '*', selectOpts);
+    if (state.v25) q = q.is('mail_merged_into', null);
     var p = state.profile, role = p.role, me = p.id;
     /* v9.4.2/v9.4.3 (Manolo 2026-12-14 + user decision): every internal
        role sees all tickets; RLS ticket_visible() is the real filter
@@ -737,7 +948,7 @@
       site_name: site ? (site.name || site.code || '') : '',
       actor_name: state.profile
         ? (state.profile.display_name || state.profile.email || '') : '',
-      status: ticket.status ? t('status.' + ticket.status) : '',
+      status: ticket.status ? ticketStatusName(ticket.status, ticket.workflow_key) : '',
       priority: ticket.priority ? t('priority.' + ticket.priority) : '',
       app_url: appBaseUrl() + '#/ticket/' + ticket.id
     };
@@ -890,17 +1101,20 @@
 
   function currentRoute() {
     var h = window.location.hash || '#/dashboard';
-    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})$/i);
-    if (m) return { name: 'detail', id: m[1] };
+    var m = h.match(/^#\/ticket\/([0-9a-f-]{36})(?:\?(task|email|chat)=([a-z0-9_-]{1,80}))?$/i);
+    if (m) return { name: 'detail', id: m[1], target: m[2], item: m[3] };
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'new', 'parts', 'planning', 'calendar', 'users', 'sites', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
   function requireAuth(route) {
-    if (!state.profile) { nav('#/login'); return false; }
+    if (!state.profile) {
+      if (route.item) state.ticketDetailAfterLogin = window.location.hash;
+      nav('#/login'); return false;
+    }
     return true;
   }
 
@@ -915,9 +1129,113 @@
     return true;
   }
 
+  // Background checks are read-only. Apply changes once the current editor is safe to replace.
+  var refreshBusy = false;
+  var refreshView = null;
+  var refreshStamp = null;
+  var refreshScopes = ['dashboard', 'tickets', 'tasks', 'detail', 'planning', 'calendar', 'sla-alerts'];
+  var editedViews = new WeakSet();
+  document.addEventListener('input', rememberDeskEdit);
+  document.addEventListener('change', rememberDeskEdit);
+
+  function rememberDeskEdit(event) {
+    var control = event.target;
+    if (!control.matches || !control.matches('input, textarea, select')) return;
+    if (control.closest('#ticket-chat-form, #comment-tabs, #task-mention') || control.id === 'comment-input') {
+      var view = control.closest('#view');
+      if (view) editedViews.add(view);
+    }
+  }
+
+  async function deskRefreshStamp(route) {
+    var queries = [];
+    if (route.name === 'detail') {
+      queries.push(
+        sb.from('tickets').select('*').eq('id', route.id).order('id'),
+        sb.from('tickets').select('id,status,updated_at,closed_at,title').eq('parent_ticket_id', route.id).order('id'),
+        sb.from('ticket_comments').select('id,body,is_internal,created_at').eq('ticket_id', route.id).order('id')
+      );
+      if (state.v24) queries.push(sb.from('ticket_mail_messages').select('id,ticket_id,status,subject,sent_at,body').eq('ticket_id', route.id).order('id'));
+      if (state.v26) queries.push(
+        sb.from('ticket_chat_messages').select('id,body,recipient_id,created_at').eq('ticket_id', route.id).order('id'),
+        sb.rpc('ticket_communication_updates', { p_tickets: [route.id] })
+      );
+    } else {
+      queries.push(baseTicketQuery('id,status,updated_at,title,assigned_to').order('updated_at', { ascending: false }).order('id').limit(500));
+    }
+    if (['planning', 'calendar'].includes(route.name)) {
+      queries.push(sb.from('shifts').select('*').order('day', { ascending: false }).order('id').limit(500));
+    }
+    if (state.v29 && (route.name === 'detail' || route.name === 'tasks')) {
+      var ids = [route.id];
+      if (route.name === 'detail' && state.v30) {
+        var family = await sb.rpc('ticket_task_family', { p_ticket: route.id });
+        if (family.error) throw family.error;
+        ids = Array.from(new Set(ids.concat((family.data || []).map(function (row) { return row.ticket_id; }))));
+        queries.push(family);
+      }
+      var taskQuery = sb.from('ticket_tasks').select('*').order('id');
+      var tasks = await (route.name === 'tasks' ? taskQuery.eq('assignee_id', state.profile.id) : taskQuery.in('ticket_id', ids));
+      if (tasks.error) throw tasks.error;
+      queries.push(tasks, { data: Array.from(await blockedTaskIds(tasks.data || [])).sort() });
+    }
+    var results = await Promise.all(queries);
+    var error = results.find(function (result) { return result.error; });
+    if (error) throw error.error;
+    return JSON.stringify(results.map(function (result) { return result.data; }));
+  }
+
+  async function refreshDesk() {
+    var view = document.getElementById('view');
+    if (refreshBusy || !view || !state.profile || document.hidden) return;
+    var route = currentRoute();
+    if (!refreshScopes.includes(route.name)) return;
+    refreshBusy = true;
+    try {
+      var stamp = await deskRefreshStamp(route);
+      if (!view.isConnected || view !== document.getElementById('view')) return;
+      if (view !== refreshView) { refreshView = view; refreshStamp = stamp; return; }
+      if (stamp === refreshStamp) return;
+
+      var timeline = document.getElementById('ticket-overview-timeline');
+      var active = document.activeElement;
+      if (timeline && timeline.refreshTimeline) {
+        if (timeline.refreshStamp !== stamp && await timeline.refreshTimeline()) timeline.refreshStamp = stamp;
+        return;
+      }
+      if (document.querySelector('#modal-root .modal, .sidebar-open') || editedViews.has(view) ||
+          (view.contains(active) && active.matches('input, textarea, select')) ||
+          view.querySelector('button[disabled]:focus')) return;
+
+      var y = window.scrollY;
+      var focusedWork = view.querySelector('.task-focused, .chat-timeline-focus');
+      var opened = Array.from(view.querySelectorAll('details[open]')).filter(function (item) {
+        return item.id || item.dataset.ticketThread;
+      }).map(function (item) { return { id: item.id, thread: item.dataset.ticketThread }; });
+      await render({ background: true });
+      opened.forEach(function (item) {
+        var detail = item.id ? document.getElementById(item.id) :
+          document.querySelector('[data-ticket-thread="' + CSS.escape(item.thread) + '"]');
+        if (detail && detail.tagName === 'DETAILS') detail.open = true;
+      });
+      if (focusedWork) {
+        var restored = document.getElementById(focusedWork.id);
+        if (restored) restored.classList.add(focusedWork.classList.contains('task-focused') ? 'task-focused' : 'chat-timeline-focus');
+      }
+      window.scrollTo(0, y);
+      refreshView = document.getElementById('view');
+      refreshStamp = stamp;
+    } catch (error) {
+      // Keep the current view on temporary network errors and retry on the next poll.
+    } finally { refreshBusy = false; }
+  }
+
+  setInterval(refreshDesk, 5000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshDesk(); });
+
   window.addEventListener('hashchange', render);
 
-  async function render() {
+  async function render(options) {
     var route = currentRoute();
     if (KEY_MISSING || CDN_MISSING) { viewLogin(true); return; }
     if (route.name === 'login') {
@@ -931,8 +1249,10 @@
     try {
       if (route.name === 'dashboard') await viewDashboard(view);
       else if (route.name === 'tickets') await viewTicketList(view);
-      else if (route.name === 'detail') await viewTicketDetail(view, route.id);
+      else if (route.name === 'detail') await viewTicketDetail(view, route.id, options && options.background ? null : route.target, options && options.background ? null : route.item);
+      else if (route.name === 'tasks') await viewMyTasks(view);
       else if (route.name === 'new') viewNewTicket(view);
+      else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
       else if (route.name === 'parts') {
         /* v3 I3: explicit empty state instead of the generic guard denial. */
         if (L.can('part.view', state.profile.role)) await viewParts(view);
@@ -941,6 +1261,7 @@
       else if (route.name === 'planning') { if (guard('plan.view')) await viewPlanning(view); }
       else if (route.name === 'calendar') { if (guard('plan.view')) await viewCalendar(view); }
       else if (route.name === 'site') { if (guard('site.view')) await viewSiteDetail(view, route.id); }
+      else if (route.name === 'contracts') { if (guard('site.view')) viewContracts(view); }
       else if (route.name === 'users') { if (guard('user.manage')) await viewUsers(view); }
       else if (route.name === 'sites') { if (guard('site.view')) await viewSites(view); }
       else if (route.name === 'contacts') { if (guard('contact.manage')) await viewContacts(view); }
@@ -959,8 +1280,10 @@
         } else await viewSlaAlerts(view);
       }
     } catch (e) {
-      view.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      view.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
+    if (!(options && options.background)) refreshDesk();
+
   }
 
   /* ------------------------------- shell -------------------------------- */
@@ -974,16 +1297,19 @@
       ] },
       { title: t('nav.group.work'), links: [
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
+        ...(state.v29 && p.role !== 'customer' ? [{ id: 'tasks', href: '#/tasks', label: t('task.mine') }] : []),
         { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
+        ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: t('ui.warehouses'), perm: 'part.view' }] : []),
         { id: 'planning',  href: '#/planning',  label: t('nav.planning'),  perm: 'plan.view' },
         { id: 'calendar',  href: '#/calendar',  label: t('nav.calendar'),  perm: 'plan.view' }
       ] },
       { title: t('nav.group.manage'), links: [
         { id: 'sites',     href: '#/sites',     label: t('nav.sites'),     perm: 'site.view' },
+        { id: 'contracts', href: '#/contracts', label: t('ui.ltsa.contracts'), perm: 'site.view' },
         { id: 'contacts',  href: '#/contacts',  label: t('nav.contacts'),  perm: 'contact.manage' },
         /* v6.1: support groups (dispatch rules per Massimo) */
-        { id: 'groups',    href: '#/groups',    label: t('nav.groups'),    perm: 'group.manage' },
+        { id: 'groups',    href: '#/groups',    label: t('ui.engineers.teams'), perm: 'group.manage' },
         /* v6.2: email notifications admin (item 15) */
         { id: 'email',     href: '#/email',     label: t('nav.email'),     perm: 'email.manage' },
         { id: 'workflow',  href: '#/workflow',  label: t('nav.workflow'),  perm: 'workflow.manage' },
@@ -1014,8 +1340,7 @@
             '<div class="who"><b>' + esc(p.display_name || p.email) + '</b>' +
             '<span class="role-tag">' + esc(t('role.' + p.role)) + '</span></div>' +
             '<div class="side-user-actions">' +
-              '<button class="lang-toggle" id="lang-toggle">' +
-                (lang === 'en' ? '中文' : 'EN') + '</button>' +
+              languagePicker('lang-toggle') +
               /* v8 (#4): in-app notification bell */
               '<button class="btn btn-sm" id="notif-bell-btn" style="display:none">🔔' +
                 '<span id="notif-badge" class="notif-badge" style="display:none"></span></button>' +
@@ -1028,14 +1353,14 @@
         '<div class="sidebar-scrim" id="sidebar-scrim"></div>' +
         '<div class="main-col">' +
           '<div class="mobile-topbar">' +
-            '<button class="hamburger" id="hamburger" aria-label="Menu">☰</button>' +
+            ('<button class="hamburger" id="hamburger" aria-label="' + esc(t('ui.menu')) + '">☰</button>') +
             '<img src="assets/longi-logo.svg" alt="LONGi" class="mobile-logo">' +
           '</div>' +
           '<main class="page" id="view"></main>' +
         '</div>' +
       '</div>';
-    document.getElementById('lang-toggle').onclick = function () {
-      setLang(lang === 'en' ? 'zh' : 'en');
+    document.getElementById('lang-toggle').onchange = function () {
+      setLang(this.value, this);
     };
     document.getElementById('logout-btn').onclick = logout;
     /* v6.2: personal notification preferences modal (all roles). */
@@ -1064,17 +1389,17 @@
   async function logout() {
     try { await sb.auth.signOut(); } catch (e) {}
     state.user = null; state.profile = null; state.nameCache = {};
+    applyLanguage('en');
     nav('#/login');
   }
 
   /* ------------------------- v8 helpers ------------------------------- */
-  /* Localized dictionary label: stored name wins, i18n key is fallback. */
   function dictName(item, i18nKey) {
-    if (!item) return i18nKey || '';
-    var n = lang === 'zh' ? (item.name_zh || item.name_en) : (item.name_en || item.name_zh);
-    if (n) return n;
-    if (i18nKey) { var s = t(i18nKey); if (s !== i18nKey) return s; }
-    return item.key || '';
+    return localizedDefinition(item, i18nKey || '', item ? item.key : '');
+  }
+
+  function customFieldLabel(field) {
+    return localizedDefinition(field, 'customField.' + field.key, field.key);
   }
   function sourceLabel(key) {
     var it = null;
@@ -1082,6 +1407,7 @@
     return dictName(it, 'source.' + key);
   }
   function segmentLabel(key) {
+    if (state.v15 && key === 'ci') return 'C&I (AIO)';
     var it = null;
     (state.segments || []).forEach(function (s) { if (s.key === key) it = s; });
     return dictName(it, 'sites.segment.' + key);
@@ -1152,7 +1478,7 @@
 
   /* ------------------------------- login -------------------------------- */
   function viewLogin(configProblem) {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.lang = currentLocale();
     var banner = (configProblem || KEY_MISSING)
       ? '<div class="setup-banner"><b>' + esc(t('auth.setupNeeded')) + '</b><br>' +
         esc(t('auth.setupMsg')) + '</div>'
@@ -1177,12 +1503,10 @@
             esc(t('auth.forgot')) + '</a>' +
         '</div>' +
         '<div style="text-align:center;margin-top:14px">' +
-          '<button class="lang-toggle" id="login-lang">' + (lang === 'en' ? '中文' : 'EN') + '</button>' +
+          languagePicker('login-lang') +
         '</div>' +
       '</div></div>';
-    document.getElementById('login-lang').onclick = function () {
-      setLang(lang === 'en' ? 'zh' : 'en');
-    };
+    document.getElementById('login-lang').onchange = function () { setLang(this.value, this); };
     document.getElementById('login-forgot').onclick = async function (e) {
       e.preventDefault();
       var errEl = document.getElementById('login-error');
@@ -1216,7 +1540,7 @@
         if (res.error) throw res.error;
         await afterSignIn(res.data.user);
       } catch (err) {
-        errEl.textContent = (err && err.message) ? err.message : t('auth.failed');
+        errEl.textContent = (err && err.message) ? translateRpcError(err.message) : t('auth.failed');
         errEl.style.display = 'block';
         btn.disabled = false; btn.textContent = t('auth.signIn');
       }
@@ -1231,7 +1555,7 @@
 
   /* --------------------- set new password (recovery link) --------------------- */
   function viewSetPassword() {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.lang = currentLocale();
     app.innerHTML =
       '<div class="login-wrap"><div class="card login-card">' +
         '<div class="login-logo"><img src="assets/longi-logo.svg" alt="LONGi"></div>' +
@@ -1264,10 +1588,11 @@
         try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e2) {}
         await sb.auth.signOut();
         state.user = null; state.profile = null; state.nameCache = {};
+        applyLanguage('en');
         viewLogin();
         toast(t('auth.passwordUpdated'), 'ok');
       } catch (err) {
-        errEl.textContent = (err && err.message) ? err.message : t('auth.failed');
+        errEl.textContent = (err && err.message) ? translateRpcError(err.message) : t('auth.failed');
         errEl.style.display = 'block';
         btn.disabled = false;
       }
@@ -1288,12 +1613,7 @@
     state.user = authUser;
     state.profile = pr.data;
     state.nameCache[pr.data.id] = pr.data.display_name || pr.data.email;
-    // Language: profile wins; localStorage is the fallback.
-    var pl = pr.data.language;
-    if (pl && pl !== lang && window.I18N[pl]) {
-      lang = pl;
-      try { localStorage.setItem('bess_lang', pl); } catch (e) {}
-    }
+    applyLanguage(pr.data.language);
     await loadReferenceData();
     state.ready = true;
     /* v8 (#1): on boot (page refresh) restore the route the user was on
@@ -1305,7 +1625,9 @@
       if (!h || h === '#/login') { go('#/dashboard'); return; }
       render(); return;
     }
-    go('#/dashboard');
+    var destination = state.ticketDetailAfterLogin || '#/dashboard';
+    state.ticketDetailAfterLogin = null;
+    go(destination);
   }
 
   /* ----------------------------- dashboard ------------------------------ */
@@ -1366,6 +1688,157 @@
   }
 
   async function viewDashboard(view) {
+    if (new URLSearchParams(window.location.hash.split('?')[1] || '').get('view') === 'standard') {
+      await viewDashboardStandard(view);
+      return;
+    }
+    var tickets = [];
+    var pageSize = 500;
+    for (var offset = 0; ; offset += pageSize) {
+      var result = await baseTicketQuery().order('id').range(offset, offset + pageSize - 1);
+      if (result.error) throw result.error;
+      var rows = result.data || [];
+      tickets.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    await runEscalationJob(tickets);
+    await resolveNames(collectIds(tickets));
+    var now = Date.now();
+    var cutoff = now - 30 * 86400000;
+    var active = tickets.filter(function (ticket) { return !L.TERMINAL_STATUSES.includes(ticket.status); });
+    var closed = tickets.filter(function (ticket) { return Date.parse(ticket.closed_at) >= cutoff; });
+    var age = function (ticket) { return Math.max(0, now - Date.parse(ticket.created_at)); };
+    var clocks = [
+      { label: t('ui.prima.risposta'), due: 'sla_response_at', actual: L.responseStoppedAt },
+      { label: t('ui.arrivo.in.sito'), due: 'sla_onsite_at', actual: function (ticket) { return ticket.visited_at; } },
+      { label: t('detail.sla.resolution'), due: 'sla_resolve_at', actual: function (ticket) { return ticket.resolved_at || ticket.closed_at; } }
+    ];
+    var overdue = active.filter(function (ticket) { return L.isSlaBreached(ticket, now); });
+    var unassigned = active.filter(function (ticket) { return !ticket.assigned_to; });
+    var closeHours = closed.map(function (ticket) {
+      return (Date.parse(ticket.closed_at) - Date.parse(ticket.created_at)) / 3600000;
+    }).filter(function (hours) { return Number.isFinite(hours) && hours >= 0; }).sort(function (a, b) { return a - b; });
+    var middle = Math.floor(closeHours.length / 2);
+    var median = closeHours.length % 2 ? closeHours[middle] :
+      closeHours.length ? (closeHours[middle - 1] + closeHours[middle]) / 2 : null;
+    var format = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+    var dayName = new Intl.DateTimeFormat('it-IT', { weekday: 'short', day: 'numeric' });
+    var trend = [];
+    for (var offsetDays = 6; offsetDays >= 0; offsetDays--) {
+      var day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - offsetDays);
+      var nextDay = new Date(day);
+      nextDay.setDate(nextDay.getDate() + 1);
+      var counts = { label: dayName.format(day), opened: 0, closed: 0 };
+      tickets.forEach(function (ticket) {
+        var created = Date.parse(ticket.created_at), completed = Date.parse(ticket.closed_at);
+        if (created >= day.getTime() && created < nextDay.getTime()) counts.opened++;
+        if (completed >= day.getTime() && completed < nextDay.getTime()) counts.closed++;
+      });
+      trend.push(counts);
+    }
+    var peak = Math.max(1, ...trend.map(function (day) { return Math.max(day.opened, day.closed); }));
+    var trackerCounts = new Map();
+    active.forEach(function (ticket) {
+      var key = ticket.tracker || 'support';
+      trackerCounts.set(key, (trackerCounts.get(key) || 0) + 1);
+    });
+    function soonestDeadline(ticket) {
+      return Math.min(Infinity, ...clocks.filter(function (clock) {
+        return !clock.actual(ticket);
+      }).map(function (clock) {
+        var time = Date.parse(ticket[clock.due]);
+        return Number.isFinite(time) ? time : Infinity;
+      }));
+    }
+    var team = new Map();
+    active.forEach(function (ticket) {
+      if (!ticket.assigned_to) return;
+      var load = team.get(ticket.assigned_to) || { open: 0, ltsa: 0, late: 0 };
+      load.open++;
+      if (ticket.is_ltsa) load.ltsa++;
+      if (L.isSlaBreached(ticket, now)) load.late++;
+      team.set(ticket.assigned_to, load);
+    });
+    var queue = active.filter(function (ticket) {
+      return !ticket.assigned_to || soonestDeadline(ticket) <= now + 2 * 3600000;
+    }).sort(function (a, b) {
+      return soonestDeadline(a) - soonestDeadline(b) || age(b) - age(a);
+    });
+    function metric(label, number, note, tone) {
+      return '<div class="massimo-metric ' + (tone || '') + '"><span>' + esc(label) + '</span><strong>' +
+        esc(String(number)) + '</strong><small>' + esc(note) + '</small></div>';
+    }
+    function ticketLink(ticket) {
+      return '<a href="#/ticket/' + encodeURIComponent(ticket.id) + '">' +
+        esc(L.formatTicketNo(ticket.ticket_no) + ' · ' + ticket.title) + '</a>';
+    }
+
+    view.innerHTML = '<div class="massimo-dashboard">' +
+      ('<div class="page-head projects-header"><h1>' + esc(t('ui.dashboard.operativa')) + '</h1>') +
+        ('<div class="projects-header__actions"><a class="btn" href="#/dashboard?view=standard">' + esc(t('ui.vista.standard')) + '</a>') +
+        (L.can('ticket.create', state.profile.role) ? '<a class="btn btn-primary" href="#/new">' +
+          esc(t('nav.newTicket')) + '</a>' : '') + '</div></div>' +
+      '<div class="massimo-metrics">' +
+        metric(t('ui.ticket.aperti'), active.length, active.filter(function (ticket) { return ticket.is_ltsa; }).length + ' LTSA') +
+        metric(t('ui.non.assegnati'), unassigned.length, t('ui.ticket.aperti'), 'tone-amber') +
+        metric(t('ui.oltre.sla'), overdue.length, t('ui.ticket.ancora.aperti'), 'tone-red') +
+        metric(t('ui.chiusura.mediana'), median === null ? '—' : format.format(median) + ' h', closed.length + ' ' + t('ui.chiusi.in.30.giorni'), 'tone-blue') +
+      '</div>' +
+      ('<div class="massimo-panels"><section class="card"><h2>' + esc(t('ui.da.presidiare.adesso')) + '</h2>') +
+        (queue.length ? '<ul class="massimo-queue">' + queue.slice(0, 8).map(function (ticket) {
+          var due = soonestDeadline(ticket);
+          return '<li><div>' + ticketLink(ticket) + '<small>' + esc(siteLabel(ticket.site_id) + ' · ' +
+            (ticket.assigned_to ? displayName(ticket.assigned_to) : t('ui.non.assegnato'))) + '</small></div>' +
+            (due <= now ? badge('sla-breached', t('ui.sla.scaduto')) : due <= now + 2 * 3600000
+              ? badge('sla-warning', t('ui.sla.entro.2.h')) : '') + '</li>';
+        }).join('') + '</ul>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.da.presidiare')) + '</p>')) +
+        (queue.length > 8 ? ('<p class="muted">' + esc(t('ui.primi.8.di')) + ' ') + queue.length + (' ' + esc(t('ui.ticket')) + '</p>') : '') + '</section>' +
+      ('<section class="card"><h2>' + esc(t('ui.sla.separati.ultimi.30.giorni')) + '</h2><div class="massimo-sla">') +
+        clocks.map(function (clock) {
+          var measured = tickets.filter(function (ticket) {
+            var completed = Date.parse(clock.actual(ticket));
+            return completed >= cutoff && completed <= now && Number.isFinite(Date.parse(ticket[clock.due]));
+          });
+          var onTime = measured.filter(function (ticket) {
+            return Date.parse(clock.actual(ticket)) <= Date.parse(ticket[clock.due]);
+          }).length;
+          var lateOpen = active.filter(function (ticket) {
+            return !clock.actual(ticket) && Date.parse(ticket[clock.due]) < now;
+          }).length;
+          return '<div><span>' + esc(clock.label) + '</span><strong>' + (measured.length
+            ? Math.round(onTime * 100 / measured.length) + '%' : '—') + '</strong><small>' +
+            (measured.length ? onTime + ' / ' + measured.length + ' ' + t('ui.entro.sla') : t('ui.nessuna.misurazione')) +
+            ' · ' + lateOpen + (' ' + esc(t('ui.scaduti.aperti')) + '</small></div>');
+        }).join('') + '</div></section></div>' +
+      ('<div class="massimo-panels"><section class="card"><h2>' + esc(t('ui.creati.e.chiusi.ultimi.7.giorni')) + '</h2>') +
+        ('<div class="massimo-trend-legend"><span>' + esc(t('ui.creati')) + '</span><span>' + esc(t('ui.chiusi')) + '</span></div>') +
+        '<div class="massimo-trend">' + trend.map(function (day) {
+          return '<div><div class="massimo-bars">' +
+            '<span class="massimo-opened" style="--pct:' + Math.round(day.opened * 100 / peak) + '%" title="' + day.opened + ' creati">' + day.opened + '</span>' +
+            '<span class="massimo-closed" style="--pct:' + Math.round(day.closed * 100 / peak) + '%" title="' + day.closed + ' chiusi">' + day.closed + '</span>' +
+            '</div><small>' + esc(day.label) + '</small></div>';
+        }).join('') + '</div></section>' +
+      ('<section class="card"><h2>' + esc(t('ui.backlog.per.tracker')) + '</h2>') +
+        (trackerCounts.size ? '<ul class="massimo-tracker-list">' +
+          [...trackerCounts].sort(function (a, b) { return b[1] - a[1]; }).map(function (row) {
+            return '<li><span>' + esc(trackerName(row[0])) + '</span><strong>' + row[1] +
+              '</strong><progress value="' + row[1] + '" max="' + active.length + '"></progress></li>';
+          }).join('') + '</ul>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.aperto')) + '</p>')) + '</section></div>' +
+      ('<section class="card"><div class="page-head projects-header"><h2>' + esc(t('ui.carico.del.team')) + '</h2>') +
+        (L.can('plan.view', state.profile.role) ? ('<a class="btn btn-sm" href="#/planning">' + esc(t('ui.apri.planning')) + '</a>') : '') + '</div>' +
+        (team.size ? ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.tecnico')) + '</th>') +
+          ('<th>' + esc(t('ui.aperti.assegnati')) + '</th><th>LTSA</th><th>' + esc(t('ui.oltre.sla')) + '</th></tr></thead><tbody>') +
+          [...team].sort(function (a, b) { return b[1].open - a[1].open; }).map(function (row) {
+            var load = row[1];
+            return '<tr><td>' + esc(displayName(row[0])) + '</td><td>' + load.open +
+              '</td><td>' + load.ltsa + '</td><td>' + load.late + '</td></tr>';
+          }).join('') + '</tbody></table></div>' : ('<p class="muted">' + esc(t('ui.nessun.ticket.assegnato')) + '</p>')) +
+        '</section></div>';
+  }
+
+  async function viewDashboardStandard(view) {
     var tickets = await fetchTickets({});
     /* v7.13: active user count for the KPI row (head count only). */
     try {
@@ -1385,12 +1858,13 @@
       return x.closed_at && new Date(x.closed_at).getTime() >= d30;
     });
     var responded30 = tickets.filter(function (x) {
-      return x.responded_at && x.created_at && new Date(x.responded_at).getTime() >= d30;
+      var stopped = L.responseStoppedAt(x);
+      return stopped && x.created_at && new Date(stopped).getTime() >= d30;
     });
     var avgRespHrs = null;
     if (responded30.length) {
       var sum = responded30.reduce(function (a, x) {
-        return a + (new Date(x.responded_at).getTime() - new Date(x.created_at).getTime());
+        return a + (new Date(L.responseStoppedAt(x)).getTime() - new Date(x.first_notified_at || x.created_at).getTime());
       }, 0);
       avgRespHrs = sum / responded30.length / 3600000;
     }
@@ -1534,7 +2008,7 @@
     var html =
       '<div class="page-head"><div><h1>' + esc(t('dash.title')) + '</h1>' +
       '<p class="page-sub">' + esc(t('dash.welcome')) + ', ' + esc(state.profile.display_name || '') +
-      ' — ' + esc(t('dash.hint.' + state.profile.role)) + '</p></div></div>' +
+      ' — ' + esc(t('dash.hint.' + state.profile.role)) + ('</p></div><a class="btn" href="#/dashboard">' + esc(t('ui.dashboard.operativa')) + '</a></div>') +
       '<div class="grid-4">' +
         counter(t('dash.openTickets'), open.length, false, '#/tickets') +
         counter(t('dash.contractOpen'), contractOpen.length, contractOpen.length > 0, '#/tickets', { contractOnly: true }) +
@@ -1552,7 +2026,7 @@
       /* v7.13: TechCRM-style master data KPIs + SLA risk list. */
       '<div class="grid-4" style="margin-top:16px">' +
         counter(t('dash.activeProjects'),
-                state.sites.filter(function (s) { return (s.status || 'active') === 'active'; }).length,
+                state.sites.filter(function (s) { return !s.is_inbox && (s.status || 'active') === 'active'; }).length,
                 false, '#/sites') +
         counter(t('dash.activeUsers'), state._activeUserCount || '—', false, '#/users') +
         counter(t('dash.plannedMaint'),
@@ -1659,7 +2133,7 @@
 
   /* ---------------------------- ticket table ---------------------------- */
   function badge(cls, text) { return '<span class="badge ' + cls + '">' + esc(text) + '</span>'; }
-  function statusBadge(s) { return badge('status-' + s, t('status.' + s)); }
+  function statusBadge(s, workflow) { return badge('status-' + s, ticketStatusName(s, workflow)); }
   function priBadge(p) { return badge('pri-' + p, t('priority.' + p)); }
 
   /* v3 F3: tags — comma-separated input -> string array; pills renderer. */
@@ -1689,44 +2163,24 @@
       var isOpen = L.TERMINAL_STATUSES.indexOf(x.status) === -1;
       var unassignedOpen = isOpen && !x.assigned_to;
       return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
-        (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
-        '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-        (state.v7 ? '<td>' + trackerBadge(x.tracker) + '</td>' : '') +
-        '<td>' + esc(x.title) + '</td>' +
-        '<td>' + statusBadge(x.status) + '</td>' +
-        '<td>' + priBadge(x.priority) + '</td>' +
-        '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
-        '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
+        (unassignedOpen ? ' unassigned-open' : '') + (x.communication ? ' ticket-needs-update' : '') + '" data-id="' + x.id + '">' +
+        '<td class="tnum ticket-row-number"><a href="#/ticket/' + x.id + '">' +
+          esc(L.formatTicketNo(x.ticket_no)) + '</a></td>' +
+        (state.v7 ? '<td class="ticket-row-tracker">' + trackerBadge(x.tracker) + '</td>' : '') +
+        '<td class="ticket-row-title"><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
+        (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
+        '<td class="ticket-row-status">' + (x.status === 'open' && x.intake_channel ? badge('status-open', t('ui.statusNew')) : statusBadge(x.status, x.workflow_key)) + '</td>' +
+        '<td class="ticket-row-priority">' + priBadge(x.priority) + '</td>' +
+        '<td class="muted ticket-row-project">' + esc(siteShort(x.site_id)) + '</td>' +
+        '<td class="ticket-row-assignee">' + (x.assigned_to ? esc(displayName(x.assigned_to))
                                 : '<span class="pill-unassigned">' + esc(t('list.unassigned')) + '</span>') +
           /* v6.1: routed support group badge */
           (state.v61 && x.assigned_group_id
             ? ' <span class="badge status-assigned">' + esc(groupName(x.assigned_group_id)) + '</span>' : '') +
         '</td>' +
-        '<td>' + badge(bCls, bLbl) +
+        '<td class="ticket-row-sla">' + badge(bCls, bLbl) +
              (x.escalated ? ' ' + badge('escalated', t('detail.escalated')) : '') + '</td>' +
-        '<td class="muted">' + esc(fmtDate(x.updated_at)) + '</td>' +
-      '</tr>';
-  }
-
-  function ticketTable(tickets) {
-    if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
-    var rows = tickets.map(ticketRowHtml).join('');
-      return '<tr class="clickable' + (x.is_ltsa ? ' is-ltsa' : '') +
-        (unassignedOpen ? ' unassigned-open' : '') + '" data-id="' + x.id + '">' +
-        '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-        '<td>' + esc(x.title) + '</td>' +
-        '<td>' + statusBadge(x.status) + '</td>' +
-        '<td>' + priBadge(x.priority) + '</td>' +
-        '<td class="muted">' + esc(siteShort(x.site_id)) + '</td>' +
-        '<td>' + (x.assigned_to ? esc(displayName(x.assigned_to))
-                                : '<span class="pill-unassigned">' + esc(t('list.unassigned')) + '</span>') +
-          /* v6.1: routed support group badge */
-          (state.v61 && x.assigned_group_id
-            ? ' <span class="badge status-assigned">' + esc(groupName(x.assigned_group_id)) + '</span>' : '') +
-        '</td>' +
-        '<td>' + badge(bCls, bLbl) +
-             (x.escalated ? ' ' + badge('escalated', t('detail.escalated')) : '') + '</td>' +
-        '<td class="muted">' + esc(fmtDate(x.updated_at)) + '</td>' +
+        '<td class="muted ticket-row-updated">' + esc(fmtDate(x.updated_at)) + '</td>' +
       '</tr>';
   }
 
@@ -1746,10 +2200,11 @@
     return '<th class="sortable" data-sort="' + key + '" style="cursor:pointer;white-space:nowrap">' +
       esc(t(SORTABLE_COLS[key])) + arrow + '</th>';
   }
-  function ticketTable(tickets, sort) {
+  function ticketTable(tickets, sort, compact) {
     if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     var rows = tickets.map(ticketRowHtml).join('');
-    return '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
+    return '<div class="ticket-table-wrap' + (compact ? ' ticket-table-compact' : '') +
+      '"><table class="tbl" role="table"><thead><tr>' +
       sortTh('ticket_no', sort) +
       (state.v7 ? '<th>' + esc(t('tickets.tracker')) + '</th>' : '') +
       sortTh('title', sort) +
@@ -1813,12 +2268,16 @@
   }
 
   async function viewTicketList(view) {
+    view.classList.add('ticket-list-page');
     var f = state.listFilters;
     /* v9.1 (#5, R4): reset to page 0 only when the filters/sort changed —
        pager clicks re-render with the same signature and keep their page. */
     var listSig = JSON.stringify({ f: f, s: state.listSort });
     if (state._listSig !== listSig) { state._listSig = listSig; state.listPage = 0; }
     var tickets = await fetchTickets(f, { limit: LIST_PAGE_SIZE, offset: state.listPage * LIST_PAGE_SIZE, sort: state.listSort });
+    var updates = await communicationUpdates(tickets.map(function (row) { return row.id; }));
+    var updatesById = new Map(updates.map(function (update) { return [update.ticket_id, update]; }));
+    tickets.forEach(function (row) { row.communication = updatesById.get(row.id); });
     /* v9.1 (#4, R4): assignee-filter options — the assignable pool. */
     var assignees = [];
     try {
@@ -1900,17 +2359,29 @@
     /* v3 U11: CSV export — dispatcher/admin/pm only. */
     var canExport = ['admin', 'dispatcher', 'pm'].indexOf(role) !== -1;
 
+    var sort = state.listSort || { key: 'updated_at', dir: 'desc' };
+    var sortChoices = {};
+    Object.keys(SORTABLE_COLS).forEach(function (key) {
+      sortChoices[key + ':asc'] = t(SORTABLE_COLS[key]) + ' ↑';
+      sortChoices[key + ':desc'] = t(SORTABLE_COLS[key]) + ' ↓';
+    });
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('list.title')) + '</h1>' +
       (L.can('ticket.create', role)
         ? '<button class="btn btn-primary" id="new-ticket-btn">+ ' + esc(t('nav.newTicket')) + '</button>' : '') +
       '</div>' +
       '<div class="tabs" id="status-tabs">' + tabBtns + '</div>' +
-      '<div class="card"><div class="filters">' +
-        '<div class="f search"><label>' + esc(t('common.search')) + '</label>' +
+      '<div class="card ticket-filter-card' + (state.ticketFiltersExpanded ? ' ticket-filters-expanded' : '') +
+        '"><div class="filters">' +
+        '<div class="f search"><label for="f-q">' + esc(t('common.search')) + '</label>' +
           '<input type="text" id="f-q" placeholder="' + esc(t('list.searchPh')) + '" value="' + esc(f.q) + '"></div>' +
+        '<button class="btn ticket-filter-toggle" id="ticket-filter-toggle" aria-controls="ticket-filter-options" aria-expanded="' +
+          Boolean(state.ticketFiltersExpanded) + '">' + esc(t('list.mobileFilters')) + '</button>' +
+        '<div class="ticket-filter-options" id="ticket-filter-options">' +
+        '<div class="f ticket-mobile-sort"><label for="ticket-mobile-sort">' + esc(t('list.mobileSort')) + '</label>' +
+          '<select id="ticket-mobile-sort">' + selectOptions(sortChoices, sort.key + ':' + sort.dir) + '</select></div>' +
         '<div class="f"><label>' + esc(t('list.filter.status')) + '</label>' +
-          '<select id="f-status">' + selectOpts(L.STATUSES, 'status.', f.status) + '</select></div>' +
+          '<select id="f-status">' + selectOptions(Object.assign({ '': t('common.all') }, Object.fromEntries(ticketStatusKeys().map(function (status) { return [status, ticketStatusName(status)]; }))), f.status) + '</select></div>' +
         /* v7.7: tracker filter */
         (state.v7
           ? '<div class="f"><label>' + esc(t('tickets.tracker')) + '</label>' +
@@ -1931,7 +2402,7 @@
         '<div class="f"><label>' + esc(t('list.filter.site')) + '</label>' +
           '<select id="f-site">' + siteOpts + '</select></div>' +
         /* v9 (#25): include subprojects in the project filter */
-        '<div class="f"><label>&nbsp;</label><label class="checkbox" style="padding-top:6px">' +
+        ('<div class="f"><label>&nbsp;</label><label class="checkbox" style="padding-top:6px">') +
           '<input type="checkbox" id="f-subtree"' + (f.subtree ? ' checked' : '') + '> ' +
           esc(t('list.filter.subtree')) + '</label></div>' +
         /* v9.1 (#15, R4): business-line filter */
@@ -1971,14 +2442,14 @@
             }).join('') + '</select></div>'
           : '') +
         /* v3 U6: quick-filter toggle chips */
-        '<div class="f"><label>&nbsp;</label><div class="qf-chips">' +
+        ('<div class="f"><label>&nbsp;</label><div class="qf-chips">') +
           '<button class="chip' + (f.unassignedOnly ? ' active' : '') + '" id="qf-unassigned">' +
             esc(t('list.quickFilter.unassignedOnly')) + '</button>' +
           '<button class="chip' + (f.contractOnly ? ' active' : '') + '" id="qf-contract">' +
             esc(t('list.quickFilter.contractOnly')) + '</button>' +
         '</div></div>' +
-      '</div>' +
-      '<div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '</div></div>' +
+      '<div class="ticket-filter-actions">' +
         '<button class="btn btn-sm" id="f-clear">' + esc(t('common.clear')) + '</button>' +
         (canExport ? '<button class="btn btn-sm" id="export-csv">' + esc(t('list.exportCsv')) + '</button>' : '') +
         viewsSel +
@@ -1986,7 +2457,7 @@
         '<button class="btn btn-sm btn-danger" id="view-del">' + esc(t('list.viewDelete')) + '</button>' +
       '</div>' +
       '<div class="list-scope-line" id="list-scope-line">' + scopeLineInner(tickets.length) + '</div>' +
-      '<div id="list-result">' + ticketTable(tickets, state.listSort) + '</div>' +
+      '<div id="list-result">' + ticketTable(tickets, state.listSort, true) + '</div>' +
       /* v9.1 (#5, R4): pager — "load more" is replaced by prev/next. */
       '<div style="margin-top:12px;display:flex;gap:8px;align-items:center;justify-content:center">' +
         '<button class="btn btn-sm" id="page-prev"' + (pg.hasPrev ? '' : ' disabled') + '>' +
@@ -1999,6 +2470,16 @@
     if (L.can('ticket.create', role)) {
       document.getElementById('new-ticket-btn').onclick = function () { nav('#/new'); };
     }
+    document.getElementById('ticket-filter-toggle').onclick = function () {
+      state.ticketFiltersExpanded = !state.ticketFiltersExpanded;
+      this.setAttribute('aria-expanded', String(state.ticketFiltersExpanded));
+      this.closest('.ticket-filter-card').classList.toggle('ticket-filters-expanded', state.ticketFiltersExpanded);
+    };
+    document.getElementById('ticket-mobile-sort').onchange = function () {
+      var values = this.value.split(':');
+      state.listSort = { key: values[0], dir: values[1] };
+      render();
+    };
     var deb = null;
     function refetch() {
       f.status = document.getElementById('f-status').value;
@@ -2114,6 +2595,26 @@
     var nextBtn = document.getElementById('page-next');
     if (nextBtn) nextBtn.onclick = function () { state.listPage++; render(); };
     bindTableNav(view);
+    var activityRows = Array.from(view.querySelectorAll('tr[data-id]'));
+    if (state.v26 && activityRows.length && state.profile.role !== 'customer') {
+      var checkingActivity = false;
+      var activityTimer = setInterval(async function () {
+        if (!activityRows[0].isConnected) { clearInterval(activityTimer); return; }
+        if (checkingActivity || document.hidden) return;
+        checkingActivity = true;
+        try {
+          var current = await communicationUpdates(activityRows.map(function (row) { return row.dataset.id; }));
+          var byId = new Map(current.map(function (item) { return [item.ticket_id, item]; }));
+          activityRows.forEach(function (row) {
+            var update = byId.get(row.dataset.id);
+            row.classList.toggle('ticket-needs-update', Boolean(update));
+            var slot = row.querySelector('[data-row-communication]');
+            if (slot) slot.innerHTML = communicationBadge(update);
+          });
+        } finally { checkingActivity = false; }
+      }, 30000);
+    }
+
   }
 
   /* v3 U11: export the CURRENTLY filtered tickets (all pages, cap 2000).
@@ -2155,9 +2656,200 @@
   }
 
   /* ---------------------------- ticket detail --------------------------- */
-  async function viewTicketDetail(view, id) {
+  function taskLink(ticketId, taskId) {
+    return '#/ticket/' + ticketId + '?task=' + taskId;
+  }
+
+  async function blockedTaskIds(tasks) {
+    var ids = tasks.filter(function (row) { return !row.completed_at && row.depends_on_task_id; })
+      .map(function (row) { return row.id; });
+    if (!state.v30 || !ids.length) return new Set();
+    var result = await sb.rpc('ticket_task_blocked', { p_tasks: ids });
+    if (result.error) throw result.error;
+    return new Set((result.data || []).filter(function (row) { return row.blocked; }).map(function (row) { return row.task_id; }));
+  }
+
+  function taskCard(task, prerequisite, blocked, ownTicket) {
+    var canEdit = state.v30 && !task.completed_at && ownTicket && (
+      [task.assignee_id, task.created_by].includes(state.profile.id) || ['admin', 'dispatcher'].includes(state.profile.role));
+    return '<details class="task-card' + (blocked ? ' task-blocked' : '') + '" id="task-' + task.id + '"><summary><strong>' +
+      esc(task.description) + '</strong> <span class="task-assignee">' + esc(displayName(task.assignee_id)) + ' · ' +
+      esc(t(task.completed_at ? 'task.done' : blocked ? 'task.blocked' : 'task.open')) + '</span></summary>' +
+      '<small>' + esc(displayName(task.created_by) + ' · ' + fmtDate(task.created_at)) + '</small>' +
+      (task.depends_on_task_id ? '<p>' + esc(t('task.depends')) + ' · ' + (prerequisite
+        ? '<a href="' + taskLink(prerequisite.ticket_id, prerequisite.id) + '">' + esc(prerequisite.description) +
+          '</a> · ' + esc(displayName(prerequisite.assignee_id) + ' · ' + t(prerequisite.completed_at ? 'task.done' : 'task.open'))
+        : esc(t('task.unavailable'))) + '</p>' : '') +
+      (task.completed_at ? '<p>' + esc(t('task.done') + ' · ' + displayName(task.completed_by) + ' · ' + fmtDate(task.completed_at)) + '</p>' : '') +
+      (!ownTicket ? '<a class="btn btn-sm" href="' + taskLink(task.ticket_id, task.id) + '">' + esc(t('task.ticket')) + '</a>' : '') +
+      (canEdit ? '<button class="btn btn-sm" data-task-dependency="' + task.id + '">' + esc(t('task.dependency')) + '</button>' : '') +
+      (!task.completed_at && ownTicket && task.assignee_id === state.profile.id ?
+        '<button class="btn btn-primary btn-sm" data-task-complete="' + task.id + '"' + (blocked ? ' disabled' : '') + '>' +
+        esc(t('task.complete')) + '</button>' : '') + '</details>';
+  }
+
+  async function viewMyTasks(view) {
+    if (!state.v29 || state.profile.role === 'customer') return;
+    var result = await sb.from('ticket_tasks').select('*').eq('assignee_id', state.profile.id).order('created_at', { ascending: false });
+    if (result.error) throw result.error;
+    var tasks = result.data || [];
+    var blocked = await blockedTaskIds(tasks);
+    var ids = Array.from(new Set(tasks.map(function (row) { return row.ticket_id; })));
+    var tickets = ids.length ? await sb.from('tickets').select('id,ticket_no,title').in('id', ids) : { data: [] };
+    if (tickets.error) throw tickets.error;
+    await resolveNames(tasks.flatMap(function (row) { return [row.created_by, row.completed_by]; }).filter(Boolean));
+    var ticketMap = new Map((tickets.data || []).map(function (row) { return [row.id, row]; }));
+    view.innerHTML = '<div class="page-head"><h1>' + esc(t('task.mine')) + '</h1></div><div class="card">' +
+      (tasks.sort(function (a,b) { return Number(Boolean(a.completed_at))-Number(Boolean(b.completed_at)); })
+        .filter(function (row) { return ticketMap.has(row.ticket_id); }).map(function (row) {
+          var ticket = ticketMap.get(row.ticket_id);
+          return '<article class="task-list-row"><a href="' + taskLink(row.ticket_id, row.id) + '"><strong>' +
+            esc(L.formatTicketNo(ticket.ticket_no) + ' · ' + ticket.title) + '</strong><span>' +
+            esc(row.description) + '</span></a>' + badge(row.completed_at ? 'sla-ok' : 'status-open',
+              t(row.completed_at ? 'task.done' : blocked.has(row.id) ? 'task.blocked' : 'task.open')) + '</article>';
+        }).join('') || '<p>' + esc(t('task.empty')) + '</p>') + '</div>';
+  }
+
+  async function renderTicketTasks(ticket, selected) {
+    var panel = document.getElementById('ticket-task-panel');
+    if (!panel) return;
+    var familyResult = state.v30 ? await sb.rpc('ticket_task_family', { p_ticket: ticket.id }) : { data: [] };
+    if (!panel.isConnected) return;
+    if (familyResult.error) { panel.textContent = translateRpcError(familyResult.error.message); return; }
+    var family = familyResult.data && familyResult.data.length ? familyResult.data : [{
+      ticket_id: ticket.id, parent_id: null, depth: ticket.parent_ticket_id ? 1 : 0,
+      ticket_no: ticket.ticket_no, title: ticket.title
+    }];
+    var result = await sb.from('ticket_tasks').select('*').in('ticket_id', family.map(function (row) {
+      return row.ticket_id;
+    })).order('created_at', { ascending: false });
+    if (!panel.isConnected) return;
+    if (result.error) { panel.textContent = translateRpcError(result.error.message); return; }
+    var tasks = result.data || [];
+    var blocked = await blockedTaskIds(tasks);
+    await resolveNames(tasks.flatMap(function (row) { return [row.assignee_id, row.created_by, row.completed_by]; }).filter(Boolean));
+    if (!panel.isConnected) return;
+    var familyById = new Map(family.map(function (row) { return [row.ticket_id, row]; }));
+    var tasksById = new Map(tasks.map(function (row) { return [row.id, row]; }));
+    var viewTicket = familyById.get(ticket.id);
+    function branch(row) {
+      var own = row.ticket_id === ticket.id;
+      var branchTasks = tasks.filter(function (task) {
+        return task.ticket_id === row.ticket_id && (own || !viewTicket.depth || !task.completed_at);
+      });
+      var children = family.filter(function (child) { return child.parent_id === row.ticket_id; });
+      return '<section class="task-tree-branch' + (own ? ' task-tree-current' : '') + '"><h3>' +
+        (own ? esc(L.formatTicketNo(row.ticket_no) + ' · ' + row.title) :
+          '<a href="#/ticket/' + row.ticket_id + '">' + esc(L.formatTicketNo(row.ticket_no) + ' · ' + row.title) + '</a>') +
+        ' <small>' + branchTasks.filter(function (task) { return !task.completed_at; }).length + ' · ' + esc(t('task.open')) + '</small></h3>' +
+        (branchTasks.map(function (task) { return taskCard(task, tasksById.get(task.depends_on_task_id), blocked.has(task.id), own); }).join('') ||
+          '<p class="muted">' + esc(t('task.empty')) + '</p>') + children.map(branch).join('') + '</section>';
+    }
+    var pending = tasks.filter(function (task) { return !task.completed_at; }).length;
+    panel.innerHTML = '<h2>' + esc(t('task.ticket')) + '</h2><p class="task-tree-count">' +
+      esc(t('task.treeCount', { count: pending })) + '</p>' + family.filter(function (row) {
+        return !familyById.has(row.parent_id);
+      }).map(branch).join('');
+    panel.querySelectorAll('[data-task-dependency]').forEach(function (button) {
+      button.onclick = function () {
+        var task = tasksById.get(button.dataset.taskDependency);
+        var options = { '': t('common.none') };
+        tasks.filter(function (candidate) { return candidate.id !== task.id; }).forEach(function (candidate) {
+          options[candidate.id] = L.formatTicketNo(familyById.get(candidate.ticket_id).ticket_no) + ' · ' +
+            candidate.description + ' · ' + displayName(candidate.assignee_id);
+        });
+        var close = openModal(t('task.dependency'), '<div class="field"><label for="dependency-task">' +
+          esc(t('task.depends')) + '</label><select id="dependency-task">' + selectOptions(options, task.depends_on_task_id || '') +
+          '</select></div>', '<button class="btn btn-primary" id="dependency-save">' + esc(t('common.save')) + '</button>');
+        document.getElementById('dependency-save').onclick = async function () {
+          var save = this;
+          save.disabled = true;
+          try {
+            var result = await sb.rpc('set_ticket_task_dependency', { p_task: task.id,
+              p_prerequisite: document.getElementById('dependency-task').value || null });
+            if (result.error) throw result.error;
+            close();
+            await renderTicketTasks(ticket, task.id);
+          } catch (error) { apiError(error); save.disabled = false; }
+        };
+      };
+    });
+    panel.querySelectorAll('[data-task-complete]').forEach(function (b) {
+      b.onclick = async function () {
+        b.disabled = true;
+        try {
+          var response = await sb.rpc('complete_ticket_task', { p_task: b.dataset.taskComplete });
+          if (response.error) throw response.error;
+          await renderTicketTasks(ticket, b.dataset.taskComplete);
+        } catch (error) { apiError(error); b.disabled = false; }
+      };
+    });
+    if (selected) {
+      var detail = document.getElementById('task-' + selected);
+      if (detail && panel.contains(detail)) {
+        detail.open = true;
+        detail.classList.add('task-focused');
+        detail.querySelector('summary').focus({ preventScroll: true });
+        detail.scrollIntoView({ block: 'center' });
+      } else {
+        panel.insertAdjacentHTML('beforeend', '<p>' + esc(t('task.unavailable')) + '</p>');
+        panel.scrollIntoView({ block: 'center' });
+      }
+    }
+  }
+
+  async function bindTaskMention(ticket, view) {
+    var field = view.querySelector('#task-mention');
+    if (!field) return;
+    var result = await sb.rpc('ticket_task_candidates', { p_ticket: ticket.id });
+    if (!field.isConnected || result.error) return;
+    var people = result.data || [];
+    var body = view.querySelector('#comment-input');
+    var select = field.querySelector('select');
+    var checkbox = field.querySelector('input');
+    people.forEach(function (person) { select.add(new Option(person.display_name, person.id)); });
+    select.onchange = function () {
+      var person = people.find(function (p) { return p.id === select.value; });
+      checkbox.disabled = !person;
+      if (!person) { checkbox.checked = false; return; }
+      var cursor = body.selectionStart;
+      var prefix = body.value.slice(0, cursor);
+      var mention = prefix.match(/(?:^|\s)@[^@\n]*$/);
+      var start = mention ? prefix.lastIndexOf('@') : cursor;
+      var spacer = start > 0 && !/\s/.test(body.value[start - 1]) ? ' ' : '';
+      body.setRangeText(spacer + '@' + person.display_name + ' ', start, cursor, 'end');
+      body.focus();
+    };
+    body.addEventListener('input', function () {
+      var token = /(?:^|\s)@([^@\n]*)$/.exec(body.value.slice(0, body.selectionStart));
+      if (!token || select.value) return;
+      var term = token[1].toLocaleLowerCase(currentLocale());
+      Array.from(select.options).slice(1).forEach(function (option) {
+        option.hidden = !option.text.toLocaleLowerCase(currentLocale()).includes(term);
+      });
+      field.classList.add('mention-active');
+    });
+    field.hidden = !people.length;
+  }
+
+  async function showChatOnly(view, id) {
+    if (!state.v28 || state.profile.role === 'customer') return false;
+    var result = await sb.rpc('ticket_chat_context', { p_ticket: id });
+    var ticket = result.data && result.data[0];
+    if (result.error || !ticket || !view.isConnected) return false;
+    ticket.id = id;
+    await resolveNames(ticket.assigned_to ? [ticket.assigned_to] : []);
+    view.innerHTML = '<div class="page-head"><h1>' + esc(L.formatTicketNo(ticket.ticket_no)) +
+      '</h1><a class="btn" href="#/tickets">' + esc(t('detail.backToList')) +
+      '</a></div><section class="card" id="ticket-chat-panel"></section>';
+    await renderTicketChat(ticket);
+    return true;
+  }
+
+  async function viewTicketDetail(view, id, target, item) {
     var tr = await sb.from('tickets').select('*').eq('id', id).single();
     if (tr.error || !tr.data) {
+      if (await showChatOnly(view, id)) return;
       /* v7.15: a missing or RLS-hidden ticket surfaces PostgREST's raw
          PGRST116 text ("Cannot coerce the result to a single JSON
          object"). Show a friendly notice instead; not-found and
@@ -2169,8 +2861,15 @@
       return;
     }
     var ticket = tr.data;
+    if (ticket.mail_merged_into) {
+      view.innerHTML = ('<div class="card"><p>' + esc(t('ui.ingresso')) + ' ') + esc(L.formatTicketNo(ticket.ticket_no)) +
+        (' ' + esc(t('ui.archiviato.la.conversazione.e.disponibile.nel.ticket.di.destinazione')) + '</p>') +
+        '<a class="btn btn-primary" href="#/ticket/' + esc(ticket.mail_merged_into) + ('">' + esc(t('ui.apri.ticket.di.destinazione')) + '</a></div>');
+      return;
+    }
     // Client-side visibility check mirrors the contract (RLS already filtered).
     if (!L.canViewTicket(ticket, state.profile)) {
+      if (await showChatOnly(view, id)) return;
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
       return;
     }
@@ -2203,25 +2902,36 @@
     var p = state.profile, role = p.role;
     var ctx = L.transitionCtx(ticket, p);
     var transitions = ticketTransitions(ticket, role, ctx);
-    var canAssign = L.can('ticket.assign', role);
+    var inboxTicket = state.v15 && state.sites.some(function (site) { return site.id === ticket.site_id && site.is_inbox; });
+    var canAssign = !inboxTicket && L.can('ticket.assign', role);
+    if (inboxTicket) transitions = [];
     var canFieldReport = L.can('ticket.fieldreport', role) && ((role !== 'engineer' && role !== 'tech_manager') || ctx.isAssignee);
-    var canEditCore = L.can('ticket.edit.core', role) ||
-                      (role === 'customer' && ctx.isCreator && ticket.status === 'open');
+    var canEditCore = !inboxTicket && (L.can('ticket.edit.core', role) ||
+                      (role === 'customer' && ctx.isCreator && ticket.status === 'open'));
     var canUpload = L.canUploadPhoto(ticket, p);
+    var ticketSite = state.sites.find(function (site) { return site.id === ticket.site_id; });
+    var canRoute = state.v15 && ticket.status === 'open' && L.can('ticket.edit.core', role);
+    var canTriageEmail = state.v25 && canRoute && inboxTicket && ticket.intake_channel === 'email' &&
+      ['admin', 'dispatcher'].includes(role);
+    var canTakeCharge = state.v15 && !L.responseStoppedAt(ticket) && ticketSite && !ticketSite.is_inbox &&
+      !['resolved', 'closed'].includes(ticket.status) &&
+      ((ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)) || L.can('ticket.edit.core', role));
     var isCustomer = role === 'customer';
 
     /* ----- SLA badges ----- */
     var clocks = L.ticketSla(ticket);
     function clockCard(key) {
       var c = clocks[key];
-      var stopped = key === 'response' ? ticket.responded_at :
+      var stopped = key === 'response' ? L.responseStoppedAt(ticket) :
                     key === 'onsite' ? ticket.visited_at : ticket.resolved_at;
       var cls = c.state === 'breached' ? 'sla-breached' :
                 c.state === 'warning' ? 'sla-warning' : 'sla-ok';
       var label = c.state === 'breached' ? t('detail.sla.breached') :
                   c.state === 'warning' ? t('detail.sla.warning') : t('detail.sla.ok');
       var sub = stopped ? t('detail.sla.stopped') + ' · ' + fmtDate(stopped) : slaCountdown(c);
-      return '<div class="sla-clock"><div class="clock-name">' + esc(t('detail.sla.' + key)) + '</div>' +
+      var deadline = { response: ticket.sla_response_at, onsite: ticket.sla_onsite_at, resolution: ticket.sla_resolve_at }[key];
+      if (!deadline) return '';
+      return '<div class="sla-clock"><div class="clock-name">'  + esc(t('detail.sla.' + key)) + '</div>' +
         '<div class="clock-line">' + badge(cls, label) +
         '<span class="clock-time">' + esc(sub) + '</span></div></div>';
     }
@@ -2237,19 +2947,27 @@
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
-        statusBadge(ticket.status) + priBadge(ticket.priority) +
+        (inboxTicket ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
         badge('status-open', sourceLabel(ticket.source)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
+      (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
+        (canTriageEmail ? t('ui.smista.email') : t('ui.route.to.project')) + '</button> ' : '') +
+      (canTakeCharge ? ('<button class="btn btn-primary btn-sm" id="take-charge">' + esc(t('ui.take.charge')) + '</button>') : '') +
+      (state.v28 && !isCustomer ? '<button class="btn btn-sm" id="ticket-overview-btn">' +
+        esc(t('ticketReader.timeline')) + '</button>' : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
+          (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
+            (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
-          (ticket.is_ltsa && state.contracts[ticket.site_id]
+          (ticket.is_ltsa && ticket.sla_reaction_minutes == null && state.contracts[ticket.site_id]
             ? '<div class="hint" style="margin-top:8px">' + esc(t('ticket.contractReq')) + '： ' +
               esc(t('ticket.contractReqLine', {
                 resp: state.contracts[ticket.site_id].response_hours != null
@@ -2340,9 +3058,15 @@
           '<div id="comment-list"></div>' +
           '<div class="field" style="margin-top:10px"><textarea id="comment-input" placeholder="' +
             esc(t('detail.comments.addPh')) + '"></textarea></div>' +
+          (state.v29 && !isCustomer ? '<div id="task-mention" class="task-mention" hidden><label>' + esc(t('task.mention')) +
+            '<select id="task-person"><option value="">—</option></select></label>' +
+            '<label><input type="checkbox" id="task-assign" disabled> ' + esc(t('task.assign')) + '</label></div>' : '') +
           '<div class="form-actions" style="margin-top:0"><button class="btn btn-primary btn-sm" id="comment-post">' +
             esc(t('detail.comments.post')) + '</button></div>' +
         '</div>' +
+        (state.v29 && !isCustomer ? '<section class="card" id="ticket-task-panel"></section>' : '') +
+        (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
+        (state.v26 && !isCustomer ? '<section class="card" id="ticket-chat-panel"></section>' : '') +
       '</div>' +
       '<div>' + // right column: facts rail
         '<div class="card"><h2>' + esc(t('common.details')) + '</h2>' +
@@ -2372,7 +3096,7 @@
           ? '<div class="card"><h2>' + esc(t('detail.transitions')) + '</h2>' +
             '<div class="status-btns">' + transitions.map(function (to) {
               return '<button class="btn btn-sm" data-transition="' + to + '">' +
-                esc(t('detail.transition.to')) + ' “' + esc(t('status.' + to)) + '”</button>';
+                esc(t('detail.transition.to')) + ' “' + esc(ticketStatusName(to, ticket.workflow_key)) + '”</button>';
             }).join('') + '</div></div>'
           : '') +
         '<div class="card"><h2>' + esc(t('detail.timeline')) + '</h2><ul class="timeline" id="timeline"></ul></div>' +
@@ -2408,6 +3132,31 @@
       '</div></div>';
 
     view.innerHTML = html;
+    if (state.v15) {
+      var elapsed = document.getElementById('first-response-elapsed');
+      var updateElapsed = function () {
+        elapsed.textContent = L.elapsedHHMM(ticket.first_notified_at || ticket.created_at, L.responseStoppedAt(ticket));
+      };
+      updateElapsed();
+      if (!L.responseStoppedAt(ticket)) {
+        var clockId = setInterval(function () {
+          if (!elapsed.isConnected) { clearInterval(clockId); return; }
+          updateElapsed();
+        }, 1000);
+      }
+    }
+    if (canRoute) document.getElementById('route-ticket').onclick = function () {
+      if (canTriageEmail) openInboxEmailTriage(ticket);
+      else openTicketRouting(ticket);
+    };
+    if (canTakeCharge) document.getElementById('take-charge').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.rpc('take_ticket_in_charge', { p_ticket_id: ticket.id });
+        if (result.error) throw result.error;
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
     document.getElementById('back-btn').onclick = function () { nav('#/tickets'); };
     /* v3 F9: print report (staff only). */
     var prBtn = document.getElementById('print-report-btn');
@@ -2491,7 +3240,15 @@
               btn.disabled = false; return;
             }
           }
+          var transitionValues = null;
+          if (missingTrackerFields(ticket, to, ticket.custom_values)) {
+            transitionValues = await new Promise(function (resolve) {
+              promptCustomTicketValues(ticket, to, function (values) { resolve(values); }, function () { resolve(null); });
+            });
+            if (!transitionValues) { btn.disabled = false; return; }
+          }
           var patch = { status: to };
+          if (transitionValues) patch.custom_values = transitionValues;
           // v2: resolved_at is set when entering resolved OR pending_customer
           // (customer confirmation); cleared when rework starts.
           if (to === 'resolved' || to === 'pending_customer') {
@@ -2503,7 +3260,7 @@
           }
           // v2: closed_at is set when entering closed.
           if (to === 'closed') patch.closed_at = new Date().toISOString();
-          var r = await sb.from('tickets').update(patch).eq('id', ticket.id);
+          var r = await sb.from('tickets').update(patch).eq('id', ticket.id).eq('status', ticket.status).select('id').single();
           if (r.error) throw r.error;
           /* v12 (M9-06, §6.8): approval sub-ticket inventory linkage.
              Status first, inventory second: if the finalize/release RPC
@@ -2611,7 +3368,11 @@
       }
       var btn = this; btn.disabled = true;
       try {
-        var ins = await sb.from('ticket_comments').insert({
+        var person = view.querySelector('#task-person');
+        var ins = person && person.value ? await sb.rpc('post_targeted_ticket_comment', {
+          p_ticket: ticket.id, p_body: body, p_internal: isInternal,
+          p_person: person.value, p_task: view.querySelector('#task-assign').checked
+        }) : await sb.from('ticket_comments').insert({
           ticket_id: ticket.id, author_id: state.profile.id,
           body: body, is_internal: isInternal
         });
@@ -2621,7 +3382,7 @@
         notifyTicketEvent('comment_added', ticket, { comment: body },
           { staffOnly: isInternal });
         // First PUBLIC comment stops the response clock (contract §4).
-        if (!isInternal && !ticket.responded_at) {
+        if (!isInternal && !ticket.first_notified_at && !ticket.responded_at) {
           var up = await sb.from('tickets')
             .update({ responded_at: new Date().toISOString() }).eq('id', ticket.id);
           if (!up.error) toast(t('detail.comments.firstPublic'), 'ok');
@@ -2632,6 +3393,8 @@
     };
 
     /* ----- timeline (synthesized — no audit table in v1 contract) ----- */
+    var timelineButton = document.getElementById('ticket-overview-btn');
+    if (timelineButton) timelineButton.onclick = function () { openTicketOverviewTimeline(ticket, events); };
     renderTimeline(ticket, comments, photos, events);
     if (state.v3 && !isCustomer) loadRelatedTickets(ticket.id);
     if (!isCustomer && state.v7) loadSubTickets(ticket);
@@ -2639,12 +3402,34 @@
     /* v7.11: service reports + v7.14 custom fields */
     if (!isCustomer && state.v7) loadServiceReports(ticket);
     if (state.v7) renderCustomFieldValues(ticket);
+    if (state.v26 && !isCustomer) await Promise.all([
+      renderTicketMail(ticket), renderTicketChat(ticket), refreshCommunicationHeading(ticket)
+    ]);
+    else if (state.v24 && !isCustomer) await renderTicketMail(ticket);
     var cfBtn = document.getElementById('cf-edit-btn');
     if (cfBtn) cfBtn.onclick = function () { openCustomFieldsModal(ticket, function () { render(); }); };
     var ruBtn = document.getElementById('report-upload-btn');
     if (ruBtn) ruBtn.onclick = function () {
       openServiceReportModal(ticket, function () { render(); });
     };
+    if (state.v29 && !isCustomer) await Promise.all([
+      bindTaskMention(ticket, view), renderTicketTasks(ticket, target === 'task' ? item : null)
+    ]);
+    if (view.isConnected && !isCustomer && item && (target === 'email' || target === 'chat')) {
+      var message = target === 'email' ? view.querySelector('#ticket-mail-panel [data-email-open="' + CSS.escape(item) + '"]') :
+        view.querySelector('#chat-' + CSS.escape(item));
+      if (message) {
+        var thread = message.closest('[data-ticket-thread]');
+        if (thread) thread.open = true;
+        if (target === 'chat') {
+          message.tabIndex = -1;
+          message.classList.add('chat-timeline-focus');
+        }
+        message.focus({ preventScroll: true });
+        message.scrollIntoView({ block: 'center' });
+        if (target === 'email') message.click();
+      } else toast(t('detail.notFoundOrNoAccess'), 'error');
+    }
     var nsb = document.getElementById('new-sub-btn');
     if (nsb) nsb.onclick = function () {
       /* v7.10: spare-part approval sub-ticket goes to HQ (dispatcher/admin). */
@@ -2679,7 +3464,7 @@
           ' <span class="muted">' + esc(fmtDate(a.created_at)) + '</span></div>';
       }).join('');
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -2772,132 +3557,134 @@
   function renderCustomFieldValues(ticket) {
     var box = document.getElementById('cf-list');
     if (!box) return;
-    var fields = fieldsForTracker(ticket.tracker);
+    var values = ticket.custom_values || {};
+    var fields = fieldsForTicketState(ticket, ticket.status).filter(function (field) {
+      return L.fieldDepVisible(field, values);
+    });
     if (!fields.length) {
       box.innerHTML = '<div class="empty muted">—</div>';
       return;
     }
-    var values = ticket.custom_values || {};
-    box.innerHTML = '<dl class="kv">' + fields.filter(function (f) {
-      return L.fieldVisibleIn(f, ticket.status);
-    }).map(function (f) {
+    box.innerHTML = '<dl class="kv">' + fields.map(function (f) {
       var v = values[f.key];
-      var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+      var label = customFieldLabel(f);
       var disp;
       if (f.type === 'checkbox') disp = v ? '✓' : '—';
       else if (f.type === 'checklist') disp = Array.isArray(v) ? esc(v.join(', ')) : '—';
       else if (f.type === 'signature') disp = v ? '✓' : '—';
       else disp = v == null || v === '' ? '—' : esc(String(v));
-      return '<dt>' + esc(label) + (f.required ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd>';
+      return '<dt>' + esc(label) + (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd>';
     }).join('') + '</dl>';
   }
 
-  /** v7.14: edit custom-field values (per tracker), validated by logic.js. */
-  function openCustomFieldsModal(ticket, done) {
-    var fields = fieldsForTracker(ticket.tracker).filter(function (f) {
-      return L.fieldVisibleIn(f, ticket.status);
-    });
-    var values = Object.assign({}, ticket.custom_values || {});
-    function fldHtml(f) {
-      var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
-      var v = values[f.key];
-      var opts = Array.isArray(f.options) ? f.options : [];
-      var inner;
-      switch (f.type) {
-        case 'textarea':
-          inner = '<textarea id="cf-' + f.key + '" style="height:70px">' + esc(v || '') + '</textarea>';
-          break;
-        case 'number':
-          inner = '<input type="number" step="any" id="cf-' + f.key + '" value="' + esc(v == null ? '' : v) + '">';
-          break;
-        case 'date':
-          inner = '<input type="date" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-          break;
-        case 'url':
-          inner = '<input type="url" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-          break;
-        case 'dropdown':
-          inner = '<select id="cf-' + f.key + '"><option value=""></option>' + opts.map(function (o) {
-            return '<option value="' + esc(o) + '"' + (String(v) === String(o) ? ' selected' : '') + '>' +
-              esc(o) + '</option>';
-          }).join('') + '</select>';
-          break;
-        case 'checkbox':
-          inner = '<input type="checkbox" id="cf-' + f.key + '"' + (v ? ' checked' : '') + '>';
-          break;
-        case 'checklist':
-          inner = opts.map(function (o) {
-            var on = Array.isArray(v) && v.indexOf(o) !== -1;
-            return '<label style="display:block;font-weight:normal"><input type="checkbox" class="cf-cl-' +
-              f.key + '" value="' + esc(o) + '"' + (on ? ' checked' : '') + '> ' + esc(o) + '</label>';
-          }).join('');
-          break;
-        case 'signature':
-          inner = '<input type="text" id="cf-' + f.key + '" placeholder="data:…" value="' +
-            esc(v ? '✓' : '') + '" disabled>';
-          break;
-        default:
-          inner = '<input type="text" id="cf-' + f.key + '" value="' + esc(v || '') + '">';
-      }
-      return '<div class="field" id="cfw-' + f.key + '"><label>' + esc(label) +
-        (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</label>' + inner + '</div>';
+  function customFieldInput(f, values, status, prefix) {
+    var label = customFieldLabel(f);
+    var v = values[f.key];
+    if (f.workflow_mode === 'readonly') {
+      return '<div class="field"><label>' + esc(label) + (' · ' + esc(t('ui.read.only')) + '</label><div>') +
+        esc(Array.isArray(v) ? v.join(', ') : v == null || v === '' ? '—' : String(v)) + '</div></div>';
     }
-    var body = fields.map(fldHtml).join('');
-    var close = openModal(t('cf.title'), body,
-      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
-    document.getElementById('m-cancel').onclick = close;
-    /* v8 (#23): field dependencies — re-evaluate visibility on every
-       input; a field whose dependency fails is not rendered at all. */
-    function collectCfValues() {
-      var out = Object.assign({}, values);
-      fields.forEach(function (f) {
-        var el = document.getElementById('cf-' + f.key);
-        if (f.type === 'checkbox') { if (el) out[f.key] = el.checked; }
-        else if (f.type === 'checklist') {
-          out[f.key] = Array.prototype.map.call(
-            document.querySelectorAll('.cf-cl-' + f.key + ':checked'),
-            function (x) { return x.value; });
-        } else if (f.type === 'signature') { /* unchanged here */ }
-        else if (el) out[f.key] = el.value;
+    var opts = Array.isArray(f.options) ? f.options : [];
+    var inner;
+    switch (f.type) {
+      case 'textarea':
+        inner = '<textarea id="' + prefix + 'cf-' + esc(f.key) + '" style="height:70px">' + esc(v == null ? '' : v) + '</textarea>';
+        break;
+      case 'number':
+        inner = '<input type="number" step="any" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'date':
+        inner = '<input type="date" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'url':
+        inner = '<input type="url" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+        break;
+      case 'dropdown':
+        inner = '<select id="' + prefix + 'cf-' + esc(f.key) + '"><option value=""></option>' + opts.map(function (o) {
+          return '<option value="' + esc(o) + '"' + (String(v) === String(o) ? ' selected' : '') + '>' +
+            esc(o) + '</option>';
+        }).join('') + '</select>';
+        break;
+      case 'checkbox':
+        inner = '<input type="checkbox" id="' + prefix + 'cf-' + esc(f.key) + '"' + (v ? ' checked' : '') + '>';
+        break;
+      case 'checklist':
+        inner = opts.map(function (o) {
+          var on = Array.isArray(v) && v.indexOf(o) !== -1;
+          return '<label style="display:block;font-weight:normal"><input type="checkbox" class="' + prefix + 'cf-cl-' +
+            esc(f.key) + '" value="' + esc(o) + '"' + (on ? ' checked' : '') + '> ' + esc(o) + '</label>';
+        }).join('');
+        break;
+      case 'signature':
+        inner = '<input type="text" id="' + prefix + 'cf-' + esc(f.key) + '" placeholder="data:…" value="' +
+          esc(v ? '✓' : '') + '" disabled>';
+        break;
+      default:
+        inner = '<input type="text" id="' + prefix + 'cf-' + esc(f.key) + '" value="' + esc(v == null ? '' : v) + '">';
+    }
+    return '<div class="field" id="' + prefix + 'cfw-' + esc(f.key) + '"><label>' + esc(label) +
+      (L.fieldRequiredIn(f, status) ? '<span class="req">*</span>' : '') + '</label>' + inner + '</div>';
+  }
+
+  function bindCustomTicketInputs(container, fields, values, prefix) {
+    function read() {
+      var out = Object.assign({}, values || {});
+      fields.forEach(function (field) {
+        if (field.workflow_mode === 'readonly' || field.type === 'signature') return;
+        var wrapper = container.querySelector('#' + prefix + 'cfw-' + CSS.escape(field.key));
+        var input = wrapper && wrapper.querySelector('#' + prefix + 'cf-' + CSS.escape(field.key));
+        if (field.type === 'checklist' && wrapper) {
+          out[field.key] = Array.from(wrapper.querySelectorAll('input:checked'), function (entry) { return entry.value; });
+        } else if (input) {
+          out[field.key] = field.type === 'checkbox' ? input.checked : input.value.trim();
+        }
       });
       return out;
     }
-    function applyDeps() {
-      var cur = collectCfValues();
-      fields.forEach(function (f) {
-        var w = document.getElementById('cfw-' + f.key);
-        if (w) w.style.display = L.fieldDepVisible(f, cur) ? '' : 'none';
+    function refresh() {
+      var current = read();
+      fields.forEach(function (field) {
+        var wrapper = container.querySelector('#' + prefix + 'cfw-' + CSS.escape(field.key));
+        if (wrapper) wrapper.hidden = !L.fieldDepVisible(field, current);
       });
     }
-    fields.forEach(function (f) {
-      var el = document.getElementById('cf-' + f.key);
-      if (el) { el.addEventListener('change', applyDeps); el.addEventListener('input', applyDeps); }
-      document.querySelectorAll('.cf-cl-' + f.key).forEach(function (c) {
-        c.addEventListener('change', applyDeps);
-      });
-    });
-    applyDeps();
+    container.oninput = refresh;
+    container.onchange = refresh;
+    refresh();
+    return read;
+  }
+
+  function promptCustomTicketValues(ticket, status, onSave, onCancel) {
+    var fields = fieldsForTicketState(ticket, status);
+    var values = ticket.custom_values || {};
+    var close = openModal(t('cf.title'), '<div id="cf-editor">' + fields.map(function (field) {
+      return customFieldInput(field, values, status, '');
+    }).join('') + '</div>',
+    '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+    '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var read = bindCustomTicketInputs(document.getElementById('cf-editor'), fields, values, '');
+    var cancel = function () { close(); if (onCancel) onCancel(); };
+    document.getElementById('m-cancel').onclick = cancel;
+    document.getElementById('m-x').onclick = cancel;
+    document.getElementById('m-back').onclick = function (event) { if (event.target === this) cancel(); };
     document.getElementById('m-save').onclick = async function () {
-      var btn = this; btn.disabled = true;
+      this.disabled = true;
       try {
-        var out = Object.assign({}, values);
-        fields.forEach(function (f) {
-          if (f.type === 'checkbox') out[f.key] = document.getElementById('cf-' + f.key).checked;
-          else if (f.type === 'checklist') {
-            out[f.key] = Array.prototype.map.call(
-              document.querySelectorAll('.cf-cl-' + f.key + ':checked'),
-              function (el) { return el.value; });
-          } else if (f.type === 'signature') { /* unchanged here */ }
-          else out[f.key] = document.getElementById('cf-' + f.key).value;
-        });
-        var errs = L.validateCustomValues(fields, out, ticket.status);
-        if (errs.length) { toast(t('cf.invalid'), 'error'); btn.disabled = false; return; }
-        var r = await sb.from('tickets').update({ custom_values: out }).eq('id', ticket.id);
-        if (r.error) throw r.error;
-        close(); done();
-      } catch (e) { apiError(e); btn.disabled = false; }
+        var out = read();
+        if (L.validateCustomValues(fields, out, status).length) throw new Error(t('cf.invalid'));
+        await onSave(out);
+        close();
+      } catch (error) { apiError(error); this.disabled = false; }
     };
+  }
+
+  function openCustomFieldsModal(ticket, done) {
+    promptCustomTicketValues(ticket, ticket.status, async function (values) {
+      var result = await sb.from('tickets').update({ custom_values: values }).eq('id', ticket.id)
+        .eq('status', ticket.status).select('id').single();
+      if (result.error) throw result.error;
+      done();
+    });
   }
 
   /* v7.10: load child tickets (parent_ticket_id) + show their status. */
@@ -2988,7 +3775,7 @@
         loadTicketPeople(ticket);
       };
     } catch (e) {
-      cBox.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      cBox.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -3036,7 +3823,7 @@
           '</div>';
       }).join('');
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
 
@@ -3101,8 +3888,11 @@
         if (engId) patch.assigned_to = engId;
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
-        if (ticket.status === 'open') patch.status = 'assigned';
-        var r = await sb.from('tickets').update(patch).eq('id', ticket.id);
+        if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned') &&
+            trackerTransitionAllows(ticket, 'assigned') && !missingTrackerFields(ticket, 'assigned', ticket.custom_values)) {
+          patch.status = 'assigned';
+        }
+        var r = await sb.from('tickets').update(patch).eq('id', ticket.id).select('id').single();
         if (r.error) throw r.error;
         /* v6.2 item 15: notify assignment (single event — the implied
            open→assigned status change does not send a second mail). */
@@ -3283,7 +4073,7 @@
     var ev = [];
     function add(ts, label, kind) { if (ts) ev.push({ ts: ts, label: label, kind: kind || 'created' }); }
     add(ticket.created_at, t('detail.tl.created'), 'created');
-    add(ticket.responded_at, t('detail.tl.responded'), 'responded');
+    add(L.responseStoppedAt(ticket), t('detail.tl.responded'), 'responded');
     add(ticket.visited_at, t('detail.tl.visited'), 'visited');
     add(ticket.escalated_at, t('detail.tl.escalated'), 'escalated');
     add(ticket.resolved_at || (ticket.status === 'closed' ? ticket.updated_at : null), t('detail.tl.resolved'), 'resolved');
@@ -3360,7 +4150,7 @@
     var hist = [];
     function hadd(ts, label) { if (ts) hist.push({ ts: ts, label: label }); }
     hadd(ticket.created_at, t('detail.tl.created'));
-    hadd(ticket.responded_at, t('detail.tl.responded'));
+    hadd(L.responseStoppedAt(ticket), t('detail.tl.responded'));
     hadd(ticket.visited_at, t('detail.tl.visited'));
     hadd(ticket.resolved_at || (ticket.status === 'closed' ? ticket.updated_at : null), t('detail.tl.resolved'));
     hadd(ticket.closed_at, t('detail.tl.closed'));
@@ -3382,10 +4172,10 @@
         if (!sg.error && sg.data) imgUrls.push(sg.data.signedUrl);
       } catch (e) {}
     }
-    var cfFields = state.v7 ? (state.customFields || []).filter(function (f) {
-      return f.trackers && f.trackers.indexOf(ticket.tracker) !== -1 && f.is_active !== false;
-    }) : [];
     var cfVals = ticket.custom_values || {};
+    var cfFields = fieldsForTicketState(ticket, ticket.status).filter(function (field) {
+      return L.fieldDepVisible(field, cfVals);
+    });
     function row(k, v) {
       return '<tr><th style="width:200px">' + esc(k) + '</th><td>' + esc(v) + '</td></tr>';
     }
@@ -3395,7 +4185,7 @@
       '<h2>' + esc(ticket.title) + '</h2>' +
       '<table><tbody>' +
         row(t('detail.site'), siteLabel(ticket.site_id)) +
-        row(t('common.status'), t('status.' + ticket.status)) +
+        row(t('common.status'), ticketStatusName(ticket.status, ticket.workflow_key)) +
         row(t('common.priority'), t('priority.' + ticket.priority)) +
         row(t('detail.source'), sourceLabel(ticket.source)) +
         row(t('detail.assignee'), displayName(ticket.assigned_to)) +
@@ -3426,7 +4216,7 @@
       (cfFields.length
         ? '<h2>' + esc(t('cf.title')) + '</h2><table><tbody>' +
           cfFields.map(function (f) {
-            var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+            var label = customFieldLabel(f);
             var v = cfVals[f.key];
             var disp = Array.isArray(v) ? v.join(', ') : (v == null || v === '' ? '—' : String(v));
             return row(label, disp);
@@ -3495,7 +4285,7 @@
       var btn = document.getElementById('link-ticket-btn');
       if (btn) btn.onclick = function () { openLinkTicketModal(ticketId, function () { loadRelatedTickets(ticketId); }); };
     } catch (e) {
-      box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+      box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
     }
   }
   function openLinkTicketModal(ticketId, done) {
@@ -3710,7 +4500,7 @@
             '<div class="warn-note">' + esc(t('detail.warn.conflictNote')) + '</div></div>'
           : '<div class="ok-line">' + esc(t('detail.warn.none')) + '</div>';
       } catch (e) {
-        box.innerHTML = '<div class="inline-err">' + esc(e.message || t('common.error')) + '</div>';
+        box.innerHTML = '<div class="inline-err">' + esc(translateRpcError(e.message || t('common.error'))) + '</div>';
       }
     }
     document.getElementById('bk-check').onclick = check;
@@ -3750,12 +4540,12 @@
             return '<option value="' + pr + '"' + (ticket.priority === pr ? ' selected' : '') + '>' +
               esc(t('priority.' + pr)) + '</option>';
           }).join('') + '</select></div>' +
-        '<div class="field"><label>' + esc(t('new.field.site')) + '</label>' +
+        (state.v15 && ticket.status === 'open' ? '' : '<div class="field"><label>' + esc(t('new.field.site')) + '</label>' +
           '<select id="et-site"><option value="">' + esc(t('common.none')) + '</option>' +
-          state.sites.map(function (s) {
+          state.sites.filter(function (s) { return !s.is_inbox; }).map(function (s) {
             return '<option value="' + s.id + '"' + (ticket.site_id === s.id ? ' selected' : '') + '>' +
               esc(s.code + ' — ' + s.name) + '</option>';
-          }).join('') + '</select></div>' +
+          }).join('') + '</select></div>') +
       '</div>' +
       '<div class="field"><label>' + esc(t('new.field.description')) + '</label>' +
         '<textarea id="et-desc">' + esc(ticket.description || '') + '</textarea></div>' +
@@ -3777,7 +4567,7 @@
           title: title,
           description: document.getElementById('et-desc').value,
           priority: document.getElementById('et-priority').value,
-          site_id: document.getElementById('et-site').value || null
+          site_id: document.getElementById('et-site') ? document.getElementById('et-site').value || null : ticket.site_id
         };
         if (state.v3) {
           var etTags = document.getElementById('et-tags');
@@ -3837,7 +4627,9 @@
        (serial/fw/error/actions) become optional with an "if known" hint. */
     var isCustomer = (role === 'customer');
     var reqIds = L.requiredNewTicketFields(role);
-    if (isCustomer && !state.sites.length) {
+    if (state.v15 && state.sites.some(function (site) { return !site.is_inbox; })) {
+      if (reqIds.indexOf('nt-site') === -1) reqIds.push('nt-site');
+    } else if (isCustomer && !state.sites.length) {
       /* Edge: a customer with no sites in scope must not be dead-ended. */
       reqIds = reqIds.filter(function (id) { return id !== 'nt-site'; });
     }
@@ -3846,6 +4638,15 @@
     var reqAttr = function (id) { return need(id) ? ' required' : ''; };
     var ifKnown = isCustomer
       ? '<div class="hint">' + esc(t('new.hint.ifKnown')) + '</div>' : '';
+    var projectField = '<div class="field"><label>' + esc(t('new.field.site')) + star('nt-site') + '</label>' +
+          '<select id="nt-site"' + reqAttr('nt-site') + '><option value="">' + esc(t('common.none')) + '</option>' +
+          state.sites.filter(function (site) { return !site.is_inbox; }).map(function (s) {
+            return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
+          }).join('') + '</select>' +
+          '<div class="inline-err" id="nt-contract-notice" style="display:none;margin-top:8px;margin-bottom:0">' +
+            esc(t('new.contractNotice')) + '</div>' +
+          /* v9.1 (#15, R4): the selected project's business line, read-only. */
+          '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>';
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('new.title')) + '</h1></div>' +
       /* v4: banner when launched from the planning cell workbench. */
@@ -3857,6 +4658,7 @@
         : '') +
       '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
+        (state.v15 ? projectPickerHtml('nt-route') + projectField : '') +
         '<div class="field span2"><label>' + esc(t('new.field.title')) + star('nt-title') + '</label>' +
           '<input type="text" id="nt-title"' + reqAttr('nt-title') + '></div>' +
         '<div class="field"><label>' + esc(t('new.field.priority')) + '</label>' +
@@ -3878,15 +4680,7 @@
                 esc(trackerName(tr.key)) + '</option>';
             }).join('') + '</select></div>'
           : '') +
-        '<div class="field"><label>' + esc(t('new.field.site')) + star('nt-site') + '</label>' +
-          '<select id="nt-site"' + reqAttr('nt-site') + '><option value="">' + esc(t('common.none')) + '</option>' +
-          state.sites.map(function (s) {
-            return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
-          }).join('') + '</select>' +
-          '<div class="inline-err" id="nt-contract-notice" style="display:none;margin-top:8px;margin-bottom:0">' +
-            esc(t('new.contractNotice')) + '</div>' +
-          /* v9.1 (#15, R4): the selected project's business line, read-only. */
-          '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>' +
+        (state.v15 ? '' : projectField) +
         /* v6.1: support group assignment — defaults to the site's
            default group (Massimo's dispatch rule). */
         (state.v61
@@ -3930,6 +4724,7 @@
             '<div class="field span2"><label>' + esc(t('new.watchers')) + '</label>' +
             '<div id="nt-watchers" class="check-list"><span class="muted">' + esc(t('common.loading')) + '</span></div></div>'
           : '') +
+        (state.v23 ? '<div class="span2" id="nt-custom-fields"></div>' : '') +
         '<div class="form-actions span2">' +
           '<button type="submit" class="btn btn-primary" id="nt-submit">' + esc(t('common.create')) + '</button>' +
           '<button type="button" class="btn" id="nt-cancel">' + esc(t('common.cancel')) + '</button>' +
@@ -4013,9 +4808,30 @@
       }).join('');
       if (cur && list.some(function (tr) { return tr.key === cur; })) tsel.value = cur;
     }
+    var newFields = [];
+    var newFieldReader = null;
+    function refreshNewCustomFields() {
+      var container = document.getElementById('nt-custom-fields');
+      if (!container) return;
+      var trackerSelect = document.getElementById('nt-tracker');
+      var tracker = trackerSelect ? trackerSelect.value : 'support';
+      var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var workflow = L.resolveWorkflowKey(trackerByKey(tracker), selectedSite && selectedSite.segment, state.segments);
+      var previous = container.dataset.tracker === tracker && newFieldReader ? newFieldReader() : {};
+      container.dataset.tracker = tracker;
+      newFields = fieldsForTicketState({ tracker: tracker, workflow_key: workflow }, 'open');
+      container.innerHTML = newFields.map(function (field) {
+        return customFieldInput(field, previous, 'open', 'nt-');
+      }).join('');
+      newFieldReader = bindCustomTicketInputs(container, newFields, previous, 'nt-');
+    }
+    var ntTracker = document.getElementById('nt-tracker');
+    if (ntTracker) ntTracker.onchange = refreshNewCustomFields;
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
-      var active = c && L.isContractActive(c);
+      var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var active = selectedSite && selectedSite.support_type
+        ? selectedSite.support_type === 'ltsa' : c && L.isContractActive(c);
       var notice = document.getElementById('nt-contract-notice');
       if (active) {
         priSel.value = 'urgent'; priSel.disabled = true;
@@ -4034,9 +4850,15 @@
           ? t('sites.segment') + (lang === 'zh' ? '：' : ': ') + segmentLabel(st.segment) : '';
       }
       refreshTrackerOptions();
+      refreshNewCustomFields();
     }
-    siteSel.onchange = refreshContractState;
-    refreshContractState();
+    if (state.v15) {
+      var initialSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      bindProjectPicker('nt-route', siteSel, initialSite, refreshContractState, true);
+    } else {
+      siteSel.onchange = refreshContractState;
+      refreshContractState();
+    }
     /* v9.1 (#3, R4): the photo-required star follows the source. */
     var srcSel = document.getElementById('nt-source');
     if (srcSel) srcSel.onchange = function () {
@@ -4125,6 +4947,11 @@
           /* v8 (#22): tracker binding wins, then segment binding. */
           insData.workflow_key = L.resolveWorkflowKey(
             trackerByKey(trackerVal), siteRow && siteRow.segment, state.segments);
+          if (newFieldReader && newFields.length) {
+            var values = newFieldReader();
+            if (L.validateCustomValues(newFields, values, 'open').length) throw new Error(t('cf.invalid'));
+            insData.custom_values = values;
+          }
           if (newTicketPrefill && newTicketPrefill.parentTicketId) {
             insData.parent_ticket_id = newTicketPrefill.parentTicketId;
           }
@@ -4190,6 +5017,833 @@
   }
 
   /* --------------------------- user management -------------------------- */
+  function viewContracts(view) {
+    var canEdit = L.can('contract.manage', state.profile.role);
+    var sites = state.sites.filter(function (site) {
+      return !site.is_inbox && (site.support_type === 'ltsa' || state.contracts[site.id]);
+    });
+    view.innerHTML = ('<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1>') +
+      (canEdit && state.v15 ? ('<button class="btn btn-primary" id="new-ltsa-project">' + esc(t('ui.new.ltsa.project')) + '</button>') : '') + '</div>' +
+      (sites.map(function (site) {
+        var c = state.contracts[site.id];
+        var details = c ? [c.contract_reference, c.contract_counterparty, c.valid_from, c.valid_to, c.coverage].filter(Boolean).join(' · ') : t('ui.contract.terms.pending');
+        return '<section class="card"><h2><a href="#/site/' + site.id + '">' + esc(site.name) +
+          '</a></h2><p>' + esc(details || t('ui.contract.registered')) + '</p>' +
+          (canEdit ? '<button class="btn" data-contract="' + site.id + '">' +
+            (c ? t('ui.edit.terms') : t('ui.set.up.contract')) + '</button>' : '') + '</section>';
+      }).join('') || ('<div class="empty">' + esc(t('ui.create.an.ltsa.plant.under.projects.to.set.up.its.contract.here')) + '</div>'));
+    var newProject = document.getElementById('new-ltsa-project');
+    if (newProject) newProject.onclick = function () {
+      openSiteModal({ support_type: 'ltsa' }, function () { viewContracts(view); }, true);
+    };
+    view.querySelectorAll('[data-contract]').forEach(function (b) {
+      b.onclick = function () {
+        var site = sites.find(function (s) { return s.id === b.dataset.contract; });
+        openContractModal(site, state.contracts[site.id], function () { viewContracts(view); });
+      };
+    });
+  }
+
+  async function openOperationsAssignments(user) {
+    var result = await sb.from('ltsa_profile_assignments').select('site_id').eq('profile_id', user.id);
+    if (result.error) { apiError(result.error); return; }
+    var groups = state.groupMembers.filter(function (m) {
+      return m.member_type === 'profile' && m.member_id === user.id;
+    }).map(function (m) { return m.group_id; });
+    var contracts = result.data.map(function (assignment) { return assignment.site_id; });
+    function checks(label, items, selected, key) {
+      return '<div class="field"><label>' + label + '</label><div class="check-list">' +
+        (items.map(function (item) {
+          return '<label><input type="checkbox" data-ops="' + key + '" value="' + item.id + '"' +
+            (selected.includes(item.id) ? ' checked' : '') + '> ' + esc(item.name) + '</label>';
+        }).join('') || '—') + '</div></div>';
+    }
+    var close = openModal(t('ui.teams.ltsa') + ' ' + (user.display_name || user.email),
+      checks(t('ui.teams'), state.groups, groups, 'group') +
+      checks(t('ui.ltsa.contracts.54'), state.sites.filter(function (s) { return state.contracts[s.id]; }), contracts, 'site'),
+      ('<button class="btn btn-primary" id="ops-save">' + esc(t('ui.save')) + '</button>'));
+    document.getElementById('ops-save').onclick = async function () {
+      var button = this;
+      button.disabled = true;
+      function selected(key) {
+        return Array.from(document.querySelectorAll('[data-ops="' + key + '"]:checked'), function (e) { return e.value; });
+      }
+      try {
+        var saved = await sb.rpc('save_operations_user_assignments', {
+          p_profile: user.id, p_groups: selected('group'), p_ltsa_sites: selected('site')
+        });
+        if (saved.error) throw saved.error;
+        close();
+        await loadReferenceData();
+        await render();
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  function communicationBadge(update) {
+    if (!update) return '';
+    var channels = [];
+    if (Number(update.primary_email)) channels.push(t('ui.email.principale'));
+    if (Number(update.parallel_email)) channels.push(t('ui.email.parallela'));
+    if (Number(update.internal_chat)) channels.push(t('ui.chat.interna'));
+    return channels.length ? ('<span class="communication-badge">' + esc(t('ui.da.aggiornare')) + ' ') + channels.join(' · ') + '</span>' : '';
+  }
+
+  async function communicationUpdates(ids) {
+    if (!state.v26 || !ids.length || state.profile.role === 'customer') return [];
+    var result = await sb.rpc('ticket_communication_updates', { p_tickets: ids });
+    return result.error ? [] : result.data || [];
+  }
+
+  async function refreshCommunicationHeading(ticket) {
+    var header = document.getElementById('ticket-communication-heading');
+    if (!header) return;
+    var updates = await communicationUpdates([ticket.id]);
+    if (header.isConnected) header.innerHTML = communicationBadge(updates[0]);
+  }
+
+  function communicationClock(start, stop) {
+    return '<time class="communication-clock" data-start="' + esc(start) + '"' +
+      (stop ? ' data-stop="' + esc(stop) + '"' : '') + '>' + esc(L.elapsedHHMM(start, stop)) + '</time>';
+  }
+
+  function startCommunicationClocks(panel) {
+    if (panel.dataset.clockActive) return;
+    panel.dataset.clockActive = 'true';
+    var timer = setInterval(function () {
+      if (!panel.isConnected) { clearInterval(timer); return; }
+      panel.querySelectorAll('.communication-clock:not([data-stop])').forEach(function (clock) {
+        clock.textContent = L.elapsedHHMM(clock.dataset.start);
+      });
+    }, 15000);
+  }
+
+  function staffFunction(value) {
+    return L.ROLES.includes(value) ? t('role.' + value) : value || t('ui.team.assistenza');
+  }
+
+  async function renderTicketChat(ticket, reply) {
+    var panel = document.getElementById('ticket-chat-panel');
+    if (!panel) return;
+    var results = await Promise.all([
+      sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
+      sb.rpc(state.v28 ? 'ticket_chat_participants' : 'ticket_chat_colleagues', { p_ticket: ticket.id })
+    ]);
+    if (!panel.isConnected) return;
+    var error = results[0].error || results[1].error;
+    if (error) { panel.textContent = translateRpcError(error.message); return; }
+    var messages = results[0].data || [];
+    var colleagues = results[1].data || [];
+    var me = state.profile.id;
+    var addressed = messages.filter(function (m) { return m.recipient_id === me; });
+    var read = addressed.length ? await sb.from('ticket_chat_reads').select('message_id').eq('profile_id', me)
+      .in('message_id', addressed.map(function (m) { return m.id; })) : { data: [] };
+    if (!panel.isConnected) return;
+    if (read.error) { panel.textContent = read.error.message; return; }
+    var seen = new Set((read.data || []).map(function (row) { return row.message_id; }));
+    var unread = addressed.filter(function (m) { return !seen.has(m.id); });
+    await resolveNames(messages.flatMap(function (m) { return [m.author_id, m.recipient_id]; }));
+    if (!panel.isConnected) return;
+    colleagues.forEach(function (p) { state.nameCache[p.id] = p.display_name; });
+    var people = Object.create(null);
+    people[''] = t('ui.scegli.un.collega');
+    colleagues.forEach(function (p) { people[p.id] = p.display_name + ' · ' + staffFunction(p.staff_function); });
+    var requested = reply && colleagues.some(function (p) { return p.id === reply.author_id; }) ? reply : null;
+    var replies = new Map();
+    messages.forEach(function (m) {
+      if (m.reply_to_message_id && !replies.has(m.reply_to_message_id)) replies.set(m.reply_to_message_id, m);
+    });
+    var deliveries = new Map();
+    messages.forEach(function (m) {
+      var key = m.batch_id || m.id;
+      if (!deliveries.has(key)) deliveries.set(key, []);
+      deliveries.get(key).push(m);
+    });
+    function chatMessage(rows) {
+      var m = rows[0];
+      var personal = rows.find(function (row) { return row.recipient_id === me; });
+      var referenced = rows.find(function (row) { return row.reply_to_message_id; });
+      return '<article class="ticket-chat-message' + (personal && !seen.has(personal.id) ? ' communication-unread' : '') +
+        '" id="chat-' + (m.batch_id || m.id) + '"><header><strong>' + esc(displayName(m.author_id)) + '</strong> · ' +
+        esc(staffFunction(m.author_function)) + ' <small>' + esc(fmtDate(m.created_at)) + '</small></header>' +
+        (referenced ? '<a href="#" data-chat-original="' + referenced.reply_to_message_id + '">' +
+          esc(t('ui.vedi.richiesta')) + '</a>' : '') + '<div class="ticket-mail-body">' + esc(m.body) + '</div>' +
+        rows.map(function (row) {
+          var answer = replies.get(row.id);
+          var target = staffFunction(row.recipient_function) + ' · ' + displayName(row.recipient_id);
+          return '<div class="communication-time">' + esc((answer ? t('ui.risposta.di') : t('ui.in.attesa.di')) + ' ' + target) +
+            ' · ' + communicationClock(row.created_at, answer && answer.created_at) + '</div>';
+        }).join('') +
+        (personal && colleagues.some(function (p) { return p.id === m.author_id; })
+          ? '<button class="btn btn-sm" data-chat-reply="' + personal.id + '">' + esc(t('ui.rispondi.nella.chat')) + '</button>' : '') + '</article>';
+    }
+    var previousParticipants = new Set(messages.filter(function (m) { return m.batch_id; }).flatMap(function (m) {
+      return [m.author_id, m.recipient_id];
+    }));
+    var defaultPeople = colleagues.filter(function (p) {
+      return p.is_watcher || previousParticipants.has(p.id);
+    }).map(function (p) { return p.id; });
+    if (!defaultPeople.length && people[ticket.assigned_to]) defaultPeople.push(ticket.assigned_to);
+    if (requested && !defaultPeople.includes(requested.author_id)) defaultPeople.push(requested.author_id);
+    panel.innerHTML = ('<h2>' + esc(t('ui.chat.interna.62'))) + (unread.length ? ' <span class="communication-badge">' + unread.length + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') +
+      ('</h2><p><strong>' + esc(t('ui.assegnato.a')) + '</strong> ') + esc(displayName(ticket.assigned_to)) +
+      (ticket.assigned_group_id ? ' · ' + esc(groupName(ticket.assigned_group_id)) : '') + '</p>' +
+      (unread.length ? ('<button class="btn btn-sm" id="chat-mark-read">' + esc(t('ui.segna.chat.come.letta')) + '</button>') : '') +
+      (Array.from(deliveries.values()).map(chatMessage).join('') || '<p class="muted">' + esc(t('ui.nessun.messaggio.interno')) + '</p>') +
+      (colleagues.length ? (state.v28 && !requested ?
+        '<button class="btn btn-primary" id="start-ticket-chat">' + esc(t('ticketReader.newChat')) + '</button>' : '') +
+        '<form id="ticket-chat-form"' + (state.v28 && !requested ? ' hidden' : '') + '>' +
+        (state.v28 ? '<fieldset class="chat-participants"><legend>' + esc(t('ticketReader.participants')) + '</legend>' +
+          colleagues.map(function (p) {
+            var required = requested && requested.author_id === p.id;
+            return '<label><input type="checkbox" name="chat-participant" value="' + p.id + '"' +
+              (defaultPeople.includes(p.id) ? ' checked' : '') + (required ? ' disabled' : '') + '> ' +
+              esc(people[p.id]) + (p.is_watcher ? ' · ' + esc(t('ticketReader.watcher')) : '') + '</label>';
+          }).join('') + '</fieldset>' :
+          '<div class="field"><label for="chat-recipient">' + esc(t('ui.destinatario.interno')) + '</label>' +
+          '<select id="chat-recipient" required' + (requested ? ' disabled' : '') + '>' +
+          selectOptions(people, requested ? requested.author_id : people[ticket.assigned_to] ? ticket.assigned_to : '') + '</select></div>') +
+        (requested ? ('<p>' + esc(t('ui.risposta.a')) + ' ') + esc(displayName(requested.author_id)) +
+          (' <button type="button" class="btn btn-sm" id="chat-cancel-reply">' + esc(t('ui.annulla.risposta')) + '</button></p>') : '') +
+        '<div class="field"><label for="chat-body">' + (requested ? t('ui.reply') : t('ui.messaggio.interno')) +
+        '</label><textarea id="chat-body" maxlength="10000" required></textarea></div>' +
+        ('<button class="btn btn-primary" type="submit">' + esc(t('ui.invia.nella.chat')) + '</button></form>') :
+        ('<p class="muted">' + esc(t('ui.nessun.collega.con.accesso.a.questo.ticket')) + '</p>'));
+    startCommunicationClocks(panel);
+    panel.querySelectorAll('[data-chat-reply]').forEach(function (button) {
+      button.onclick = async function () {
+        await renderTicketChat(ticket, messages.find(function (m) { return m.id === button.dataset.chatReply; }));
+        var body = document.getElementById('chat-body');
+        if (body) body.focus();
+      };
+    });
+    panel.querySelectorAll('[data-chat-original]').forEach(function (link) {
+      link.onclick = function (event) {
+        event.preventDefault();
+        var originalRow = messages.find(function (m) { return m.id === link.dataset.chatOriginal; });
+        var original = originalRow && document.getElementById('chat-' + (originalRow.batch_id || originalRow.id));
+        if (original) original.scrollIntoView({ block: 'center' });
+      };
+    });
+    var mark = panel.querySelector('#chat-mark-read');
+    if (mark) mark.onclick = async function () {
+      mark.disabled = true;
+      var result = await sb.rpc('ack_ticket_communication', {
+        p_ticket: ticket.id, p_email: [], p_chat: unread.map(function (m) { return m.id; })
+      });
+      if (result.error) { apiError(result.error); mark.disabled = false; return; }
+      await Promise.all([renderTicketChat(ticket, requested), refreshCommunicationHeading(ticket)]);
+    };
+    var cancel = panel.querySelector('#chat-cancel-reply');
+    if (cancel) cancel.onclick = function () { renderTicketChat(ticket); };
+    var form = panel.querySelector('#ticket-chat-form');
+    var start = panel.querySelector('#start-ticket-chat');
+    if (start) start.onclick = function () {
+      form.hidden = false;
+      start.hidden = true;
+      panel.querySelector('#chat-body').focus();
+    };
+    if (form) form.onsubmit = async function (event) {
+      event.preventDefault();
+      var body = panel.querySelector('#chat-body').value.trim();
+      if (!body) return;
+      var button = form.querySelector('[type=submit]');
+      button.disabled = true;
+      try {
+        var params = { p_ticket: ticket.id, p_body: body, p_reply: requested ? requested.id : null };
+        if (state.v28) {
+          params.p_recipients = Array.from(form.querySelectorAll('[name="chat-participant"]:checked'), function (input) { return input.value; });
+          if (!params.p_recipients.length) { toast(t('ticketReader.choosePeople'), 'error'); return; }
+        } else params.p_recipient = panel.querySelector('#chat-recipient').value;
+        var result = await sb.rpc(state.v28 ? 'post_ticket_group_chat' : 'post_ticket_chat', params);
+        if (result.error) throw result.error;
+        var mainView = panel.closest('#view');
+        if (mainView && !mainView.querySelector('#comment-input')?.value.trim()) editedViews.delete(mainView);
+        await Promise.all([renderTicketChat(ticket), refreshCommunicationHeading(ticket)]);
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  function ticketMailField(id, label, value, type) {
+    return '<div class="field"><label for="' + id + '">' + label + '</label>' +
+      (type === 'textarea'
+        ? '<textarea id="' + id + '" rows="8">' + esc(value || '') + '</textarea>'
+        : '<input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(value || '') + '">') +
+      '</div>';
+  }
+
+  async function renderTicketMail(ticket) {
+    var panel = document.getElementById('ticket-mail-panel');
+    if (!panel) return;
+    if (!['admin', 'dispatcher', 'pm', 'engineer', 'tech_manager'].includes(state.profile.role)) {
+      panel.remove();
+      return;
+    }
+    var openThreads = new Set(Array.from(panel.querySelectorAll('[data-ticket-thread][open]'), function (thread) {
+      return thread.dataset.ticketThread;
+    }));
+    var hasThreadView = Boolean(panel.querySelector('[data-ticket-thread]'));
+    var results = await Promise.all([
+      sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id).order('created_at', { ascending: false }),
+      state.v25 ? sb.from('ticket_mail_threads').select('*').eq('ticket_id', ticket.id)
+        .order('is_primary', { ascending: false }).order('id') : { data: [] }
+    ]);
+    var error = results[0].error || results[1].error;
+    if (error) { panel.textContent = translateRpcError(error.message); return; }
+    var messages = results[0].data || [];
+    var threads = results[1].data || [];
+    var inboundIds = messages.filter(function (m) { return m.direction === 'inbound'; })
+      .map(function (m) { return m.id; });
+    var read = state.v26 && inboundIds.length ? await sb.from('ticket_mail_reads').select('message_id')
+      .eq('profile_id', state.profile.id).in('message_id', inboundIds) : { data: [] };
+    if (!panel.isConnected) return;
+    if (read.error) { panel.textContent = read.error.message; return; }
+    var seen = new Set((read.data || []).map(function (row) { return row.message_id; }));
+    if (state.v26) await resolveNames(messages.filter(function (m) { return m.direction === 'outbound'; })
+      .map(function (m) { return m.author_id; }).filter(Boolean));
+    if (!panel.isConnected) return;
+    function known(email) {
+      return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
+    }
+    var readerMessages = new Map();
+    function messageBody(text, heading) {
+      return '<p class="muted">' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
+        (text.quoted ? '<details class="email-quote"><summary>' + esc(t('ui.mostra.testo.citato')) + '</summary>' +
+          '<div class="ticket-mail-body">' + esc(text.quoted) + '</div></details>' : '');
+    }
+    function readerHistory(message, includeSelected) {
+      var history = messages.filter(function (m) {
+        return m.thread_id === message.thread_id && (m.status === 'sent' || m.status === 'received') &&
+          (includeSelected || m.id !== message.id);
+      }).sort(function (a, b) { return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a)); });
+      if (!history.length) return '';
+      return '<details class="mail-reader-history" open><summary>' + esc(t('ticketReader.history')) +
+        ' (' + history.length + ')</summary><div class="mail-reader-scroll">' + history.map(function (m) {
+          var item = readerMessages.get(m.id);
+          var received = m.direction === 'inbound';
+          var sender = received ? m.sender_name || m.sender_email : displayName(m.author_id);
+          return '<article class="ticket-mail-message reader-history-card ' + (received ? 'is-received' : 'is-sent') +
+            '"><header><strong>' + esc(sender || m.subject) + '</strong><span>' +
+            esc(t(received ? 'ui.mailReceived' : 'ui.mailSent')) + ' · ' + esc(fmtDate(L.emailMessageTime(m))) +
+            '</span></header>' + messageBody(item.text, item.heading) + item.timing + '</article>';
+        }).join('') + '</div></details>';
+    }
+    function replyInThread(message, notice, back) {
+      var mailboxAddresses = messages.filter(function (row) {
+        return row.thread_id === message.thread_id && row.direction === 'outbound' && row.status === 'sent';
+      }).map(function (row) { return row.sender_email; });
+      return openTicketMailComposer(ticket, null, message, notice, readerHistory(message, true), back, mailboxAddresses);
+    }
+
+    function openReader(message) {
+      var item = readerMessages.get(message.id);
+      var inbound = message.direction === 'inbound';
+      var unread = inbound && !seen.has(message.id);
+      openModal(message.subject, '<section class="mail-reader-selected">' +
+        '<small>' + esc(fmtDate(L.emailMessageTime(message))) + '</small>' + messageBody(item.text, item.heading) +
+        item.timing + '</section>' + readerHistory(message, false),
+        (inbound ? '<button class="btn" id="reader-read"' + (unread ? '' : ' disabled') + '>' +
+          esc(t(unread ? 'ticketReader.markRead' : 'ticketReader.read')) + '</button>' : '') +
+        (['received', 'sent', 'draft'].includes(message.status) ? '<button class="btn btn-primary" id="reader-reply">' +
+          esc(t(message.status === 'draft' ? 'ui.edit.draft' : 'ui.reply')) + '</button>' : ''), true);
+      var modal = document.querySelector('#m-back .modal');
+      modal.classList.add('mail-reader-modal');
+      startCommunicationClocks(modal);
+      var readButton = document.getElementById('reader-read');
+      if (readButton && unread) readButton.onclick = async function () {
+        readButton.disabled = true;
+        try {
+          var result = await sb.rpc('ack_ticket_communication', { p_ticket: ticket.id, p_email: [message.id], p_chat: [] });
+          if (result.error) throw result.error;
+          seen.add(message.id);
+          if (readButton.isConnected) readButton.textContent = t('ticketReader.read');
+          await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+        } catch (error) { apiError(error); readButton.disabled = false; }
+      };
+      var replyButton = document.getElementById('reader-reply');
+      if (replyButton) replyButton.onclick = function () {
+        function back() { if (panel.isConnected) openReader(message); }
+        var composer = message.status === 'draft'
+          ? openTicketMailComposer(ticket, message, null, false, readerHistory(message, false), back)
+          : replyInThread(message, false, back);
+        composer.catch(apiError);
+      };
+    }
+    function messageHtml(m, replies, previousBodies) {
+      var inbound = m.direction === 'inbound';
+      var unread = state.v26 && inbound && !seen.has(m.id);
+      var text = state.v26 ? L.splitEmailQuote(m.body, previousBodies) : { body: m.body, quoted: '' };
+      var at = L.emailMessageTime(m);
+      var answer = replies && replies.get(m.id);
+      var answerBy = answer && (inbound
+        ? (answer.author_id ? displayName(answer.author_id) + ' · ' : '') + staffFunction(answer.author_function)
+        : answer.sender_name || answer.sender_email || t('ui.mailCorrespondent'));
+      var timing = state.v26 && (m.status === 'received' || m.status === 'sent') ?
+        '<span class="communication-time email-row-time">' + esc(answer
+          ? t('ui.risposta.di') + ' ' + answerBy + (answer.reply_to_message_id === m.id ? '' : ' (' + t('ui.estimated') + ')') : inbound ? t('ui.tempo.in.attesa.del.team') : t('ui.tempo.senza.risposta.dallinterlocutore')) +
+        ' · ' + communicationClock(at, answer && L.emailMessageTime(answer)) + '</span>' : '';
+      var sender = inbound ? m.sender_name || m.sender_email : m.author_id ? displayName(m.author_id) : '';
+      var from = [sender, m.sender_email !== sender ? m.sender_email : ''].filter(Boolean).join(' · ');
+      var recipients = (m.recipients_to || []).join(', ');
+      var copies = (m.recipients_cc || []).join(', ');
+      var heading = [from && t('ui.from') + ' ' + from, recipients && t('ui.to') + ' ' + recipients,
+        copies && t('mail.copy') + ' ' + copies].filter(Boolean).join(' · ');
+      var identity = state.v26 ? ' · ' + esc(inbound ? t('ui.mailReceived') : m.status === 'sent' ? t('ui.mailSent') : t('ui.mailStatus.' + m.status)) +
+        (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
+      readerMessages.set(m.id, { text: text, heading: heading, timing: timing });
+      if (state.v28) return '<article class="ticket-mail-message' + (unread ? ' communication-unread' : '') +
+        '"><button type="button" class="mail-reader-row" data-email-open="' + m.id + '"><strong>' + esc(m.subject) +
+        '</strong><span>' + identity.slice(3) + ' · ' + esc(fmtDate(at)) + '</span>' +
+        (unread ? '<span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>' : '') +
+        timing + '</button>' +
+        (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id + '">' +
+          esc(t('ui.registra.risposta.a.questa.email')) + '</button>' : '') +
+        (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
+          ? ' <button class="btn btn-sm" data-mail-contact="' + m.id + '">' + esc(t('ui.create.contact')) + '</button>' : '') +
+        '</article>';
+      return '<details class="ticket-mail-message' + (unread ? ' communication-unread' : '') + '"><summary><strong>' +
+        esc(m.subject) + '</strong>' + identity + ' · ' + esc(fmtDate(at)) +
+        (unread ? (' <span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>') : '') + timing + '</summary>' +
+        '<p>' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
+        (text.quoted ? ('<details class="email-quote"><summary>' + esc(t('ui.mostra.testo.citato')) + '</summary><div class="ticket-mail-body">') +
+          esc(text.quoted) + '</div></details>' : '') + '<div class="mail-actions">' +
+        (m.status === 'draft' ? '<button class="btn" data-mail-draft="' + m.id + ('">' + esc(t('ui.edit.draft')) + '</button>') : '') +
+        (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id +
+          ('">' + esc(t('ui.registra.risposta.a.questa.email')) + '</button>') : '') +
+        (inbound ? '<button class="btn" data-mail-reply="' + m.id + ('">' + esc(t('ui.reply')) + '</button>') : '') +
+        (inbound && m.sender_email && !known(m.sender_email) && L.can('contact.manage', state.profile.role)
+          ? '<button class="btn" data-mail-contact="' + m.id + ('">' + esc(t('ui.create.contact')) + '</button>') : '') + '</div></details>';
+    }
+    function renderEmailHistory(history) {
+      if (!state.v26) return history.map(function (m) { return messageHtml(m); }).join('');
+      var sorted = history.slice().sort(function (a, b) { return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a)); });
+      var replies = L.emailReplies(sorted);
+      return sorted.map(function (m, index) {
+        return messageHtml(m, replies, sorted.slice(index + 1, index + 13).map(function (older) { return older.body; }));
+      }).join('');
+    }
+    var groups = threads.map(function (thread) {
+      var history = messages.filter(function (message) { return message.thread_id === thread.id; });
+      var firstEmail = history.slice().reverse().find(function (m) { return m.direction === 'inbound'; });
+      var label = firstEmail ? firstEmail.subject : history.length ? history[history.length - 1].subject : '';
+      var reply = history.find(function (message) { return message.direction === 'inbound'; });
+      var latestSent = history.filter(function (m) { return m.status === 'sent'; }).sort(function (a, b) {
+        return Date.parse(L.emailMessageTime(b)) - Date.parse(L.emailMessageTime(a));
+      })[0];
+      var latest = latestSent && (!reply || Date.parse(L.emailMessageTime(latestSent)) > Date.parse(L.emailMessageTime(reply)))
+        ? latestSent : reply;
+      var manualParent = latestSent || reply;
+      var count = state.v26 ? history.filter(function (m) { return m.direction === 'inbound' && !seen.has(m.id); }).length : 0;
+      var expanded = hasThreadView ? openThreads.has(thread.id) : thread.is_primary || count > 0;
+      return '<details class="ticket-mail-thread' + (count ? ' communication-unread' : '') + '" data-ticket-thread="' + thread.id + '"' +
+        (expanded ? ' open' : '') + '><summary><strong>' +
+        (thread.is_primary ? t('ui.conversazione.principale') : t('ui.conversazione.parallela')) + '</strong>' +
+        (label ? ' · ' + esc(label) : '') + (firstEmail ? ' · ' + esc(firstEmail.sender_name || firstEmail.sender_email) : '') +
+        ' · ' + history.length + (history.length === 1 ? ' ' + t('ui.messageSingular') : ' ' + t('ui.messagePlural')) +
+        (count ? ' <span class="communication-badge">' + count + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') + '</summary>' +
+        '<div class="mail-actions">' +
+        (latest ? '<button class="btn btn-primary btn-sm" data-mail-reply="' + latest.id + '">' + esc(t('ui.reply')) + '</button>' : '') +
+        (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
+        (count && !state.v28 ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
+        (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + ('">' + esc(t('ui.registra.risposta.ricevuta')) + '</button>') : '') +
+        '</div>' + (renderEmailHistory(history) || ('<p class="muted">' + esc(t('ui.nessun.messaggio.nella.conversazione.principale')) + '</p>')) + '</details>';
+    });
+    var secondary = threads.filter(function (thread) { return !thread.is_primary; }).length;
+    panel.innerHTML = ('<h2>' + esc(t('ui.ticket.email')) + '</h2>') +
+      (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' ' + t('ui.conversazione.parallela.92') : ' ' + t('ui.conversazioni.parallele')) + '</p>' : '') +
+      ('<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">' + esc(t('ui.compose.email')) + '</button>') +
+      ('<button class="btn" data-mail-action="received">' + esc(t('ui.record.incoming.email')) + '</button></div>') +
+      (groups.join('') || renderEmailHistory(messages) || ('<p class="muted">' + esc(t('ui.no.email.on.this.ticket')) + '</p>'));
+    if (state.v26) startCommunicationClocks(panel);
+    panel.querySelectorAll('[data-email-open]').forEach(function (button) {
+      button.onclick = function () {
+        var selected = messages.find(function (message) { return message.id === button.dataset.emailOpen; });
+        if (selected) openReader(selected);
+      };
+    });
+    panel.querySelectorAll('[data-email-read]').forEach(function (button) {
+      button.onclick = async function () {
+        button.disabled = true;
+        var ids = messages.filter(function (m) {
+          return m.thread_id === button.dataset.emailRead && m.direction === 'inbound' && !seen.has(m.id);
+        }).map(function (m) { return m.id; });
+        var result = await sb.rpc('ack_ticket_communication', { p_ticket: ticket.id, p_email: ids, p_chat: [] });
+        if (result.error) { apiError(result.error); button.disabled = false; return; }
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+      };
+    });
+    panel.querySelectorAll('[data-mail-followup]').forEach(function (button) {
+      button.onclick = function () {
+        openTicketMailReceipt(ticket, messages.find(function (m) { return m.id === button.dataset.mailFollowup; }));
+      };
+    });
+    panel.querySelector('[data-mail-action="compose"]').onclick = function () { openTicketMailComposer(ticket); };
+    panel.querySelector('[data-mail-action="received"]').onclick = function () { openTicketMailReceipt(ticket); };
+    panel.querySelectorAll('[data-mail-draft],[data-mail-reply],[data-mail-contact],[data-mail-notice]').forEach(function (button) {
+      button.onclick = function () {
+        var message = messages.find(function (m) {
+          return m.id === (button.dataset.mailDraft || button.dataset.mailReply || button.dataset.mailContact || button.dataset.mailNotice);
+        });
+        if (button.dataset.mailContact) {
+          openContactModal({ first_name: message.sender_name || message.sender_email.split('@')[0], email: message.sender_email },
+            async function () { await loadReferenceData(); await renderTicketMail(ticket); });
+        } else {
+          var composer = button.dataset.mailDraft ? openTicketMailComposer(ticket, message, null) :
+            replyInThread(message, Boolean(button.dataset.mailNotice));
+          composer.catch(apiError);
+        }
+      };
+    });
+  }
+
+  async function openTicketOverviewTimeline(ticket, events, existing) {
+    if (!existing) openModal(t('ticketReader.timeline') + ' · ' + L.formatTicketNo(ticket.ticket_no),
+      '<div id="ticket-overview-timeline" aria-live="polite">' + esc(t('common.loading')) + '</div>', '', true);
+    var container = existing || document.getElementById('ticket-overview-timeline');
+    container.refreshTimeline = async function () {
+      var latest = await Promise.all([
+        sb.from('tickets').select('*').eq('id', ticket.id).single(),
+        state.v82 ? sb.from('ticket_events').select('*').eq('ticket_id', ticket.id).order('created_at') : { data: [] }
+      ]);
+      if (latest[0].error || latest[1].error || !container.isConnected) return false;
+      return openTicketOverviewTimeline(latest[0].data, latest[1].data, container);
+    };
+    try {
+      var results = await Promise.all([
+        sb.from('ticket_mail_threads').select('*').eq('ticket_id', ticket.id),
+        sb.from('ticket_mail_messages').select('*').eq('ticket_id', ticket.id).in('status', ['sent', 'received']).order('created_at'),
+        sb.from('ticket_chat_messages').select('*').eq('ticket_id', ticket.id).order('created_at'),
+        sb.from('tickets').select('id,ticket_no,title,tracker,status,workflow_key,created_at,updated_at,resolved_at,closed_at')
+          .eq('parent_ticket_id', ticket.id).order('created_at'),
+        state.v30 ? sb.rpc('ticket_task_family', { p_ticket: ticket.id }) : { data: [] }
+      ]);
+      var error = results.find(function (result) { return result.error; });
+      if (error) throw error.error;
+      var threads = results[0].data || [];
+      var mail = results[1].data || [];
+      var chat = results[2].data || [];
+      var children = results[3].data || [];
+      var taskTickets = new Map((results[4].data || []).map(function (row) { return [row.ticket_id, row.ticket_no]; }));
+      taskTickets.set(ticket.id, ticket.ticket_no);
+      var taskResult = state.v29 ? await sb.from('ticket_tasks').select('*')
+        .in('ticket_id', Array.from(taskTickets.keys())).order('created_at') : { data: [] };
+      if (taskResult.error) throw taskResult.error;
+      var tasks = taskResult.data || [];
+      var blockedTasks = await blockedTaskIds(tasks);
+      var read = mail.length ? await sb.from('ticket_mail_reads').select('message_id,acknowledged_at')
+        .eq('profile_id', state.profile.id).in('message_id', mail.map(function (m) { return m.id; })) : { data: [] };
+      if (read.error) throw read.error;
+      await resolveNames(mail.map(function (m) { return m.author_id; }).concat(chat.flatMap(function (m) {
+        return [m.author_id, m.recipient_id];
+      }), tasks.map(function (task) { return task.assignee_id; })).filter(Boolean));
+      if (!container.isConnected) return;
+
+      var milestones = [];
+      var now = new Date().toISOString();
+      var closeAt = ticket.closed_at || (ticket.status === 'closed' ? ticket.updated_at : null);
+      function add(at, label, lane, destination) {
+        if (at && Number.isFinite(Date.parse(at))) milestones.push({ at: at, label: label, lane: lane, destination: destination });
+      }
+      add(ticket.created_at, t('detail.tl.created'), '');
+      add(L.responseStoppedAt(ticket), t('detail.tl.responded'), '');
+      add(ticket.visited_at, t('detail.tl.visited'), '');
+      add(ticket.resolved_at, t('detail.tl.resolved'), '');
+      add(closeAt, t('detail.tl.closed'), '');
+      (events || []).filter(function (event) { return event.kind === 'status' || event.kind === 'assigned'; })
+        .forEach(function (event) {
+          var label = event.kind === 'status' ? statusLabelPair(event.detail) :
+            event.detail && event.detail.indexOf('u:') === 0 ? displayName(event.detail.slice(2)) :
+            event.detail && event.detail.indexOf('g:') === 0 ? groupName(event.detail.slice(2)) : event.detail;
+          add(event.created_at, t(event.kind === 'status' ? 'detail.tl.status' : 'detail.tl.assigned') + ' · ' + (label || ''), '');
+        });
+
+      var emailSections = threads.map(function (thread) {
+        var messages = mail.filter(function (message) { return message.thread_id === thread.id; });
+        var responses = L.emailReplies(messages);
+        var name = t(thread.is_primary ? 'ui.conversazione.principale' : 'ui.conversazione.parallela');
+        if (messages.length) name += ' · ' + messages[0].subject;
+        return { name: name, tone: thread.is_primary ? 'ticket-time-email' : 'ticket-time-parallel', rows: messages.map(function (message) {
+          var direction = t(message.direction === 'inbound' ? 'ui.mailReceived' : 'ui.mailSent');
+          var answer = responses.get(message.id);
+          var at = L.emailMessageTime(message);
+          var label = direction + ' · ' + message.subject;
+          var destination = { email: message.id };
+          add(at, label, name, destination);
+          var recipient = message.direction === 'inbound'
+            ? answer && answer.author_id ? displayName(answer.author_id) + ' · ' + staffFunction(answer.author_function) : t('ui.team.assistenza')
+            : answer ? answer.sender_name || answer.sender_email : (message.recipients_to || []).join(', ');
+          if (recipient) label += ' → ' + recipient;
+          if (answer && answer.reply_to_message_id !== message.id) label += ' (' + t('ui.estimated') + ')';
+          var receipt = (read.data || []).find(function (r) { return r.message_id === message.id; });
+          if (receipt) add(receipt.acknowledged_at, t('ticketReader.read') + ' · ' + message.subject, name, destination);
+          return { start: at, stop: answer ? L.emailMessageTime(answer) : null, label: label, destination: destination };
+        }) };
+      });
+      var replies = new Map();
+      var chatMilestones = new Set();
+      chat.forEach(function (row) {
+        if (row.reply_to_message_id && !replies.has(row.reply_to_message_id)) replies.set(row.reply_to_message_id, row);
+      });
+      var chatRows = chat.map(function (row) {
+        var reply = replies.get(row.id);
+        var author = displayName(row.author_id) + ' · ' + staffFunction(row.author_function);
+        var target = displayName(row.recipient_id) + ' · ' + staffFunction(row.recipient_function);
+        var batch = row.batch_id || row.id;
+        var destination = { chat: batch };
+        if (!chatMilestones.has(batch)) add(row.created_at, author, t('ui.chat.interna.62'), destination);
+        chatMilestones.add(batch);
+        return { start: row.created_at, stop: reply && reply.created_at, label: author + ' → ' + target, destination: destination };
+      });
+      var childRows = children.map(function (child) {
+        var label = L.formatTicketNo(child.ticket_no) + ' · ' + trackerName(child.tracker) + ' · ' + child.title;
+        var destination = { link: '#/ticket/' + child.id };
+        add(child.created_at, t('detail.tl.created') + ' · ' + label, t('ticketReader.subTickets'), destination);
+        add(child.resolved_at, t('detail.tl.resolved') + ' · ' + label, t('ticketReader.subTickets'), destination);
+        var childClose = child.closed_at || (child.status === 'closed' ? child.updated_at : null);
+        add(childClose, t('detail.tl.closed') + ' · ' + label, t('ticketReader.subTickets'), destination);
+        return { start: child.created_at, stop: childClose, label: label,
+          destination: destination, note: ticketStatusName(child.status, child.workflow_key) };
+      });
+      var sections = emailSections.concat([
+        { name: t('ui.chat.interna.62'), tone: 'ticket-time-chat', rows: chatRows },
+        { name: t('ticketReader.subTickets'), tone: 'ticket-time-child', rows: childRows }
+      ]);
+      if (state.v29) sections.push({
+        name: t('task.ticket'), tone: 'ticket-time-task', rows: tasks.map(function (task) {
+          var label = L.formatTicketNo(taskTickets.get(task.ticket_id)) + ' · ' + task.description +
+            ' · ' + displayName(task.assignee_id);
+          var destination = { link: taskLink(task.ticket_id, task.id) };
+          add(task.created_at, t('detail.tl.created') + ' · ' + label, t('task.ticket'), destination);
+          add(task.completed_at, t('task.done') + ' · ' + label, t('task.ticket'), destination);
+          return { start: task.created_at, stop: task.completed_at, label: label,
+            destination: destination, live: !task.completed_at,
+            note: t(task.completed_at ? 'task.done' : blockedTasks.has(task.id) ? 'task.blocked' : 'task.open') };
+        })
+      });
+      var min = Date.parse(ticket.created_at);
+      var max = closeAt ? Date.parse(closeAt) : Date.parse(now);
+      sections.forEach(function (section) {
+        section.rows.forEach(function (row) {
+          min = Math.min(min, Date.parse(row.start));
+          if (row.stop) max = Math.max(max, Date.parse(row.stop));
+          if (row.live || Date.parse(row.start) > max) max = Math.max(max, Date.parse(now));
+        });
+      });
+      milestones.forEach(function (event) {
+        min = Math.min(min, Date.parse(event.at));
+        max = Math.max(max, Date.parse(event.at));
+      });
+      var range = Math.max(1, max - min);
+      function rowEnd(row) {
+        return row.stop || (row.live ? now : closeAt && Date.parse(row.start) <= Date.parse(closeAt) ? closeAt : now);
+      }
+      function position(at) {
+        return Math.max(0, Math.min(100, (Date.parse(at) - min) / range * 100));
+      }
+      function timelineAction(destination, label, attributes, contents) {
+        if (!destination) return esc(label);
+        var href = destination.link || '#/ticket/' + ticket.id +
+          (destination.email ? '?email=' + encodeURIComponent(destination.email) : '?chat=' + encodeURIComponent(destination.chat));
+        return '<a href="' + esc(href) + '" target="_blank" rel="noopener" data-timeline-ticket' +
+          attributes + '>' + contents + '</a>';
+      }
+      function segment(row, graph) {
+        var offset = position(row.start);
+        var width = Math.max(0, position(rowEnd(row)) - offset);
+        var style = ' style="inset-inline-start:' + offset + '%;width:' + width + '%"';
+        var title = row.label + ' · ' + L.elapsedHHMM(row.start, rowEnd(row));
+        if (graph && row.destination) return timelineAction(row.destination, title, ' data-timeline-segment' +
+          (!row.stop ? ' data-pending' : '') + style + ' title="' + esc(title) + '" aria-label="' + esc(title) + '"', '');
+        return '<i class="' + (!row.stop ? 'timeline-pending' : '') + '"' + style +
+          (graph ? ' title="' + esc(title) + '"' : '') + '></i>';
+      }
+      function interval(row) {
+        var stop = rowEnd(row);
+        var heading = timelineAction(row.destination, row.label, '', esc(row.label));
+        return '<article class="ticket-overview-interval"><strong>' + heading + '</strong> · ' +
+          '<time>' + esc(L.elapsedHHMM(row.start, stop)) + '</time>' +
+          (row.note ? ' · ' + esc(row.note) : !row.stop ? ' · ' + esc(t('ticketReader.pending')) : '') +
+          '<small>' + esc(fmtDate(row.start)) + ' → ' + esc(row.live ? t('task.open') : fmtDate(stop)) + '</small>' +
+          '<span class="timeline-track" aria-hidden="true">' + segment(row, false) + '</span></article>';
+      }
+      var tickFormat = new Intl.DateTimeFormat(currentLocale(), range > 86400000
+        ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+      var graph = '<div class="ticket-time-graph"><div class="ticket-time-axis" aria-hidden="true">' +
+        [0, 0.5, 1].map(function (ratio) {
+          return '<time>' + esc(tickFormat.format(new Date(min + ratio * range))) + '</time>';
+        }).join('') + '</div><div class="ticket-time-lane ticket-time-lifecycle">' +
+        '<button type="button" class="ticket-lane-label" data-timeline-lane="overview">' +
+        esc(t('ticketReader.overview')) + '</button><div class="ticket-lane-track" aria-hidden="true">' +
+        segment({ start: ticket.created_at, stop: closeAt, label: t('ticketReader.totalTime') }, true) +
+        milestones.filter(function (event) { return !event.lane; }).map(function (event) {
+          return '<b style="inset-inline-start:' + position(event.at) + '%" title="' +
+            esc(event.label + ' · ' + fmtDate(event.at)) + '"></b>';
+        }).join('') + '</div></div>' + sections.map(function (section, index) {
+          if (!section.rows.length) return '';
+          return '<div class="ticket-time-lane ' + section.tone + '"><button type="button" class="ticket-lane-label" ' +
+            'data-timeline-lane="' + index + '">' + esc(section.name) + '</button>' +
+            '<div class="ticket-lane-track">' + section.rows.map(function (row) {
+              return segment(row, true);
+            }).join('') + '</div></div>';
+        }).join('') + '</div>';
+      milestones.sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });
+      var modal = container.closest('.modal');
+      var focused = document.activeElement;
+      var focusLane = container.contains(focused) && focused.dataset.timelineLane;
+      var focusLink = container.contains(focused) && focused.getAttribute('href');
+      var scroll = modal.scrollTop;
+      var expanded = new Set(Array.from(container.querySelectorAll('details[open]'), function (item) {
+        return item.querySelector('summary').textContent.replace(/ \(\d+\)$/, '');
+      }));
+      container.innerHTML = '<div class="ticket-overview-summary"><strong>' +
+        esc(t('ticketReader.totalTime')) + ' · ' + esc(L.elapsedHHMM(ticket.created_at, closeAt, Date.parse(now))) +
+        '</strong><p>' + esc(fmtDate(ticket.created_at)) + ' → ' + esc(closeAt ? fmtDate(closeAt) : t('ticketReader.pending')) +
+        '</p><small>' + esc(t('ticketReader.overlap')) + '</small></div>' +
+        graph + '<details id="timeline-lane-overview" class="ticket-overview-section" open><summary>' + esc(t('ticketReader.overview')) + '</summary>' +
+        '<ol class="ticket-overview-events">' + milestones.map(function (event) {
+          return '<li><time>' + esc(fmtDate(event.at)) + '</time> · ' + timelineAction(event.destination, event.label, '', esc(event.label)) +
+            (event.lane ? '<small>' + esc(event.lane) + '</small>' : '') + '</li>';
+        }).join('') + '</ol></details>' + sections.map(function (section, index) {
+          return '<details id="timeline-lane-' + index + '" class="ticket-overview-section ' + section.tone + '"><summary>' + esc(section.name) + ' (' + section.rows.length +
+            ')</summary>' + (section.rows.map(interval).join('') || '<p>—</p>') + '</details>';
+        }).join('');
+      if (existing) {
+        container.querySelectorAll('details').forEach(function (item) {
+          item.open = expanded.has(item.querySelector('summary').textContent.replace(/ \(\d+\)$/, ''));
+        });
+        modal.scrollTop = scroll;
+        var replacement = focusLane ? container.querySelector('[data-timeline-lane="' + CSS.escape(focusLane) + '"]') :
+          focusLink && Array.from(container.querySelectorAll('a')).find(function (link) {
+            return link.getAttribute('href') === focusLink;
+          });
+        if (replacement) replacement.focus({ preventScroll: true });
+      }
+      container.querySelectorAll('[data-timeline-lane]').forEach(function (button) {
+        button.onclick = function () {
+          var section = document.getElementById('timeline-lane-' + button.dataset.timelineLane);
+          if (!section) return;
+          section.open = true;
+          section.querySelector('summary').focus({ preventScroll: true });
+          section.scrollIntoView({ block: 'nearest' });
+        };
+      });
+      return true;
+    } catch (error) {
+      if (container.isConnected && !existing) container.textContent = translateRpcError(error.message);
+    }
+  }
+
+  async function openTicketMailComposer(ticket, draft, reply, notice, history, back, mailboxAddresses) {
+    var bcc = [];
+    if (draft) {
+      var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
+      if (result.error) throw result.error;
+      if (result.data) bcc = result.data.recipients;
+    }
+    var options = { '': t('ui.select.contact') };
+    state.contacts.filter(function (c) { return c.email && c.is_active !== false; }).forEach(function (c) {
+      options[c.email] = [c.first_name, c.last_name, c.email].filter(Boolean).join(' ');
+    });
+    var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
+    var noticeBody = notice ? t('mail.linkNotice', { number: L.formatTicketNo(ticket.ticket_no) }) : '';
+    var ownAddresses = (Array.isArray(cfg.TICKET_MAILBOX_ADDRESSES) ? cfg.TICKET_MAILBOX_ADDRESSES : [])
+      .concat(mailboxAddresses || [], [state.profile.email]);
+    var replyRecipients = L.emailReplyRecipients(reply, ownAddresses);
+    var recipientLabels = { to: t('ui.to'), cc: t('mail.copy'), bcc: t('mail.blindCopy') };
+    var close = openModal(t('ui.compose.ticket.email'),
+      ('<div class="field"><label for="mail-address-book">' + esc(t('ui.address.book')) + '</label><select id="mail-address-book">') +
+      selectOptions(options, '') + '</select></div><div class="mail-actions">' +
+      Object.keys(recipientLabels).map(function (kind) {
+        return '<button class="btn" data-mail-add="' + kind + '">' +
+          esc(t('mail.addRecipient', { field: recipientLabels[kind] })) + '</button>';
+      }).join('') + '</div>' +
+      ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : replyRecipients.to.join(', ')) +
+      ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : replyRecipients.cc.join(', ')) +
+      ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
+      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') + (history || ''),
+      ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +
+      ('<button class="btn btn-primary" id="mail-send">' + esc(t('ui.send.email')) + '</button>'), true);
+    function field(key) { return document.getElementById('mail-' + key); }
+    function addresses(key) {
+      return field(key).value.split(/[,;\s]+/).filter(Boolean);
+    }
+    document.querySelectorAll('[data-mail-add]').forEach(function (button) {
+      button.onclick = function () {
+        var email = field('address-book').value;
+        var key = button.dataset.mailAdd;
+        var list = addresses(key);
+        if (email && !list.includes(email)) field(key).value = list.concat(email).join(', ');
+      };
+    });
+    field('cancel').onclick = function () { close(); if (back) back(); };
+    var activeDraft = draft && draft.id;
+    async function save(send) {
+      var buttons = [field('draft'), field('send')];
+      buttons.forEach(function (b) { b.disabled = true; });
+      try {
+        if (!addresses('to').length || !field('subject').value.trim() || !field('body').value.trim()) {
+          toast(t('ui.enter.a.to.address.subject.and.message'), 'error');
+          return;
+        }
+        var saved = await sb.rpc('save_ticket_mail_draft', {
+          p_ticket: ticket.id, p_draft: activeDraft || null, p_to: addresses('to'), p_cc: addresses('cc'),
+          p_bcc: addresses('bcc'), p_subject: field('subject').value.trim(), p_body: field('body').value,
+          p_reply: (draft && draft.reply_to_message_id) || (reply && reply.id) || null
+        });
+        if (saved.error) throw saved.error;
+        activeDraft = saved.data;
+        if (send) {
+          var sent = await sb.functions.invoke('send-email', { body: { ticket_mail_id: activeDraft } });
+          if (sent.error || !sent.data || !sent.data.ok) {
+            var detail = sent.data && sent.data.error;
+            if (!detail && sent.error && sent.error.context) {
+              try { detail = (await sent.error.context.json()).error; } catch (e) {}
+            }
+            close();
+            await renderTicketMail(ticket);
+            toast(detail ? translateRpcError(detail) : t('ui.could.not.confirm.sending.check.the.email.status'), 'error');
+            return;
+          }
+          toast(sent.data.simulated ? t('ui.demo.email.simulated') : t('ui.email.accepted.by.the.mail.server'), 'ok');
+        }
+        close();
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+      } catch (e) { apiError(e); }
+      finally { buttons.forEach(function (b) { b.disabled = false; }); }
+    }
+    field('draft').onclick = function () { save(false); };
+    field('send').onclick = function () { save(true); };
+  }
+
+  function openTicketMailReceipt(ticket, parent) {
+    var close = openModal(t('ui.record.incoming.email'),
+      ('<p class="muted">' + esc(t('ui.paste.an.email.received.in.your.mailbox')) + '</p>') +
+      ticketMailField('mail-from', t('ui.sender.email'), '', 'email') +
+      ticketMailField('mail-name', t('ui.sender.name')) + ticketMailField('mail-subject', t('ui.subject')) +
+      ticketMailField('mail-body', t('ui.message'), '', 'textarea'),
+      ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn btn-primary" id="mail-record">' + esc(t('ui.record.email')) + '</button>'), true);
+    document.getElementById('mail-cancel').onclick = close;
+    document.getElementById('mail-record').onclick = async function () {
+      var button = this;
+      button.disabled = true;
+      function value(key) { return document.getElementById('mail-' + key).value.trim(); }
+      try {
+        var input = {
+          p_ticket: ticket.id, p_sender: value('from'), p_sender_name: value('name'),
+          p_subject: value('subject'), p_body: value('body')
+        };
+        if (parent) input.p_reply = parent.id;
+        var result = await sb.rpc(parent ? 'record_ticket_mail_followup' : 'record_ticket_mail_received', input);
+        if (result.error) throw result.error;
+        close();
+        await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
+      } catch (e) { apiError(e); }
+      finally { button.disabled = false; }
+    };
+  }
+
   async function viewUsers(view) {
     var res = await sb.from('profiles').select('*').order('created_at', { ascending: false });
     if (res.error) {
@@ -4221,6 +5875,8 @@
         (u.is_active
           ? '<button class="btn btn-sm btn-danger" data-deact="' + u.id + '">' + esc(t('users.deactivate')) + '</button>'
           : '<button class="btn btn-sm" data-react="' + u.id + '">' + esc(t('users.active')) + '</button>') +
+        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + u.id + ('">' + esc(t('ui.teams.ltsa.117')) + '</button>') : '') +
+        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + u.id + ('">' + esc(t('ui.notifications')) + '</button>') : '') +
         '</td></tr>';
       /* v4: inline-editable scheduling master data for engineers —
          country_code, remote_capable, skills, regions. Hidden when !v4
@@ -4248,7 +5904,7 @@
                   ((u.regions || []).indexOf(r) !== -1 ? ' checked' : '') + '> ' +
                   esc(regionName(r)) + '</label>';
               }).join('') + '</div></div>' +
-            '<div class="field"><label>&nbsp;</label>' +
+            ('<div class="field"><label>&nbsp;</label>') +
               '<button class="btn btn-sm btn-primary" data-schedsave="' + u.id + '">' +
               esc(t('common.save')) + '</button></div>' +
           '</div></td></tr>';
@@ -4268,6 +5924,12 @@
       '<th>' + esc(t('common.status')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
     document.getElementById('user-new').onclick = function () { openUserModal(null, users, function () { render(); }); };
+    view.querySelectorAll('[data-assign]').forEach(function (b) {
+      b.onclick = function () { openOperationsAssignments(users.find(function (u) { return u.id === b.dataset.assign; })); };
+    });
+    view.querySelectorAll('[data-user-notify]').forEach(function (b) {
+      b.onclick = function () { openMyNotificationsModal(b.dataset.userNotify); };
+    });
     /* v4: save inline scheduling master data (engineer rows). */
     view.querySelectorAll('[data-schedsave]').forEach(function (b) {
       b.onclick = async function () {
@@ -4354,7 +6016,7 @@
         '<div class="field"><label>' + esc(t('common.language')) + '</label>' +
           '<select id="u-lang">' + L.LANGUAGES.map(function (l) {
             return '<option value="' + l + '"' + ((user.language || 'en') === l ? ' selected' : '') + '>' +
-              (l === 'en' ? 'English' : '中文') + '</option>';
+              esc(LANGUAGE_NAMES[l]) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
       '<div class="form-row">' +
@@ -4364,6 +6026,9 @@
           '<input type="text" id="u-country" maxlength="2" placeholder="' + esc(t('users.countryPh')) +
           '" value="' + esc(user.country || '') + '" style="text-transform:uppercase"></div>' +
       '</div>' +
+      (state.v26 ? ('<div class="field"><label for="u-function">' + esc(t('ui.funzione.nelle.comunicazioni')) + '</label>') +
+        '<input type="text" id="u-function" maxlength="80" placeholder="Es. R&amp;D, Help Desk, Field Service" value="' +
+        esc(user.staff_function || '') + '"></div>' : '') +
       '<div class="field"><label>' + esc(t('users.skills')) + '</label>' +
         '<input type="text" id="u-skills" placeholder="' + esc(t('users.skillsPh')) +
         '" value="' + esc(user.skills || '') + '"></div>' +
@@ -4395,6 +6060,7 @@
           cert_level: document.getElementById('u-cert').value || null,
           project_scope: scope
         };
+        if (state.v26) fields.staff_function = document.getElementById('u-function').value.trim() || null;
         if (fields.country) fields.country = fields.country.toUpperCase();
         if (!fields.display_name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
         if (isNew) await createUserFlow(fields, users);
@@ -4548,11 +6214,550 @@
     return '<span class="muted">—</span>';
   }
 
+  var SUPPORT_TYPES = {
+    ltsa: 'LTSA', get std_sla() { return t('ui.std.support.with.sla'); }, get std_no_sla() { return t('ui.std.support.no.sla'); }
+  };
+  var COMPONENT_FAMILIES = {
+    bess: 'BESS / DC', pcs: 'PCS / AC', scada: 'SCADA', ppc: 'PPC / PPM'
+  };
+  var PLANT_SERVICES = {
+    get remote() { return t('ui.standard.remote.support.09.0017.00.5.7'); },
+    get warranty() { return t('ui.product.warranty.spares'); },
+    get corrective() { return t('ui.on.site.corrective.maintenance'); },
+    get performance() { return t('ui.performance.guarantee'); },
+    get availability() { return t('ui.availability.guarantee'); },
+    get monitoring() { return t('ui.monitoring'); },
+    get preventive() { return t('ui.preventive.maintenance'); },
+    get strategic() { return t('ui.strategic.spares.on.site'); },
+    get extended() { return t('ui.extended.remote.support.08.0020.00.7.7'); },
+    get h24() { return t('ui.24.hour.remote.support.7.7'); },
+    get annual() { return t('ui.annual.visit'); },
+    get training() { return t('ui.training'); }
+  };
+
+  function selectOptions(options, selected) {
+    return Object.keys(options).map(function (key) {
+      return '<option value="' + esc(key) + '"' + (key === selected ? ' selected' : '') + '>' +
+        esc(options[key]) + '</option>';
+    }).join('');
+  }
+
+  function zonePath(zone) {
+    var path = [];
+    var visited = new Set();
+    while (zone && !visited.has(zone.id)) {
+      visited.add(zone.id);
+      path.unshift(zone.name);
+      var parent = zone.parent_id;
+      zone = state.zones.find(function (item) { return item.id === parent; });
+    }
+    return path.join(' / ');
+  }
+
+  function zoneOptions(selected, emptyLabel, excluded) {
+    var options = { '': emptyLabel };
+    state.zones.filter(function (zone) { return !excluded || !excluded(zone); }).sort(function (a, b) { return zonePath(a).localeCompare(zonePath(b)); })
+      .forEach(function (zone) { options[zone.id] = zonePath(zone); });
+    return selectOptions(options, selected || '');
+  }
+
+  function openZoneModal(zone, done) {
+    var current = zone || {};
+    function isDescendant(candidate) {
+      var seen = new Set();
+      while (candidate && !seen.has(candidate.id)) {
+        if (candidate.id === current.id) return true;
+        seen.add(candidate.id);
+        var parent = candidate.parent_id;
+        candidate = state.zones.find(function (item) { return item.id === parent; });
+      }
+      return false;
+    }
+    var close = openModal(zone ? t('ui.edit.zone') : t('ui.create.zone'),
+      ('<div class="field"><label for="zone-name">' + esc(t('ui.name')) + '</label><input id="zone-name" required value="') +
+        esc(current.name || '') + '"></div>' +
+      ('<div class="field"><label for="zone-parent">' + esc(t('ui.parent.zone')) + '</label><select id="zone-parent">') +
+        zoneOptions(current.parent_id, t('ui.root'), zone ? isDescendant : null) + '</select></div>' +
+      (state.v19 ? warehouseReferenceField('zone', current.warehouse_ref_id) +
+        '<div class="field"><label><input id="zone-create-warehouse" type="checkbox"' +
+          (current.create_warehouse ? ' checked' : '') + ('> ' + esc(t('ui.create.a.longi.warehouse.for.this.zone')) + '</label></div>') : ''),
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('zone-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      try {
+        var parent = document.getElementById('zone-parent').value || null;
+        var fields = { name: name, parent_id: parent };
+        var parameters = { p_zone_id: current.id, p_name: name, p_parent_id: parent };
+        if (state.v19) {
+          fields.warehouse_ref_id = document.getElementById('zone-warehouse-ref').value || null;
+          fields.create_warehouse = document.getElementById('zone-create-warehouse').checked;
+          parameters.p_warehouse_ref_id = fields.warehouse_ref_id;
+          parameters.p_create_warehouse = fields.create_warehouse;
+        }
+        var result = zone
+          ? await sb.rpc('edit_project_zone', parameters)
+          : await sb.from('project_zones').insert(fields);
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        done();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function zoneHasChildren(zone) {
+    return state.zones.some(function (child) { return child.parent_id === zone.id; }) ||
+      state.sites.some(function (site) { return site.zone_id === zone.id; }) ||
+      (state.warehouseReferences || []).some(function (warehouse) { return warehouse.zone_id === zone.id; });
+  }
+
+  function confirmDeleteZone(zone) {
+    var close = openModal(t('ui.delete.zone'), ('<p>' + esc(t('ui.delete')) + ' <strong>') + esc(zonePath(zone)) + '</strong>?</p>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-danger" id="m-save">' + esc(t('common.delete')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.from('project_zones').delete().eq('id', zone.id).select('id').single();
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        render();
+      } catch (error) {
+        if (error.code === '23503') {
+          close();
+          toast(t('ui.remove.the.projects.and.subzones.before.deleting.this.zone'), 'error');
+          await loadReferenceData();
+          render();
+        } else {
+          apiError(error);
+          this.disabled = false;
+        }
+      }
+    };
+  }
+
+  function openZoneCategoryModal(zone) {
+    var close = openModal(t('ui.add.support.category'),
+      ('<p>' + esc(t('ui.destination.zone')) + ' <strong>') + esc(zonePath(zone)) + '</strong></p>' +
+      ('<div class="field"><label for="zone-category-segment">' + esc(t('ui.project.category')) + '</label>') +
+        '<select id="zone-category-segment">' +
+        selectOptions({ ci: 'C&I (AIO)', utility: t('ui.utility') }, 'utility') + '</select></div>' +
+      ('<div class="field"><label for="zone-category-support">' + esc(t('ui.support.category')) + '</label>') +
+        '<select id="zone-category-support">' + selectOptions(SUPPORT_TYPES, '') + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.add')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.from('zone_support_categories').insert({
+          zone_id: zone.id,
+          segment: document.getElementById('zone-category-segment').value,
+          support_type: document.getElementById('zone-category-support').value
+        });
+        if (result.error && result.error.code !== '23505') throw result.error;
+        await loadReferenceData();
+        close();
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function confirmDeleteZoneCategory(zone, segment, supportType) {
+    var path = zonePath(zone) + ' / ' + segmentLabel(segment) + ' / ' + SUPPORT_TYPES[supportType];
+    var close = openModal(t('ui.delete.support.category'), ('<p>' + esc(t('ui.delete')) + ' <strong>') + esc(path) + '</strong>?</p>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-danger" id="m-save">' + esc(t('common.delete')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      this.disabled = true;
+      try {
+        var result = await sb.rpc('delete_zone_support_category', {
+          p_zone_id: zone.id, p_segment: segment, p_support_type: supportType
+        });
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function openMoveToZone(site, done) {
+    var close = openModal(t('ui.move.to.zone'),
+      ('<div class="field"><label for="move-zone">' + esc(t('ui.destination.zone')) + '</label><select id="move-zone">') +
+      zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      ('<button class="btn btn-primary" id="m-save">' + esc(t('ui.move')) + '</button>'));
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var zoneId = document.getElementById('move-zone').value;
+      if (!zoneId) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      try {
+        var result = await sb.from('sites').update({ zone_id: zoneId, parent_site_id: null })
+          .eq('id', site.id).select('id').single();
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        done();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function projectPickerHtml(prefix) {
+    return '<div class="field"><label for="' + prefix + ('-zone">' + esc(t('ui.zone')) + '</label><select id="') + prefix + '-zone"></select></div>' +
+      '<div class="field"><label for="' + prefix + ('-segment">' + esc(t('ui.category')) + '</label><select id="') + prefix + '-segment">' +
+      selectOptions({ '': t('ui.select.category'), ci: 'C&I (AIO)', utility: t('ui.utility') }, '') + '</select></div>';
+  }
+
+  function openInboxEmailTriage(ticket) {
+    var close = openModal(t('ui.smista.email.in.inbox'),
+      ('<div class="field"><label for="inbox-mail-action">' + esc(t('ui.azione')) + '</label><select id="inbox-mail-action">') +
+      ('<option value="">' + esc(t('ui.scegli.unazione')) + '</option>') +
+      ('<option value="merge">' + esc(t('ui.collega.la.conversazione.a.un.ticket.esistente')) + '</option>') +
+      ('<option value="subticket">' + esc(t('ui.crea.un.sottoticket.collegato')) + '</option>') +
+      ('<option value="new">' + esc(t('ui.apri.un.ticket.indipendente')) + '</option></select></div>') +
+      '<p id="inbox-mail-hint" class="muted"></p><fieldset id="inbox-mail-target-wrap" hidden>' +
+      ('<form id="inbox-mail-search" class="field"><label for="inbox-mail-query">' + esc(t('ui.cerca.per.numero.o.titolo')) + '</label>') +
+      ('<div class="mail-actions"><input id="inbox-mail-query" maxlength="160" placeholder="' + esc(t('ui.numero.o.titolo')) + '">') +
+      ('<button class="btn" type="submit">' + esc(t('ui.cerca')) + '</button></div></form>') +
+      ('<div class="field"><label for="inbox-mail-target">' + esc(t('ui.ticket.esistente')) + '</label><select id="inbox-mail-target"></select></div></fieldset>'),
+      ('<button class="btn" id="inbox-mail-cancel">' + esc(t('ui.annulla')) + '</button>') +
+      ('<button class="btn btn-primary" id="inbox-mail-confirm" disabled>' + esc(t('ui.continua')) + '</button>'), true);
+    var action = document.getElementById('inbox-mail-action');
+    var target = document.getElementById('inbox-mail-target');
+    var confirm = document.getElementById('inbox-mail-confirm');
+    var targetWrap = document.getElementById('inbox-mail-target-wrap');
+    var pending = 0;
+    async function search() {
+      var request = ++pending;
+      target.replaceChildren(new Option(t('ui.ricerca.in.corso'), ''));
+      confirm.disabled = true;
+      var term = document.getElementById('inbox-mail-query').value.trim();
+      var ids = state.sites.filter(function (s) { return !s.is_inbox; }).map(function (s) { return s.id; });
+      if (!ids.length) { target.replaceChildren(new Option(t('ui.nessun.ticket.disponibile'), '')); return; }
+      var query = baseTicketQuery('id,ticket_no,title,site_id').in('site_id', ids)
+        .not('status', 'in', '(closed,resolved)').order('updated_at', { ascending: false }).limit(50);
+      var number = term.match(/^(?:t-?)?0*(\d+)$/i);
+      if (number) query = query.eq('ticket_no', Number(number[1]));
+      else if (term) query = query.ilike('title', '%' + term.replace(/[\\%_*]/g, '') + '%');
+      try {
+        var result = await query;
+        if (request !== pending || !target.isConnected) return;
+        if (result.error) throw result.error;
+        target.replaceChildren(new Option(result.data.length ? t('ui.seleziona.un.ticket') : t('ui.nessun.ticket.trovato'), ''));
+        result.data.forEach(function (item) {
+          target.add(new Option(L.formatTicketNo(item.ticket_no) + ' · ' + item.title + ' · ' + siteShort(item.site_id), item.id));
+        });
+      } catch (e) { apiError(e); }
+    }
+    action.onchange = function () {
+      ++pending;
+      targetWrap.hidden = !action.value || action.value === 'new';
+      confirm.disabled = action.value !== 'new';
+      document.getElementById('inbox-mail-hint').textContent = {
+        merge: t('ui.la.conversazione.restera.separata.nel.ticket.scelto.lingresso.sara.rimosso.dalla.coda'),
+        subticket: t('ui.lingresso.mantiene.il.proprio.numero.e.diventa.un.sottoticket.del.ticket.scelto'),
+        new: t('ui.scegli.limpianto.di.destinazione.per.lavorare.su.questo.ticket.con.un.numero.autonomo')
+      }[action.value] || '';
+      if (!targetWrap.hidden) search();
+    };
+    target.onchange = function () { confirm.disabled = !target.value; };
+    document.getElementById('inbox-mail-search').onsubmit = function (e) { e.preventDefault(); search(); };
+    document.getElementById('inbox-mail-cancel').onclick = close;
+    confirm.onclick = async function () {
+      if (action.value === 'new') { close(); openTicketRouting(ticket); return; }
+      if (!target.value) return;
+      var selectedAction = action.value;
+      confirm.disabled = true;
+      action.disabled = true;
+      targetWrap.disabled = true;
+      try {
+        var result = await sb.rpc('triage_inbox_email', {
+          p_ticket_id: ticket.id, p_target_id: target.value, p_action: selectedAction
+        });
+        if (result.error) throw result.error;
+        close();
+        toast(selectedAction === 'merge' ? t('ui.conversazione.collegata') : t('ui.sottoticket.collegato'), 'ok');
+        if (result.data === ticket.id) render();
+        else nav('#/ticket/' + result.data);
+      } catch (e) { apiError(e); }
+      finally { confirm.disabled = !target.value; action.disabled = false; targetWrap.disabled = false; }
+    };
+  }
+
+  function openTicketRouting(ticket) {
+    var close = openModal(t('ui.route.to.project'), projectPickerHtml('route') +
+      ('<div class="field"><label for="route-project">' + esc(t('ui.project')) + '</label><select id="route-project"></select></div>'),
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      ('<button class="btn btn-primary" id="m-save">' + esc(t('ui.route.ticket')) + '</button>'));
+    var projectSelect = document.getElementById('route-project');
+    var initial = state.sites.find(function (site) { return site.id === ticket.site_id && !site.is_inbox && site.zone_id; });
+    bindProjectPicker('route', projectSelect, initial, null, false);
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var project = state.sites.find(function (site) { return site.id === projectSelect.value; });
+      if (!project) { toast(t('new.fillRequired'), 'error'); return; }
+      if (state.v9pt && !L.availableTrackers(state.trackers, state.projectTrackers[project.id] || null)
+        .some(function (tracker) { return tracker.key === (ticket.tracker || 'support'); })) {
+        toast(t('ui.the.destination.project.does.not.accept.this.ticket.tracker'), 'error');
+        return;
+      }
+      this.disabled = true;
+      try {
+        var result = await sb.rpc('route_new_ticket', {
+          p_ticket_id: ticket.id, p_current_site: ticket.site_id,
+          p_target_site: project.id,
+          p_workflow: L.resolveWorkflowKey(trackerByKey(ticket.tracker), project.segment, state.segments)
+        });
+        if (result.error) throw result.error;
+        close();
+        toast(t('common.saved'), 'ok');
+        render();
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function bindProjectPicker(prefix, projectSelect, initial, changed, allowLegacy) {
+    var zoneSelect = document.getElementById(prefix + '-zone');
+    var segmentSelect = document.getElementById(prefix + '-segment');
+    var projects = state.sites.filter(function (site) {
+      return !site.is_inbox && (site.status === 'active' || !site.status || (initial && site.id === initial.id)) &&
+        ((site.zone_id && site.support_type) || allowLegacy);
+    });
+    zoneSelect.innerHTML = zoneOptions(initial && initial.zone_id, t('ui.select.zone'));
+    if (allowLegacy && projects.some(function (site) { return !site.zone_id; })) {
+      zoneSelect.add(new Option(t('ui.projects.awaiting.a.zone'), 'legacy'));
+    }
+    if (initial) {
+      zoneSelect.value = initial.zone_id || 'legacy';
+      segmentSelect.value = initial.segment || 'ci';
+    }
+    function refresh(selected) {
+      segmentSelect.disabled = !zoneSelect.value;
+      var matches = projects.filter(function (site) {
+        return zoneSelect.value && segmentSelect.value &&
+          (site.zone_id || 'legacy') === zoneSelect.value &&
+          (site.segment || 'ci') === segmentSelect.value;
+      });
+      var groups = Object.assign({}, SUPPORT_TYPES, { legacy: t('ui.projects.awaiting.sla.configuration') });
+      projectSelect.innerHTML = ('<option value="">' + esc(t('ui.select.project')) + '</option>') +
+        Object.keys(groups).map(function (key) {
+          var options = Object.create(null);
+          matches.filter(function (site) {
+            var contract = state.contracts[site.id];
+            return (site.support_type || (contract && L.isContractActive(contract) ? 'ltsa' : 'legacy')) === key;
+          }).forEach(function (site) { options[site.id] = site.name; });
+          return Object.keys(options).length
+            ? '<optgroup label="' + esc(groups[key]) + '">' + selectOptions(options, selected) + '</optgroup>'
+            : '';
+        }).join('');
+      projectSelect.disabled = !matches.length;
+      if (changed) changed();
+    }
+    zoneSelect.onchange = function () { segmentSelect.value = ''; refresh(''); };
+    segmentSelect.onchange = function () { refresh(''); };
+    projectSelect.onchange = changed || null;
+    refresh(initial && initial.id);
+  }
+
+  function plantServiceForm(site) {
+    var sla = site.plant_sla || {};
+    var bands = sla.bands || [];
+    if (!bands.some(function (band) { return band.enabled; }) && sla.response_minutes > 0) {
+      bands = [{ enabled: true, start: '00:00', end: '00:00', minutes: sla.response_minutes }];
+    }
+    var scope = site.service_scope || {};
+    var yesNo = { '': t('ui.select'), yes: t('ui.yes'), no: t('ui.no') };
+    function booleanField(id, label, value) {
+      return '<label for="' + id + '">' + label + '</label><select id="' + id + '">' +
+        selectOptions(yesNo, value == null ? '' : value ? 'yes' : 'no') + '</select>';
+    }
+    function numberField(id, label, value, step) {
+      return '<label for="' + id + '">' + label + '</label><input type="number" id="' + id +
+        '" min="0" step="' + step + '" value="' + esc(value == null ? '' : value) + '">';
+    }
+    function termFields(key, label) {
+      var term = sla[key] || {};
+      return '<div class="form-row"><div class="field">' +
+        booleanField('plant-' + key + '-enabled', label + ' ' + t('ui.in.contract'), term.enabled) +
+        '</div><div class="field">' + numberField('plant-' + key + '-value', t('ui.time'), term.value, 'any') +
+        '</div><div class="field"><label for="plant-' + key + ('-unit">' + esc(t('ui.unit')) + '</label><select id="plant-') + key + '-unit">' +
+        selectOptions({ hours: t('ui.hours'), working_days: t('ui.working.days'), calendar_days: t('ui.calendar.days') }, term.unit) +
+        '</select></div></div>';
+    }
+    var familyKeys = Object.keys(COMPONENT_FAMILIES);
+    return ('<h3>' + esc(t('ui.support.and.sla')) + '</h3><div class="field"><label for="plant-support">' + esc(t('ui.support.category')) + '</label>') +
+      '<select id="plant-support">' +
+      selectOptions(Object.assign({ '': t('ui.select.support.category') }, SUPPORT_TYPES), site.support_type ||
+        (site.id && state.contracts[site.id] && L.isContractActive(state.contracts[site.id]) ? 'ltsa' : '')) +
+      ('</select></div><p id="plant-no-sla" hidden>' + esc(t('ui.availability.no.sla.times.0.response.time.bands.disabled')) + '</p>') +
+      '<div id="plant-terms"><div class="form-row"><div class="field">' +
+      booleanField('plant-availability', t('ui.availability.guarantee'), sla.availability) +
+      ('</div><div class="field"><label for="plant-pct">' + esc(t('ui.availability')) + '</label><select id="plant-pct">') +
+      selectOptions({ '': t('ui.select'), 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
+      ('</select></div></div><div class="field"><label for="plant-timezone">' + esc(t('ui.plant.time.zone')) + '</label>') +
+      '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || '') + '"></div>' +
+      '<p class="muted">' + esc(t('plant.bandHelp')) + '</p>' +
+      [0, 1, 2].map(function (i) {
+        var band = bands[i] || {};
+        var prefix = 'plant-band-' + i;
+        return '<div class="form-row"><div class="field">' +
+          booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), (bands.length ? !!band.enabled : i === 0)) +
+          '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
+          '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
+          ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
+          '"></div><div class="field">' + numberField(prefix + '-minutes', t('ui.response.minutes'), band.minutes, '1') + '</div></div>';
+      }).join('') + termFields('onsite', t('ui.boot.on.site')) + termFields('resolution', t('ui.resolution.time')) +
+      ('</div><h3>' + esc(t('ui.service.level')) + '</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">' + esc(t('ui.service')) + '</th>') +
+      familyKeys.map(function (family) {
+        return '<th scope="col"><label for="plant-family-' + family + '">' + COMPONENT_FAMILIES[family] +
+          (' ' + esc(t('ui.supplied')) + '</label><br><input type="checkbox" id="plant-family-') + family + '"' + (scope[family] ? ' checked' : '') + '>' +
+          (family !== 'bess' ? '<br><button type="button" class="btn btn-sm" data-copy-bess="' + family + '">' +
+            esc(t('plant.copyBess')) + '</button>' : '') + '</th>';
+      }).join('') + '</tr></thead><tbody>' + Object.keys(PLANT_SERVICES).map(function (service) {
+        return '<tr><th scope="row">' + PLANT_SERVICES[service] + '</th>' + familyKeys.map(function (family) {
+          var choices = { no: t('ui.no'), yes: t('ui.yes'), na: t('ui.n.a.not.applicable'), outside: t('ui.n.a.outside.scope') };
+          if (service === 'remote') choices = { yes: t('ui.yes.mandatory'), outside: t('ui.n.a.outside.scope') };
+          if (family === 'pcs' && service === 'performance') choices.rte_only = t('plant.rteOnly');
+          if (service === 'strategic') choices.quote = t('ui.mandatory.to.be.quoted');
+          if (service === 'extended') choices.included = t('ui.included.availability');
+          return '<td><select id="plant-service-' + family + '-' + service + '" aria-label="' +
+            esc(COMPONENT_FAMILIES[family] + ' – ' + PLANT_SERVICES[service]) + '">' +
+            selectOptions(choices, (scope[family] || {})[service]) + '</select></td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function bindPlantServiceForm() {
+    var el = function (id) { return document.getElementById('plant-' + id); };
+    function refresh() {
+      var off = el('support').value === 'std_no_sla';
+      el('no-sla').hidden = !off;
+      el('terms').hidden = off;
+      el('terms').querySelectorAll('input, select').forEach(function (field) { field.disabled = off; });
+      el('pct').disabled = off || el('availability').value !== 'yes';
+      ['onsite', 'resolution'].forEach(function (term) {
+        var enabled = !off && el(term + '-enabled').value === 'yes';
+        el(term + '-value').disabled = !enabled;
+        el(term + '-unit').disabled = !enabled;
+      });
+      [0, 1, 2].forEach(function (i) {
+        var key = 'band-' + i;
+        ['start', 'end', 'minutes'].forEach(function (field) {
+          el(key + '-' + field).disabled = off || el(key + '-enabled').value !== 'yes';
+        });
+      });
+      Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+        Object.keys(PLANT_SERVICES).forEach(function (service) {
+          var sel = el('service-' + family + '-' + service);
+          var outside = !el('family-' + family).checked;
+          var noAvailability = service === 'availability' && (off || el('availability').value !== 'yes');
+          if (!sel.disabled && sel.value !== 'outside') sel.dataset.previous = sel.value;
+          if (outside) sel.value = 'outside';
+          else if (noAvailability) sel.value = 'no';
+          else if (sel.disabled) sel.value = sel.dataset.previous || (service === 'remote' ? 'yes' : 'no');
+          Array.from(sel.options).forEach(function (option) { if (option.value === 'outside') option.hidden = !outside; });
+          sel.disabled = outside || noAvailability || service === 'remote';
+        });
+      });
+    }
+    var copyButtons = Array.from(document.querySelectorAll('[data-copy-bess]'));
+    function refreshCopyButtons() {
+      copyButtons.forEach(function (button) {
+        button.disabled = !el('family-bess').checked || !el('family-' + button.dataset.copyBess).checked;
+      });
+    }
+    copyButtons.forEach(function (button) {
+      button.onclick = function () {
+        Object.keys(PLANT_SERVICES).forEach(function (service) {
+          var source = el('service-bess-' + service);
+          var target = el('service-' + button.dataset.copyBess + '-' + service);
+          if (!target.disabled && Array.from(target.options).some(function (option) {
+            return option.value === source.value;
+          })) target.value = source.value;
+        });
+        refresh();
+      };
+    });
+    el('terms').onchange = refresh;
+    el('support').onchange = refresh;
+    Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+      el('family-' + family).onchange = function () { refresh(); refreshCopyButtons(); };
+    });
+    refresh();
+    refreshCopyButtons();
+  }
+
+  function readPlantService() {
+    var el = function (id) { return document.getElementById('plant-' + id); };
+    var value = function (id) { return el(id).value; };
+    function term(key) {
+      var enabled = value(key + '-enabled');
+      if (!enabled) throw new Error(t('ui.specify.whether') + ' ' + key + ' ' + t('ui.is.in.the.contract'));
+      return { enabled: enabled === 'yes', value: enabled === 'yes' ? Number(value(key + '-value')) : 0, unit: value(key + '-unit') };
+    }
+    var type = value('support');
+    if (!type) throw new Error(t('ui.select.a.support.category'));
+    var serviceScope = {};
+    Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+      if (!el('family-' + family).checked) return;
+      serviceScope[family] = {};
+      Object.keys(PLANT_SERVICES).forEach(function (service) {
+        serviceScope[family][service] = value('service-' + family + '-' + service);
+      });
+    });
+    var sla = null;
+    if (type !== 'std_no_sla') {
+      if (!value('availability')) throw new Error(t('ui.specify.whether.availability.is.guaranteed'));
+      sla = {
+        availability: value('availability') === 'yes',
+        availability_pct: value('availability') === 'yes' ? Number(value('pct')) : 0,
+        timezone: value('timezone').trim(),
+        response_policy: 'bands',
+        onsite: term('onsite'),
+        resolution: term('resolution'),
+        bands: [0, 1, 2].map(function (i) {
+          var key = 'band-' + i;
+          return {
+            enabled: value(key + '-enabled') === 'yes', start: value(key + '-start'),
+            end: value(key + '-end'), minutes: Number(value(key + '-minutes'))
+          };
+        })
+      };
+    }
+    if (sla) {
+      var enabled = sla.bands.filter(function (band) { return band.enabled; });
+      if (!enabled.length) throw new Error(t('plant.bandRequired'));
+      var occupied = new Set();
+      enabled.forEach(function (band) {
+        if (!band.start || !band.end || (band.start === band.end && band.start !== '00:00') ||
+            !Number.isInteger(band.minutes) || band.minutes <= 0) throw new Error(t('plant.bandInvalid'));
+        var start = Number(band.start.slice(0, 2)) * 60 + Number(band.start.slice(3));
+        var end = Number(band.end.slice(0, 2)) * 60 + Number(band.end.slice(3));
+        var duration = ((end - start + 1440) % 1440) || 1440;
+        for (var offset = 0; offset < duration; offset++) {
+          var minute = (start + offset) % 1440;
+          if (occupied.has(minute)) throw new Error(t('plant.bandOverlap'));
+          occupied.add(minute);
+        }
+      });
+    }
+    return { support_type: type, plant_sla: sla, service_scope: serviceScope };
+  }
+
   async function viewSites(view) {
     var q = (state.siteSearch || '').trim().toLowerCase();
     var children = {};
     state.sites.forEach(function (s) {
-      var k = s.parent_site_id || '__root';
+      var k = s.zone_id || s.parent_site_id || '__root';
       (children[k] = children[k] || []).push(s);
     });
     Object.keys(children).forEach(function (k) {
@@ -4568,21 +6773,33 @@
     } catch (e) {}
     await resolveNames(state.sites.map(function (s) { return s.remote_owner_id; }));
 
-    function nodeHtml(s, depth) {
+    function projectRow(type, depth) {
+      return '<div class="tree-node project-node project-node--' + type +
+        '" style="--project-depth:' + Math.min(depth, 6) + '">';
+    }
+
+    var canManageSites = L.can('site.manage', state.profile.role);
+
+    function nodeHtml(s, depth, showCategory) {
       var contract = (state.contracts || {})[s.id];
       var statusBadge = (s.status && s.status !== 'active')
-        ? '<span class="badge status-closed">' + esc(t('sites.status.' + s.status)) + '</span> '
-        : '';
-      return '<div class="tree-node clickable" data-site="' + s.id + '"' +
-        ' style="padding-left:' + (12 + depth * 26) + 'px">' +
-        '<span class="tcode">' + esc(s.code) + '</span>' +
-        '<span class="tname">' + esc(s.name) + '</span>' +
-        '<span class="grow"></span>' + statusBadge +
-        contractBadgeFor(contract) +
-        '<span class="badge status-open">' + (counts[s.id] || 0) + ' ' + esc(t('sites.openTickets')) + '</span>' +
-        '<span class="muted" style="font-size:12px">' +
-          esc(s.remote_owner_group_id ? ('👥 ' + groupName(s.remote_owner_group_id)) : displayName(s.remote_owner_id)) + '</span>' +
-      '</div>';
+        ? badge('status-closed', t('sites.status.' + s.status)) : '';
+      var owner = s.remote_owner_group_id ? groupName(s.remote_owner_group_id) :
+        (s.remote_owner_id ? displayName(s.remote_owner_id) : '');
+      return projectRow(s.is_inbox ? 'inbox' : 'plant', depth) +
+        '<a class="project-node__link" href="#/site/' + esc(s.id) + '">' +
+          '<strong>' + esc(s.name) + '</strong>' +
+          (s.is_inbox ? '' : '<span class="project-node__code">' + esc(s.code) + '</span>') +
+        '</a>' +
+        '<div class="project-node__meta">' + statusBadge +
+          (s.support_type ? badge('project-service project-service--' + s.support_type, SUPPORT_TYPES[s.support_type])
+            : s.is_inbox ? '' : contractBadgeFor(contract)) +
+          (showCategory && s.segment && !s.is_inbox ? '<span class="muted">' + esc(segmentLabel(s.segment)) + '</span>' : '') +
+          badge('status-open', (counts[s.id] || 0) + ' ' + t('sites.openTickets')) +
+          (owner ? '<span class="muted">' + esc(owner) + '</span>' : '') +
+          (canManageSites && !s.is_inbox ? '<button type="button" class="btn btn-sm" data-project-edit="' +
+            esc(s.id) + '">' + esc(t('sites.edit')) + '</button>' : '') +
+        '</div></div>';
     }
     var bodyHtml;
     var segF = state.siteSegment || '';
@@ -4591,40 +6808,88 @@
         var okQ = !q || ((s.code || '') + ' ' + (s.name || '')).toLowerCase().indexOf(q) !== -1;
         return okQ && (!segF || s.segment === segF);
       });
-      bodyHtml = hits.map(function (s) { return nodeHtml(s, 0); }).join('') ||
+      bodyHtml = hits.map(function (s) { return nodeHtml(s, 0, true); }).join('') ||
         '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     } else {
       var out = [];
       var seenWalk = {};
-      (function walk(k, depth) {
-        (children[k] || []).forEach(function (s) {
-          if (seenWalk[s.id]) return; // corrupted data guard: never loop
-          seenWalk[s.id] = true;
-          out.push(nodeHtml(s, depth)); walk(s.id, depth + 1);
+      function addSite(site, depth) {
+        if (seenWalk[site.id]) return;
+        seenWalk[site.id] = true;
+        out.push(nodeHtml(site, depth));
+        walk(site.id, depth + 1);
+      }
+      function walk(key, depth) {
+        var sites = children[key] || [];
+        sites.filter(function (site) { return site.is_inbox; }).forEach(function (site) {
+          addSite(site, depth);
         });
-      })('__root', 0);
+        var grouped = sites.filter(function (site) { return site.zone_id && site.support_type && !site.is_inbox; });
+        var enabled = (state.zoneSupportCategories || []).filter(function (row) { return row.zone_id === key; });
+        ['ci', 'utility'].forEach(function (segment) {
+          var enabledTypes = new Set(enabled.filter(function (row) { return row.segment === segment; })
+            .map(function (row) { return row.support_type; }));
+          var category = grouped.filter(function (site) { return site.segment === segment; });
+          if (!category.length && !enabledTypes.size) return;
+          out.push(projectRow('category', depth) + '<strong class="project-node__title">' +
+            esc(segment === 'ci' ? 'C&I (AIO)' : 'Utility') + '</strong></div>');
+          Object.keys(SUPPORT_TYPES).forEach(function (type) {
+            var members = category.filter(function (site) { return site.support_type === type; });
+            if (!members.length && !enabledTypes.has(type)) return;
+            out.push(projectRow('service', depth + 1) +
+              badge('project-service project-service--' + type, SUPPORT_TYPES[type]) +
+              (canManageSites && enabledTypes.has(type) && !members.length
+                ? '<button class="btn btn-sm btn-danger" data-delete-category="' + esc(key) +
+                  '" data-segment="' + esc(segment) + '" data-support-type="' + esc(type) +
+                  ('">' + esc(t('ui.delete.support.category')) + '</button>') : '') + '</div>');
+            members.forEach(function (site) { addSite(site, depth + 2); });
+          });
+        });
+        sites.filter(function (site) {
+          return !site.is_inbox && (!site.zone_id || !site.support_type);
+        }).forEach(function (site) { addSite(site, depth); });
+        if (state.v15) state.zones.filter(function (zone) {
+          return (zone.parent_id || '__root') === key;
+        }).forEach(function (zone) {
+          var occupied = zoneHasChildren(zone);
+          out.push(projectRow(zone.parent_id ? 'zone' : 'root', depth) +
+            '<strong class="project-node__title">' + esc(zone.name) + '</strong>' +
+            (canManageSites
+              ? '<div class="project-node__actions">' +
+                '<button class="btn btn-sm" data-zone-edit="' + esc(zone.id) + ('">' + esc(t('ui.edit.zone')) + '</button>') +
+                (state.v17 ? '<button class="btn btn-sm" data-zone-category="' + esc(zone.id) + ('">' + esc(t('ui.add.support.category')) + '</button>') : '') +
+                '<button class="btn btn-sm btn-danger" data-zone-delete="' + esc(zone.id) + '"' +
+                (occupied ? ' disabled aria-describedby="zone-occupied-' + esc(zone.id) + '"' : '') + ('>' + esc(t('ui.delete.zone')) + '</button>') +
+                '</div>' + (occupied ? '<small class="project-node__note" id="zone-occupied-' +
+                  esc(zone.id) + ('">' + esc(t('ui.remove.linked.projects.subzones.and.any.warehouses.first')) + '</small>') : '')
+              : '') + '</div>');
+          walk(zone.id, depth + 1);
+        });
+      }
+      walk('__root', 0);
       bodyHtml = out.join('') || '<div class="empty">' + esc(t('list.noResults')) + '</div>';
     }
     /* v8 (#9): engineers get this page read-only (site.view without
        site.manage) — creation and the customer register stay gated. */
-    var canManageSites = L.can('site.manage', state.profile.role);
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('sites.title')) + '</h1>' +
+      '<div class="page-head projects-header"><h1>' + esc(t('sites.title')) + '</h1>' +
       (canManageSites
-        ? '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button>'
+        ? '<div class="projects-header__actions">' +
+          (state.v15 ? ('<button class="btn" id="zone-new">' + esc(t('ui.create.zone.216')) + '</button>') : '') +
+          '<button class="btn btn-primary" id="site-new">+ ' + esc(t('sites.new')) + '</button></div>'
         : '<span class="muted">' + esc(t('sites.readOnly')) + '</span>') + '</div>' +
-      '<div class="card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-      '<div class="field" style="max-width:360px;margin-bottom:0"><input type="text" id="site-q" placeholder="' +
+      '<div class="card projects-card"><h2 class="section-title">' + esc(t('sites.tree')) + '</h2>' +
+      '<div class="projects-filters">' +
+      '<div class="field"><input type="search" id="site-q" aria-label="Search projects" placeholder="' +
         esc(t('sites.searchPh')) + '" value="' + esc(state.siteSearch || '') + '"></div>' +
       /* v9.1 (#15, R4): business-line filter for the project list */
-      '<div class="field" style="max-width:220px;margin-bottom:0"><select id="site-segment">' +
+      ('<div class="field"><select id="site-segment" aria-label="' + esc(t('ui.project.category')) + '">') +
         '<option value="">' + esc(t('common.all')) + ' · ' + esc(t('list.filter.segment')) + '</option>' +
         state.segments.map(function (sg) {
           return '<option value="' + esc(sg.key) + '"' + (segF === sg.key ? ' selected' : '') + '>' +
             esc(segmentLabel(sg.key)) + '</option>';
         }).join('') + '</select></div></div>' +
-      '<div id="site-tree">' + bodyHtml + '</div></div>' +
+      '<div id="site-tree" class="projects-tree">' + bodyHtml + '</div></div>' +
       (state.v3 && canManageSites ? '<div class="card" id="customers-card"></div>' : '');
     var deb = null;
     document.getElementById('site-q').oninput = function () {
@@ -4634,13 +6899,42 @@
     };
     var segSel = document.getElementById('site-segment');
     if (segSel) segSel.onchange = function () { state.siteSegment = this.value; render(); };
+    var zoneNewBtn = document.getElementById('zone-new');
+    if (zoneNewBtn) zoneNewBtn.onclick = function () { openZoneModal(null, render); };
+    view.querySelectorAll('[data-zone-edit]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneEdit; });
+        if (zone) openZoneModal(zone, render);
+      };
+    });
+    view.querySelectorAll('[data-zone-category]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneCategory; });
+        if (zone) openZoneCategoryModal(zone);
+      };
+    });
+    view.querySelectorAll('[data-delete-category]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.deleteCategory; });
+        if (zone) confirmDeleteZoneCategory(zone, button.dataset.segment, button.dataset.supportType);
+      };
+    });
+    view.querySelectorAll('[data-zone-delete]').forEach(function (button) {
+      button.onclick = function () {
+        var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneDelete; });
+        if (zone && !zoneHasChildren(zone)) confirmDeleteZone(zone);
+      };
+    });
+    view.querySelectorAll('[data-project-edit]').forEach(function (button) {
+      button.onclick = function () {
+        var site = state.sites.find(function (item) { return item.id === button.dataset.projectEdit; });
+        if (site) openSiteModal(site, render);
+      };
+    });
     var siteNewBtn = document.getElementById('site-new');
     if (siteNewBtn) siteNewBtn.onclick = function () {
       openSiteModal(null, function () { render(); });
     };
-    view.querySelectorAll('[data-site]').forEach(function (el) {
-      el.onclick = function () { nav('#/site/' + el.getAttribute('data-site')); };
-    });
     if (state.v3 && canManageSites) renderCustomersCard();
   }
 
@@ -4794,7 +7088,8 @@
         .filter(function (gs) { return gs.group_id === g.id; })
         .map(function (gs) { return siteShort(gs.site_id); }).filter(Boolean).join(', ') || '—';
       return '<tr><td><b>' + esc(g.name) + '</b></td>' +
-        '<td class="muted">' + esc(g.description || '—') + '</td>' +
+        '<td class="muted">' + esc(g.description || '—') +
+        (g.zone_id ? '<br>' + esc(zonePath(state.zones.find(function (z) { return z.id === g.zone_id; }))) : '') + '</td>' +
         '<td class="muted">' + esc(gprojects) + '</td>' +
         '<td>' + (memByGroup[g.id] || []).length + '</td>' +
         '<td>' + badge(g.is_active === false ? 'status-closed' : 'sla-ok',
@@ -4804,7 +7099,7 @@
         '<button class="btn btn-sm btn-danger" data-gdel="' + g.id + '">' + esc(t('common.delete')) + '</button></td></tr>';
     }).join('');
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('groups.title')) + '</h1>' +
+      '<div class="page-head"><h1>' + t('ui.engineers.teams') + '</h1>' +
       '<button class="btn btn-primary" id="group-new">+ ' + esc(t('groups.new')) + '</button></div>' +
       '<p class="muted">' + esc(t('groups.sub')) + '</p>' +
       '<div class="card"><div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
@@ -4815,6 +7110,19 @@
       '</tr></thead><tbody>' +
       (rows || '<tr><td colspan="6"><div class="empty">' + esc(t('groups.none')) + '</div></td></tr>') +
       '</tbody></table></div></div>';
+    var directory = await sb.from('profiles').select('id,display_name,email,role,country,skills,cert_level,is_active')
+      .in('role', ['engineer', 'tech_manager']).order('display_name');
+    if (!directory.error) {
+      view.insertAdjacentHTML('beforeend', ('<section class="card"><h2>' + esc(t('ui.engineers')) + '</h2>') +
+        (directory.data || []).map(function (u) {
+          var teams = (state.groupMembers || []).filter(function (m) {
+            return m.member_type === 'profile' && m.member_id === u.id;
+          }).map(function (m) { return groupName(m.group_id); });
+          return '<div class="sf-row"><span><b>' + esc(u.display_name || u.email) + '</b><br>' +
+            esc([u.country, u.skills].filter(Boolean).join(' · ')) + '</span><span>' +
+            esc(teams.join(', ') || '—') + ' ' + certBadge(u.cert_level) + '</span></div>';
+        }).join('') + ('<p><a href="#/planning">' + esc(t('ui.planning')) + '</a></p></section>'));
+    }
     function refresh() { loadReferenceData().then(function () { viewGroups(view); }); }
     document.getElementById('group-new').onclick = function () {
       openGroupModal(null, refresh);
@@ -4855,6 +7163,8 @@
         '<input type="text" id="g-name" value="' + esc(group.name || '') + '"></div>' +
       '<div class="field"><label>' + esc(t('groups.description')) + '</label>' +
         '<textarea id="g-desc" style="height:52px">' + esc(group.description || '') + '</textarea></div>' +
+      (state.v24 ? ('<div class="field"><label for="g-zone">' + esc(t('ui.coverage.zone')) + '</label><select id="g-zone">') +
+        zoneOptions(group.zone_id, t('ui.no.zone.assigned')) + '</select></div>' : '') +
       (state.v8
         ? '<div class="field"><label>' + esc(t('groups.projects')) + '</label>' +
           '<div class="check-list">' +
@@ -4877,6 +7187,7 @@
           description: document.getElementById('g-desc').value.trim() || null,
           is_active: document.getElementById('g-active').checked
         };
+        if (state.v24) row.zone_id = document.getElementById('g-zone').value || null;
         if (!row.name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
         var gid = group.id;
         if (gid) {
@@ -4998,13 +7309,13 @@
    * tracker binds a status workflow and the custom fields already
    * bind per tracker on the Fields page. */
   async function viewSettings(view) {
-    var wfKeys = ['ci', 'utility'];
+    var wfKeys = state.v22 ? state.ticketWorkflows.map(function (row) { return row.key; }) : ['ci', 'utility'];
     (state.wfStates || []).forEach(function (s) {
       if (wfKeys.indexOf(s.workflow_key) === -1) wfKeys.push(s.workflow_key);
     });
     function wfOptions(sel) {
       return '<option value="">' + esc(t('common.none')) + '</option>' + wfKeys.map(function (k) {
-        return '<option value="' + esc(k) + '"' + (sel === k ? ' selected' : '') + '>' + esc(k) + '</option>';
+        return '<option value="' + esc(k) + '"' + (sel === k ? ' selected' : '') + '>' + esc(state.v22 ? state.ticketWorkflows.find(function (row) { return row.key === k; })?.name || k : k) + '</option>';
       }).join('');
     }
     function dictRows(kind, items, withWorkflow) {
@@ -5035,18 +7346,18 @@
       '<div class="card"><h2 class="section-title">' + esc(t('settings.dictTitle')) + '</h2>' +
       '<p class="muted">' + esc(t('settings.dictSub')) + '</p>' +
       '<h3>' + esc(t('sites.segment')) + '</h3>' +
-      '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th>' + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
+      ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th>') + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
       '<tbody id="ds-segments">' + dictRows('segments', state.segments, true) + '</tbody></table>' +
       '<button class="btn btn-sm" id="ds-seg-add">+ ' + esc(t('settings.addRow')) + '</button>' +
       '<h3 style="margin-top:18px">' + esc(t('settings.sources')) + '</h3>' +
-      '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th></th></tr></thead>' +
+      ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th></th></tr></thead>') +
       '<tbody id="ds-sources">' + dictRows('sources', state.sources, false) + '</tbody></table>' +
       '<button class="btn btn-sm" id="ds-src-add">+ ' + esc(t('settings.addRow')) + '</button>' +
       '<div class="form-actions"><button class="btn btn-primary" id="ds-save">' + esc(t('common.save')) + '</button></div></div>' +
       (canTrackers
         ? '<div class="card"><h2 class="section-title">' + esc(t('settings.trackers')) + '</h2>' +
           '<p class="muted">' + esc(t('settings.trackersSub')) + '</p>' +
-          '<table class="tbl"><thead><tr><th>Key</th><th>EN</th><th>中文</th><th>' + esc(t('settings.prefix')) + '</th>' +
+          ('<table class="tbl"><thead><tr><th>' + esc(t('ui.key')) + '</th><th>EN</th><th>中文</th><th>') + esc(t('settings.prefix')) + '</th>' +
           '<th>' + esc(t('settings.color')) + '</th><th>' + esc(t('settings.workflow')) + '</th><th></th></tr></thead>' +
           '<tbody id="tk-body">' + trackerRows + '</tbody></table>' +
           '<button class="btn btn-sm" id="tk-add">+ ' + esc(t('settings.addRow')) + '</button>' +
@@ -5129,8 +7440,13 @@
             var i = inp.getAttribute('data-i');
             var key = inp.value.trim();
             if (!key) return;
+            var previous = trackerByKey(key);
+            var workflow = view.querySelector('.tk-wf[data-i="' + i + '"]').value || '';
             out.push({
               key: key,
+              state_keys: previous && previous.workflow_key === workflow ? previous.state_keys : undefined,
+              transition_edges: previous && previous.workflow_key === workflow ? previous.transition_edges : undefined,
+              field_rules: previous && previous.workflow_key === workflow ? previous.field_rules : undefined,
               name_en: view.querySelector('.tk-en[data-i="' + i + '"]').value.trim(),
               name_zh: view.querySelector('.tk-zh[data-i="' + i + '"]').value.trim(),
               prefix: view.querySelector('.tk-prefix[data-i="' + i + '"]').value.trim().toUpperCase(),
@@ -5280,13 +7596,14 @@
 
   /* v6.2 item 15: personal notification preferences — every logged-in
      user toggles each event for themselves (absent row = enabled). */
-  async function openMyNotificationsModal() {
+  async function openMyNotificationsModal(target) {
+    var userId = typeof target === 'string' ? target : state.profile.id;
     if (!state.v62) { toast(t('nav.myNotifications') + ': ' +
       t('common.migrationRequired').replace('{v}', 'v6.2'), 'error'); return; }
     var mine = {};
     try {
       var r = await sb.from('notification_preferences').select('*')
-        .eq('user_id', state.profile.id);
+        .eq('user_id', userId);
       if (!r.error) (r.data || []).forEach(function (x) { mine[x.event_key] = !!x.enabled; });
     } catch (e) { /* defaults apply */ }
     var body = '<div class="muted" style="margin-bottom:8px">' + esc(t('email.prefsHint')) + '</div>' +
@@ -5300,7 +7617,7 @@
     document.getElementById('np-save').onclick = async function () {
       var rows = [];
       document.querySelectorAll('[data-ev]').forEach(function (cb) {
-        rows.push({ user_id: state.profile.id, event_key: cb.getAttribute('data-ev'),
+        rows.push({ user_id: userId, event_key: cb.getAttribute('data-ev'),
                     enabled: cb.checked,
                     updated_at: new Date().toISOString() });
       });
@@ -5312,17 +7629,197 @@
     };
   }
 
+  function workflowOptions(selected, first) {
+    var options = first ? { '': first } : {};
+    (state.ticketWorkflows || []).forEach(function (workflow) { options[workflow.key] = workflow.name; });
+    return selectOptions(options, selected);
+  }
+
+  function openWorkflowCreate(view) {
+    var close = openModal(t('ui.new.workflow'),
+      ('<div class="field"><label for="wf-new-name">' + esc(t('ui.workflow.name')) + '</label><input id="wf-new-name"></div>') +
+      ('<div class="field"><label for="wf-new-template">' + esc(t('ui.start.from')) + '</label><select id="wf-new-template">') +
+      workflowOptions('', t('ui.blank.workflow')) + '</select></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('wf-new-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      var key = 'wf_' + crypto.randomUUID().replace(/-/g, '');
+      try {
+        var result = await sb.rpc('create_ticket_workflow', {
+          p_key: key, p_name: name, p_template: document.getElementById('wf-new-template').value || null
+        });
+        if (result.error) throw result.error;
+        viewWorkflow._wf = key;
+        await loadReferenceData();
+        close();
+        viewWorkflow(view);
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
+  function openWorkflowTracker(view, tracker, currentWorkflow) {
+    var existing = tracker || {};
+    var selectedWorkflow = existing.workflow_key || currentWorkflow;
+    var close = openModal(tracker ? t('ui.edit.tracker.workflow') : t('ui.new.tracker'),
+      ('<div class="form-row"><div class="field"><label for="wf-tracker-name">' + esc(t('ui.tracker.name')) + '</label>') +
+        '<input id="wf-tracker-name" value="' + esc(existing.name_en || '') + '"></div>' +
+      ('<div class="field"><label for="wf-tracker-prefix">' + esc(t('ui.ticket.prefix')) + '</label>') +
+        '<input id="wf-tracker-prefix" value="' + esc(existing.prefix || '') + '"></div></div>' +
+      ('<div class="field"><label for="wf-tracker-workflow">' + esc(t('ui.workflow')) + '</label><select id="wf-tracker-workflow">') +
+        workflowOptions(selectedWorkflow) + '</select></div>' +
+      ('<fieldset class="check-list"><legend>' + esc(t('ui.states.available.in.this.tracker')) + '</legend>') +
+      '<div id="wf-tracker-states"></div></fieldset>' +
+      (state.v23 ? '<div id="wf-tracker-rules"></div>' : ''),
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var workflowSelect = document.getElementById('wf-tracker-workflow');
+    var choices = document.getElementById('wf-tracker-states');
+    var rulesPanel = document.getElementById('wf-tracker-rules');
+    var configuration = { field_rules: {}, transition_edges: null };
+    function resetTrackerRules() {
+      if (!rulesPanel) return;
+      var sameWorkflow = workflowSelect.value === existing.workflow_key;
+      configuration.field_rules = sameWorkflow ? structuredClone(existing.field_rules || {}) : {};
+      configuration.transition_edges = sameWorkflow && Array.isArray(existing.transition_edges)
+        ? structuredClone(existing.transition_edges) : null;
+      rulesPanel.innerHTML =
+        ('<fieldset class="tracker-rule-group"><legend>' + esc(t('ui.tracker.transitions')) + '</legend>') +
+        '<label><input id="wf-tracker-inherit" type="checkbox"' +
+          (configuration.transition_edges === null ? ' checked' : '') + ('> ' + esc(t('ui.use.workflow.transitions')) + '</label>') +
+        '<div id="wf-tracker-edges" style="overflow-x:auto"></div></fieldset>' +
+        ('<fieldset class="tracker-rule-group"><legend>' + esc(t('ui.custom.fields.by.state')) + '</legend>') +
+        ('<div class="field"><label for="wf-field-state">' + esc(t('ui.state')) + '</label><select id="wf-field-state"></select></div>') +
+        '<div id="wf-field-rules"></div></fieldset>';
+      var inherit = document.getElementById('wf-tracker-inherit');
+      function drawEdges() {
+        var matrix = document.getElementById('wf-tracker-edges');
+        matrix.hidden = inherit.checked;
+        var states = selectedTrackerStates();
+        var edges = L.buildTransitions(configuration.transition_edges || []);
+        matrix.innerHTML = ('<table class="tbl"><thead><tr><th>' + esc(t('ui.from.to')) + '</th>') +
+          states.map(function (row) { return '<th>' + esc(wfStateName(row)) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' + states.map(function (from) {
+            return '<tr><th>' + esc(wfStateName(from)) + '</th>' + states.map(function (to) {
+              if (from.key === to.key) return '<td>—</td>';
+              return '<td><input type="checkbox" aria-label="' + esc(wfStateName(from) + ' → ' + wfStateName(to)) +
+                '" data-tracker-edge-from="' + esc(from.key) + '" data-tracker-edge-to="' + esc(to.key) + '"' +
+                ((edges[from.key] || []).includes(to.key) ? ' checked' : '') + '></td>';
+            }).join('') + '</tr>';
+          }).join('') + '</tbody></table>';
+      }
+      inherit.onchange = function () {
+        if (inherit.checked) configuration.transition_edges = null;
+        else {
+          var source = wfTransitions(workflowSelect.value);
+          configuration.transition_edges = Object.keys(source).flatMap(function (from) {
+            return source[from].map(function (to) { return { from_key: from, to_key: to }; });
+          });
+        }
+        drawEdges();
+      };
+      rulesPanel.querySelector('#wf-tracker-edges').onchange = function (event) {
+        var from = event.target.dataset.trackerEdgeFrom;
+        var to = event.target.dataset.trackerEdgeTo;
+        if (!from || !to) return;
+        configuration.transition_edges = (configuration.transition_edges || []).filter(function (edge) {
+          return edge.from_key !== from || edge.to_key !== to;
+        });
+        if (event.target.checked) configuration.transition_edges.push({ from_key: from, to_key: to });
+      };
+      var stateSelect = document.getElementById('wf-field-state');
+      function drawFieldRules() {
+        var modes = { '': 'Default', required: 'Required', editable: 'Editable', readonly: 'Read-only', hidden: 'Hidden' };
+        var current = configuration.field_rules[stateSelect.value] || {};
+        var container = document.getElementById('wf-field-rules');
+        container.innerHTML = state.customFields.map(function (field) {
+          return '<div class="field"><label>' + esc(customFieldLabel(field)) +
+            '<select data-tracker-field="' + esc(field.key) + '">' +
+            selectOptions(field.type === 'signature' ? { '': 'Default', readonly: 'Read-only', hidden: 'Hidden' } : modes,
+              (Object.hasOwn(current, field.key) ? current[field.key] : '')) + '</select></label></div>';
+        }).join('') || ('<p class="muted">' + esc(t('ui.create.a.custom.field.on.the.fields.page.first')) + '</p>');
+        container.onchange = function (event) {
+          var key = event.target.dataset.trackerField;
+          if (!key) return;
+          var row = configuration.field_rules[stateSelect.value] || {};
+          if (event.target.value) row[key] = event.target.value;
+          else delete row[key];
+          configuration.field_rules[stateSelect.value] = row;
+        };
+      }
+      function drawSelectedStates() {
+        var selected = stateSelect.value;
+        stateSelect.innerHTML = selectOptions(Object.fromEntries(selectedTrackerStates().map(function (row) {
+          return [row.key, wfStateName(row)];
+        })), selected);
+        drawEdges();
+        drawFieldRules();
+      }
+      stateSelect.onchange = drawFieldRules;
+      choices.onchange = drawSelectedStates;
+      drawSelectedStates();
+    }
+    function selectedTrackerStates() {
+      var selected = new Set(Array.from(choices.querySelectorAll('input:checked'), function (input) { return input.value; }));
+      return wfStateList(workflowSelect.value).filter(function (row) { return selected.has(row.key); });
+    }
+    function showStates() {
+      var included = workflowSelect.value === existing.workflow_key ? existing.state_keys : null;
+      choices.innerHTML = wfStateList(workflowSelect.value).map(function (stateRow) {
+        return '<label><input type="checkbox" value="' + esc(stateRow.key) + '"' +
+          (stateRow.key === 'open' || !included || included.includes(stateRow.key) ? ' checked' : '') +
+          (stateRow.key === 'open' ? ' disabled' : '') + '> ' + esc(wfStateName(stateRow)) + '</label>';
+      }).join('');
+      resetTrackerRules();
+    }
+    workflowSelect.onchange = showStates;
+    showStates();
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var name = document.getElementById('wf-tracker-name').value.trim();
+      if (!name) { toast(t('new.fillRequired'), 'error'); return; }
+      this.disabled = true;
+      var generatedPrefix = name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'TRK';
+      var key = existing.key || 'tr_' + crypto.randomUUID().replace(/-/g, '');
+      var row = Object.assign({ color: '#4f8ef7', is_active: true }, existing, {
+        key: key, name_en: name, name_zh: existing.name_zh || name,
+        prefix: document.getElementById('wf-tracker-prefix').value.trim().toUpperCase() || generatedPrefix,
+        workflow_key: workflowSelect.value,
+        state_keys: Array.from(choices.querySelectorAll('input:checked'), function (input) { return input.value; })
+      });
+      if (rulesPanel) {
+        row.transition_edges = configuration.transition_edges && configuration.transition_edges.filter(function (edge) {
+          return row.state_keys.includes(edge.from_key) && row.state_keys.includes(edge.to_key);
+        });
+        row.field_rules = configuration.field_rules;
+      }
+      try {
+        var result = await sb.rpc('save_workflow_tracker', { p_tracker: row });
+        if (result.error) throw result.error;
+        await loadReferenceData();
+        close();
+        viewWorkflow(view);
+      } catch (error) { apiError(error); this.disabled = false; }
+    };
+  }
+
   async function viewWorkflow(view) {
     if (!state.v7) {
-      view.innerHTML = '<div class="page"><div class="inline-err">migration_v7 required</div></div>';
+      view.innerHTML = ('<div class="page"><div class="inline-err">' + esc(t('ui.migration.v7.required')) + '</div></div>');
       return;
     }
+    var workflows = state.v22 ? state.ticketWorkflows : Object.keys(L.WORKFLOW_TEMPLATES).map(function (key) {
+      return { key: key, name: t('workflow.template.' + key) };
+    });
     var wfKey = viewWorkflow._wf || 'ci';
+    if (!workflows.some(function (workflow) { return workflow.key === wfKey; })) wfKey = 'ci';
     var states = wfStateList(wfKey);
     var map = wfTransitions(wfKey);
-    var tpl = L.WORKFLOW_TEMPLATES[wfKey];
     var matHtml = states.map(function (fs) {
-      return '<tr><td><b>' + esc(wfStateName(fs.key)) + '</b><div class="muted" style="font-size:11px">' +
+      return '<tr><td><b>' + esc(wfStateName(fs)) + '</b><div class="muted" style="font-size:11px">' +
         esc(fs.key) + '</div></td>' + states.map(function (ts) {
         if (fs.key === ts.key) return '<td class="muted" style="text-align:center">—</td>';
         var on = map[fs.key] && map[fs.key].indexOf(ts.key) !== -1;
@@ -5331,26 +7828,41 @@
       }).join('') + '</tr>';
     }).join('');
     view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('workflow.title')) + '</h1></div>' +
-      '<p class="muted">' + esc(t('workflow.sub')) + '</p>' +
-      '<div class="tabs">' + Object.keys(L.WORKFLOW_TEMPLATES).map(function (k) {
-        return '<button data-wf="' + k + '"' + (wfKey === k ? ' class="active"' : '') + '>' +
-          esc(t('workflow.template.' + k)) + '</button>';
-      }).join('') + '</div>' +
+      '<div class="page-head projects-header"><h1>' + esc(t('workflow.title')) + '</h1>' +
+        (state.v22 ? ('<div class="projects-header__actions"><button class="btn" id="wf-new">' + esc(t('ui.new.workflow.239')) + '</button>') +
+          ('<button class="btn btn-primary" id="wf-tracker-new">' + esc(t('ui.new.tracker.240')) + '</button></div>') : '') + '</div>' +
+      ('<div class="field"><label for="wf-select">' + esc(t('ui.workflow')) + '</label><select id="wf-select">') +
+        selectOptions(Object.fromEntries(workflows.map(function (workflow) { return [workflow.key, workflow.name]; })), wfKey) +
+      '</select></div>' +
+      (state.v22 ? ('<div class="card"><h2>' + esc(t('ui.trackers')) + '</h2><div class="workflow-trackers">') +
+        state.trackers.map(function (tracker) {
+          var binding = workflows.find(function (workflow) { return workflow.key === tracker.workflow_key; });
+          return '<button class="btn btn-sm" data-wf-tracker="' + esc(tracker.key) + '">' +
+            esc(trackerName(tracker.key)) + '<span class="muted">' + esc(binding ? binding.name : t('ui.project.default')) +
+            '</span></button>';
+        }).join('') + '</div></div>' : '') +
       '<div class="card"><div class="page-head"><h2>' + esc(t('workflow.states')) + '</h2>' +
         '<button class="btn btn-primary btn-sm" id="wf-state-new">+ ' + esc(t('workflow.newState')) + '</button></div>' +
       '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
         '<th>' + esc(t('workflow.key')) + '</th><th>' + esc(t('workflow.labelEn')) + '</th>' +
         '<th>' + esc(t('workflow.labelZh')) + '</th><th>' + esc(t('workflow.isTerminal')) + '</th>' +
         '<th>' + esc(t('workflow.color')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
-      '</tr></thead><tbody>' + states.map(function (s) {
-        return '<tr><td><b>' + esc(s.key) + '</b></td><td>' + esc(s.label_en || '—') + '</td>' +
-          '<td>' + esc(s.label_zh || '—') + '</td>' +
-          '<td>' + (s.is_terminal ? '✓' : '—') + '</td>' +
-          '<td><span class="badge" style="background:' + (s.color || '#eef1f4') + '22">&nbsp;</span> ' +
-            esc(s.color || '—') + '</td>' +
-          '<td><button class="btn btn-sm" data-wfedit="' + esc(s.key) + '">' + esc(t('common.edit')) + '</button> ' +
-          '<button class="btn btn-sm btn-danger" data-wfdel="' + esc(s.key) + '">' + esc(t('common.delete')) + '</button></td></tr>';
+      '</tr></thead><tbody>' + states.map(function (s, index) {
+        return '<tr data-wf-state="' + esc(s.key) + '"><td>' +
+          (state.v22 ? '<span class="wf-drag" draggable="true" data-wf-drag="' + esc(s.key) + ('" title="' + esc(t('ui.drag.to.reorder')) + '">⠿</span> ') : '') +
+          '<b>' + esc(s.key) + '</b></td><td>' + esc(s.name_en || '—') + '</td>' +
+          '<td>' + esc(s.name_zh || '—') + '</td>' +
+          '<td>' + (s.kind === 'end' ? '✓' : '—') + '</td>' +
+          '<td><input type="color" disabled value="' + esc(s.color_bg || '#f1f5f9') + ('" aria-label="' + esc(t('ui.state.color')) + '"></td>') +
+          '<td><div class="workflow-trackers">' + (state.v22
+            ? '<button class="btn btn-sm" data-wf-up="' + index + '" aria-label="Move ' + esc(s.name_en) + ' up"' +
+              (index === 0 ? ' disabled' : '') + '>↑</button>' +
+              '<button class="btn btn-sm" data-wf-down="' + index + '" aria-label="Move ' + esc(s.name_en) + ' down"' +
+              (index === states.length - 1 ? ' disabled' : '') + '>↓</button>'
+            : '') +
+          '<button class="btn btn-sm" data-wfedit="' + esc(s.key) + '">' + esc(t('common.edit')) + '</button>' +
+          (s.key !== 'open' ? '<button class="btn btn-sm btn-danger" data-wfdel="' + esc(s.key) + '">' +
+            esc(t('common.delete')) + '</button>' : '') + '</div></td></tr>';
       }).join('') + '</tbody></table></div></div>' +
       '<div class="card"><h2>' + esc(t('workflow.matrix')) + '</h2>' +
       '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('workflow.fromTo')) + '</th>' +
@@ -5358,9 +7870,52 @@
       '</tr></thead><tbody>' + matHtml + '</tbody></table></div>' +
       '<div style="margin-top:10px"><button class="btn btn-primary" id="wf-save">' +
         esc(t('workflow.saveMatrix')) + '</button></div></div>';
-    view.querySelectorAll('[data-wf]').forEach(function (b) {
-      b.onclick = function () { viewWorkflow._wf = b.getAttribute('data-wf'); viewWorkflow(view); };
-    });
+    document.getElementById('wf-select').onchange = function () { viewWorkflow._wf = this.value; viewWorkflow(view); };
+    if (state.v22) {
+      document.getElementById('wf-new').onclick = function () { openWorkflowCreate(view); };
+      document.getElementById('wf-tracker-new').onclick = function () { openWorkflowTracker(view, null, wfKey); };
+      view.querySelectorAll('[data-wf-tracker]').forEach(function (button) {
+        button.onclick = function () { openWorkflowTracker(view, trackerByKey(button.dataset.wfTracker), wfKey); };
+      });
+      var reordering = false;
+      async function moveState(from, to) {
+        if (from === to || reordering || from < 0 || to < 0 || to >= states.length) return;
+        reordering = true;
+        var keys = states.map(function (item) { return item.key; });
+        keys.splice(to, 0, keys.splice(from, 1)[0]);
+        try {
+          var result = await sb.rpc('save_ticket_workflow_order', { p_workflow: wfKey, p_states: keys });
+          if (result.error) throw result.error;
+          await loadReferenceData();
+          if (view.isConnected) viewWorkflow(view);
+        } catch (error) { apiError(error); }
+        reordering = false;
+      }
+      view.querySelectorAll('[data-wf-up], [data-wf-down]').forEach(function (button) {
+        button.onclick = function () {
+          var up = button.hasAttribute('data-wf-up');
+          var index = Number(up ? button.dataset.wfUp : button.dataset.wfDown);
+          moveState(index, index + (up ? -1 : 1));
+        };
+      });
+      view.querySelectorAll('[data-wf-drag]').forEach(function (handle) {
+        handle.ondragstart = function (event) {
+          event.dataTransfer.setData('text/plain', handle.dataset.wfDrag);
+          event.dataTransfer.effectAllowed = 'move';
+        };
+      });
+      view.querySelectorAll('[data-wf-state]').forEach(function (row, index) {
+        row.ondragover = function (event) { event.preventDefault(); };
+        row.ondrop = function (event) {
+          event.preventDefault();
+          var from = states.findIndex(function (item) { return item.key === event.dataTransfer.getData('text/plain'); });
+          if (from < 0) return;
+          var rect = row.getBoundingClientRect();
+          var target = index + (event.clientY >= rect.top + rect.height / 2 ? 1 : 0);
+          moveState(from, target > from ? target - 1 : target);
+        };
+      });
+    }
     document.getElementById('wf-state-new').onclick = function () {
       openWfStateModal(wfKey, null, function () { loadReferenceData().then(function () { viewWorkflow(view); }); });
     };
@@ -5384,13 +7939,18 @@
       try {
         var edges = [];
         view.querySelectorAll('.wf-edge:checked').forEach(function (el) {
-          edges.push({ workflow_key: wfKey, from_state: el.getAttribute('data-from'), to_state: el.getAttribute('data-to') });
+          edges.push({ workflow_key: wfKey, from_key: el.getAttribute('data-from'), to_key: el.getAttribute('data-to') });
         });
-        var del = await sb.from('workflow_transitions').delete().eq('workflow_key', wfKey);
-        if (del.error) throw del.error;
-        if (edges.length) {
-          var ins = await sb.from('workflow_transitions').insert(edges);
-          if (ins.error) throw ins.error;
+        if (state.v22) {
+          var result = await sb.rpc('save_ticket_workflow_edges', { p_workflow: wfKey, p_edges: edges });
+          if (result.error) throw result.error;
+        } else {
+          var del = await sb.from('workflow_transitions').delete().eq('workflow_key', wfKey);
+          if (del.error) throw del.error;
+          if (edges.length) {
+            var ins = await sb.from('workflow_transitions').insert(edges);
+            if (ins.error) throw ins.error;
+          }
         }
         toast(t('workflow.matrixSaved'), 'ok');
         await loadReferenceData(); viewWorkflow(view);
@@ -5405,14 +7965,12 @@
         '<input type="text" id="' + id + '" value="' + esc(val || '') + '"></div>';
     }
     var body = fld('wfs-key', t('workflow.key'), st.key) +
-      fld('wfs-len', t('workflow.labelEn'), st.label_en) +
-      fld('wfs-lzh', t('workflow.labelZh'), st.label_zh) +
+      fld('wfs-len', t('workflow.labelEn'), st.name_en) +
+      fld('wfs-lzh', t('workflow.labelZh'), st.name_zh) +
       '<div class="field"><label>' + esc(t('workflow.color')) + '</label>' +
-        '<input type="color" id="wfs-color" value="' + esc(st.color || '#64748b') + '"></div>' +
-      '<div class="field"><label style="font-weight:normal"><input type="checkbox" id="wfs-term"' +
-        (st.is_terminal ? ' checked' : '') + '> ' + esc(t('workflow.isTerminal')) + '</label></div>' +
+        '<input type="color" id="wfs-color" value="' + esc(st.color_bg || '#64748b') + '"></div>' +
       '<div class="field"><label>' + esc(t('workflow.sortOrder')) + '</label>' +
-        '<input type="number" id="wfs-sort" value="' + esc(st.sort_order != null ? st.sort_order : 0) + '"></div>';
+        '<input type="number" id="wfs-sort" value="' + esc(st.sort != null ? st.sort : Math.max(0, ...wfStateList(wfKey).map(function (item) { return item.sort; })) + 10) + '"></div>';
     var close = openModal(t('workflow.newState'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
@@ -5424,13 +7982,16 @@
         var row = {
           workflow_key: wfKey,
           key: document.getElementById('wfs-key').value.trim(),
-          label_en: document.getElementById('wfs-len').value.trim() || null,
-          label_zh: document.getElementById('wfs-lzh').value.trim() || null,
-          color: document.getElementById('wfs-color').value || null,
-          is_terminal: document.getElementById('wfs-term').checked,
-          sort_order: Number(document.getElementById('wfs-sort').value) || 0
+          name_en: document.getElementById('wfs-len').value.trim(),
+          name_zh: document.getElementById('wfs-lzh').value.trim(),
+          color_bg: document.getElementById('wfs-color').value,
+          kind: st.kind || (document.getElementById('wfs-key').value.trim() === 'closed' ? 'end' : 'normal'),
+          sort: Number(document.getElementById('wfs-sort').value) || 0
         };
-        if (!row.key) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
+        if (!/^[a-z][a-z0-9_]*$/.test(row.key) || !row.name_en) {
+          throw new Error(t('ui.enter.a.state.name.and.a.key.such.as.awaiting.parts'));
+        }
+        row.name_zh = row.name_zh || row.name_en;
         var r = st.key
           ? await sb.from('workflow_states').update(row).eq('workflow_key', wfKey).eq('key', st.key)
           : await sb.from('workflow_states').insert(row);
@@ -5443,7 +8004,7 @@
   /* v7.14: custom-field management — 9 types, bound per tracker. */
   async function viewCustomFields(view) {
     if (!state.v7) {
-      view.innerHTML = '<div class="page"><div class="inline-err">migration_v7 required</div></div>';
+      view.innerHTML = ('<div class="page"><div class="inline-err">' + esc(t('ui.migration.v7.required')) + '</div></div>');
       return;
     }
     var trk = viewCustomFields._trk || 'support';
@@ -5465,7 +8026,7 @@
         '<th>' + esc(t('cf.visibleStatuses')) + '</th><th>' + esc(t('common.active')) + '</th>' +
         '<th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + (list.map(function (f) {
-        var label = lang === 'zh' ? (f.label_zh || f.label_en) : (f.label_en || f.label_zh);
+        var label = customFieldLabel(f);
         return '<tr><td><b>' + esc(f.key) + '</b></td><td>' + esc(label) + '</td>' +
           '<td>' + esc(typeName(f.type)) + '</td>' +
           '<td>' + (f.required ? '✓' : '—') + '</td>' +
@@ -5514,6 +8075,14 @@
         '<input type="text" id="cfi-len" value="' + esc(field.label_en || '') + '"></div>' +
       '<div class="field"><label>' + esc(t('cf.labelZh')) + '</label>' +
         '<input type="text" id="cfi-lzh" value="' + esc(field.label_zh || '') + '"></div>' +
+      (state.v27Labels ? L.LANGUAGES.filter(function (locale) {
+        return locale !== 'en' && locale !== 'zh';
+      }).map(function (locale) {
+        return '<div class="field"><label for="cfi-label-' + locale + '">' +
+          esc(t('cf.localizedLabel', { language: LANGUAGE_NAMES[locale] })) + '</label>' +
+          '<input id="cfi-label-' + locale + '" data-field-locale="' + locale + '" maxlength="200" value="' +
+          esc((field.translations || {})[locale] || '') + '"></div>';
+      }).join('') : '') +
       '<div class="field"><label>' + esc(t('cf.options')) + '</label>' +
         '<input type="text" id="cfi-opts" value="' +
         esc(Array.isArray(field.options) ? field.options.join(', ') : '') + '"></div>' +
@@ -5535,7 +8104,7 @@
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           '<select id="cfi-dep-field" style="flex:2;min-width:140px"><option value="">' + esc(t('common.none')) + '</option>' +
           state.customFields.filter(function (x) { return x.key !== field.key; }).map(function (x) {
-            var lb = lang === 'zh' ? (x.label_zh || x.label_en) : (x.label_en || x.label_zh);
+            var lb = customFieldLabel(x);
             return '<option value="' + esc(x.key) + '"' +
               (field.depends_on && field.depends_on.field === x.key ? ' selected' : '') + '>' +
               esc(lb || x.key) + '</option>';
@@ -5575,6 +8144,13 @@
           required: document.getElementById('cfi-req').checked,
           is_active: document.getElementById('cfi-active').checked
         };
+        if (state.v27Labels) {
+          row.translations = {};
+          document.querySelectorAll('[data-field-locale]').forEach(function (input) {
+            var label = input.value.trim();
+            if (label) row.translations[input.dataset.fieldLocale] = label;
+          });
+        }
         /* v8: dependency + per-state required (migration_v8 columns). */
         if (state.v8cf) {
           row.required_states = document.getElementById('cfi-reqstates').value.split(',')
@@ -5805,7 +8381,7 @@
     };
   }
 
-  function openSiteModal(site, done) {
+  function openSiteModal(site, done, onlyLtsa) {
     site = site || {};
     // Cycle guard (UI): a site cannot be parented to itself or any of its
     // descendants — that would silently hide sites from the tree.
@@ -5825,6 +8401,8 @@
       }
     }
     var body =
+      (state.v15 ? ('<div class="field"><label for="s-zone">' + esc(t('ui.zone')) + '</label><select id="s-zone">') +
+        zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>' : '') +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('sites.code')) + '<span class="req">*</span></label>' +
           '<input type="text" id="s-code" placeholder="' + esc(t('sites.codePh')) +
@@ -5860,7 +8438,7 @@
           '<select id="s-segment">' +
           state.segments.map(function (sg) {
             return '<option value="' + esc(sg.key) + '"' + ((site.segment || 'ci') === sg.key ? ' selected' : '') + '>' +
-              esc(dictName(sg, 'sites.segment.' + sg.key)) + '</option>';
+              esc(segmentLabel(sg.key)) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
       '<div class="field"><label>' + esc(t('sites.workflowMode')) + '</label>' +
@@ -5879,12 +8457,12 @@
               esc(g.name) + '</option>';
           }).join('') + '</select></div>'
         : '') +
-      '<div class="field"><label>' + esc(t('sites.parentSite')) + '</label>' +
+      (state.v15 ? '' : '<div class="field"><label>' + esc(t('sites.parentSite')) + '</label>' +
         '<select id="s-parent"><option value="">' + esc(t('sites.noParent')) + '</option>' +
         state.sites.filter(function (x) { return !forbiddenParent[x.id]; }).map(function (x) {
           return '<option value="' + x.id + '"' + (site.parent_site_id === x.id ? ' selected' : '') + '>' +
             esc(x.code + ' — ' + x.name) + '</option>';
-        }).join('') + '</select></div>' +
+        }).join('') + '</select></div>') +
       '<div class="field"><label>' + esc(t('sites.remoteOwner')) + '</label>' +
         '<select id="s-owner"><option value="">' + esc(t('sites.noOwner')) + '</option>' +
         '<optgroup id="s-owner-people" label="' + esc(t('sites.ownerPeople')) + '"></optgroup>' +
@@ -5907,9 +8485,27 @@
              to be discoverable only at the bottom of the Projects page. */
           '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button></div></div>'
         : '');
+    if (state.v19) {
+      body += ('<h3>' + esc(t('ui.spare.parts.warehouses')) + '</h3>') + warehouseReferenceField('s', site.warehouse_ref_id);
+      if (state.v20) {
+        var dedicatedOwners = site.dedicated_warehouse_owners || [site.dedicated_warehouse_owner];
+        body += ('<fieldset class="field"><legend>' + esc(t('ui.dedicated.on.site.warehouses')) + '</legend>') +
+          '<label><input id="s-warehouse-longi" type="checkbox"' +
+          (dedicatedOwners.includes('longi') ? ' checked' : '') + '> LONGi</label> ' +
+          '<label><input id="s-warehouse-customer" type="checkbox"' +
+          (dedicatedOwners.includes('customer') ? ' checked' : '') + ('> ' + esc(t('ui.customer')) + '</label></fieldset>');
+      } else {
+        body += ('<div class="field"><label for="s-dedicated-warehouse">' + esc(t('ui.dedicated.on.site.warehouse')) + '</label>') +
+          '<select id="s-dedicated-warehouse">' + selectOptions({ '': 'None', get customer() { return t('ui.customer'); }, longi: 'LONGi' },
+            site.dedicated_warehouse_owner || '') + '</select></div>';
+      }
+    }
+    if (state.v15) body += plantServiceForm(site);
     var close = openModal(site.id ? t('sites.edit') : t('sites.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', state.v15);
+    if (state.v15) bindPlantServiceForm();
+    if (onlyLtsa) document.getElementById('plant-support').disabled = true;
     document.getElementById('m-cancel').onclick = close;
     /* v8 (#12): quick-create a customer from the site form. */
     var custNewBtn = document.getElementById('s-customer-new');
@@ -5963,7 +8559,7 @@
           country: (document.getElementById('s-country').value.trim() || null),
           city: document.getElementById('s-city').value.trim() || null,
           address: document.getElementById('s-addr').value.trim() || null,
-          parent_site_id: document.getElementById('s-parent').value || null,
+          parent_site_id: state.v15 ? null : document.getElementById('s-parent').value || null,
           /* v8 (#11): remote owner may be a group ("g:<id>") or a person. */
           remote_owner_id: ownerVal.indexOf('g:') === 0 ? null : (ownerVal || null),
           description: document.getElementById('s-desc').value.trim() || null,
@@ -5985,9 +8581,24 @@
           var grpSel = document.getElementById('s-group');
           fields.default_group_id = grpSel ? (grpSel.value || null) : (site.default_group_id || null);
         }
+        if (state.v15) {
+          fields.zone_id = document.getElementById('s-zone').value || null;
+          if (!fields.zone_id) throw new Error(t('ui.select.a.zone.for.this.project'));
+          Object.assign(fields, readPlantService());
+          if (state.v19) {
+            fields.warehouse_ref_id = document.getElementById('s-warehouse-ref').value || null;
+            if (state.v20) {
+              fields.dedicated_warehouse_owners = ['longi', 'customer'].filter(function (owner) {
+                return document.getElementById('s-warehouse-' + owner).checked;
+              });
+            } else {
+              fields.dedicated_warehouse_owner = document.getElementById('s-dedicated-warehouse').value || null;
+            }
+          }
+        }
         if (fields.country) fields.country = fields.country.toUpperCase();
         var r = site.id
-          ? await sb.from('sites').update(fields).eq('id', site.id)
+          ? await sb.from('sites').update(fields).eq('id', site.id).select('id').single()
           : await sb.from('sites').insert(fields);
         if (r.error) throw r.error;
         toast(t('sites.saved'), 'ok');
@@ -6025,6 +8636,187 @@
         esc(t('parts.noAccessBtn')) + '</button></div></div>';
     document.getElementById('noaccess-sites').onclick = function () { nav('#/sites'); };
   }
+  async function inventoryRows(table, order, columns) {
+    var rows = [];
+    var pageSize = 500;
+    for (var start = 0; ; start += pageSize) {
+      var query = sb.from(table).select(columns || '*');
+      order.forEach(function (key) { query = query.order(key); });
+      var result = await query.range(start, start + pageSize - 1);
+      if (result.error) throw result.error;
+      var page = result.data || [];
+      rows = rows.concat(page);
+      if (page.length < pageSize) return rows;
+    }
+  }
+
+  function warehouseReferenceField(prefix, value) {
+    var options = { '': t('ui.use.the.warehouse.configured.for.this.zone.or.its.parent') };
+    state.warehouseReferences.forEach(function (warehouse) {
+      if (warehouse.inventory_owner !== 'customer') options[warehouse.id] = warehouse.name;
+    });
+    return '<div class="field"><label for="' + prefix + ('-warehouse-ref">' + esc(t('ui.reference.warehouse')) + '</label>') +
+      '<select id="' + prefix + '-warehouse-ref">' + selectOptions(options, value || '') + '</select></div>';
+  }
+
+  async function viewWarehouses(view) {
+    if (!state.v19) {
+      view.innerHTML = '<div class="inline-err">' + esc(t('common.migrationRequired', { v: 'v19' })) + '</div>';
+      return;
+    }
+    var data = await Promise.all([
+      inventoryRows('warehouses', ['code', 'id']),
+      inventoryRows('stock_levels', ['warehouse_id', 'part_id']),
+      inventoryRows('spare_parts', ['code', 'id'], 'id,code,name,unit')
+    ]);
+    var warehouses = data[0];
+    var stock = data[1];
+    var parts = new Map(data[2].map(function (part) { return [part.id, part]; }));
+    var sites = new Map(state.sites.map(function (site) { return [site.id, site]; }));
+    var zones = new Map(state.zones.map(function (zone) { return [zone.id, zone]; }));
+    var stockByWarehouse = new Map();
+    stock.forEach(function (row) {
+      if (!stockByWarehouse.has(row.warehouse_id)) stockByWarehouse.set(row.warehouse_id, []);
+      stockByWarehouse.get(row.warehouse_id).push(row);
+    });
+    var canManage = L.can('part.manage', state.profile.role);
+    var ownerLabels = { longi: 'LONGi', get customer() { return t('ui.customer'); }, unspecified: 'Unspecified' };
+    var requestedPlant = new URLSearchParams(window.location.hash.split('?')[1] || '').get('plant');
+    var format = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 6 });
+
+    function location(warehouse) {
+      var site = sites.get(warehouse.site_id);
+      var zone = zones.get((site && site.zone_id) || warehouse.zone_id);
+      return [zonePath(zone), site && site.name].filter(Boolean).join(' / ') || warehouse.address || '—';
+    }
+
+    function inZone(warehouse, zoneId) {
+      if (!zoneId) return true;
+      var site = sites.get(warehouse.site_id);
+      var zone = zones.get((site && site.zone_id) || warehouse.zone_id);
+      var visited = new Set();
+      while (zone && !visited.has(zone.id)) {
+        if (zone.id === zoneId) return true;
+        visited.add(zone.id);
+        zone = zones.get(zone.parent_id);
+      }
+      return false;
+    }
+
+    function physicalStock(warehouse) {
+      return (stockByWarehouse.get(warehouse.id) || []).map(function (row) {
+        var part = parts.get(row.part_id) || {};
+        return '<li>' + esc([part.code, part.name].filter(Boolean).join(' · ') || row.part_id) +
+          ' · ' + esc(format.format(L.availableStock(row.qty, row.reserved_qty))) + ' ' + esc(part.unit || '') + (' ' + esc(t('ui.available')) + '</li>');
+      }).join('');
+    }
+
+    var plantOptions = { '': t('ui.all.plants.in.the.selected.zone') };
+    state.sites.filter(function (site) { return !site.is_inbox; }).forEach(function (site) {
+      var zone = zonePath(zones.get(site.zone_id));
+      plantOptions[site.id] = (zone ? zone + ' / ' : '') + site.name;
+    });
+
+    view.innerHTML = ('<div class="page-head projects-header"><h1>' + esc(t('ui.warehouses')) + '</h1>') +
+      '<a class="btn" href="#/parts">' + esc(t('nav.parts')) + '</a></div>' +
+      ('<div class="card"><div class="field"><label for="warehouse-zone">' + esc(t('ui.zone')) + '</label>') +
+        '<select id="warehouse-zone">' + zoneOptions(state.warehouseZone, t('ui.all.zones')) + '</select></div>' +
+        ('<div class="field"><label for="warehouse-plant">' + esc(t('ui.plant.total.warehouse')) + '</label>') +
+        '<select id="warehouse-plant">' + selectOptions(plantOptions, requestedPlant || state.warehousePlant || '') + '</select></div>' +
+        '<h2 id="warehouse-summary-title"></h2>' +
+        '<p class="muted" id="warehouse-summary-help"></p>' +
+        ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.part')) + '</th><th>' + esc(t('ui.on.hand')) + '</th><th>' + esc(t('ui.reserved')) + '</th>') +
+        ('<th>' + esc(t('ui.available.260')) + '</th><th id="warehouse-owner-column">' + esc(t('ui.by.owner')) + '</th><th>' + esc(t('ui.physical.locations')) + '</th></tr></thead><tbody id="warehouse-totals"></tbody></table></div></div>') +
+      ('<div class="card"><h2>' + esc(t('ui.physical.warehouses')) + '</h2>') +
+        ('<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t('ui.warehouse')) + '</th><th>' + esc(t('ui.location')) + '</th><th>' + esc(t('ui.inventory.owner')) + '</th>') +
+        ('<th>' + esc(t('ui.warehouse.manager')) + '</th><th>' + esc(t('ui.stock')) + '</th>') + '<th>' + esc(t('common.actions')) + '</th>' +
+        '</tr></thead><tbody id="warehouse-locations"></tbody></table></div></div>';
+    var zoneSelect = document.getElementById('warehouse-zone');
+    var plantSelect = document.getElementById('warehouse-plant');
+    function refresh() {
+      state.warehouseZone = zoneSelect.value;
+      state.warehousePlant = plantSelect.value;
+      zoneSelect.disabled = !!plantSelect.value;
+      var selectedPlant = sites.get(plantSelect.value);
+      var plantMode = !!selectedPlant;
+      document.getElementById('warehouse-summary-title').textContent = plantMode
+        ? selectedPlant.name + ' ' + t('ui.total.warehouse') : t('ui.longi.stock.by.part');
+      document.getElementById('warehouse-summary-help').textContent = plantMode
+        ? t('ui.includes.stock.physically.stored.at.this.plant.grouped.by.inventory.owner')
+        : t('ui.available.stock.excludes.reserved.quantities.the.zone.total.includes.longi.warehouses');
+      document.getElementById('warehouse-owner-column').hidden = !plantMode;
+      var zoneWarehouses = warehouses.filter(function (warehouse) {
+        return plantMode ? warehouse.site_id === selectedPlant.id && warehouse.type !== 'off_site'
+          : inZone(warehouse, zoneSelect.value);
+      });
+      var totals = new Map();
+      zoneWarehouses.forEach(function (warehouse) {
+        if (!plantMode && warehouse.inventory_owner !== 'longi') return;
+        var owner = warehouse.inventory_owner || 'unspecified';
+        (stockByWarehouse.get(warehouse.id) || []).forEach(function (row) {
+          if (!totals.has(row.part_id)) totals.set(row.part_id, { onHand: 0, reserved: 0, available: 0, byOwner: {}, locations: [] });
+          var total = totals.get(row.part_id);
+          var available = L.availableStock(row.qty, row.reserved_qty);
+          total.onHand += Number(row.qty) || 0;
+          total.reserved += Number(row.reserved_qty) || 0;
+          total.available += available;
+          total.byOwner[owner] = (total.byOwner[owner] || 0) + available;
+          total.locations.push('<li><strong>' + esc(warehouse.name) + '</strong> · ' +
+            (plantMode ? esc(ownerLabels[owner]) : esc(location(warehouse))) +
+            ' · ' + esc(format.format(available)) + (' ' + esc(t('ui.available')) + '</li>'));
+        });
+      });
+      document.getElementById('warehouse-totals').innerHTML = Array.from(totals, function (entry) {
+        var part = parts.get(entry[0]) || {};
+        var total = entry[1];
+        return '<tr><td>' + esc([part.code, part.name].filter(Boolean).join(' · ') || entry[0]) + '</td>' +
+          [total.onHand, total.reserved, total.available].map(function (count) {
+            return '<td>' + esc(format.format(count)) + ' ' + esc(part.unit || '') + '</td>';
+          }).join('') +
+          (plantMode ? '<td><ul>' + Object.keys(ownerLabels).filter(function (owner) {
+            return Object.hasOwn(total.byOwner, owner);
+          }).map(function (owner) {
+            return '<li>' + esc(ownerLabels[owner]) + ' · ' + esc(format.format(total.byOwner[owner])) +
+              ' ' + esc(part.unit || '') + '</li>';
+          }).join('') + '</ul></td>' : '') + '<td><ul>' + total.locations.join('') + '</ul></td></tr>';
+      }).join('') || '<tr><td colspan="' + (plantMode ? 6 : 5) + '"><div class="empty">' +
+        (plantMode ? t('ui.no.stock.at.this.plant') : t('ui.no.longi.stock.in.this.zone')) + '</div></td></tr>';
+      var table = document.getElementById('warehouse-locations');
+      table.innerHTML = zoneWarehouses.map(function (warehouse) {
+        var items = physicalStock(warehouse);
+        var owner = ownerLabels[warehouse.inventory_owner || 'unspecified'];
+        return '<tr><td><strong>' + esc(warehouse.name) + '</strong><br><span class="muted">' +
+          esc(warehouse.code) + '</span></td><td>' + esc(location(warehouse)) +
+          '</td><td>' + esc(owner) + '</td><td>' + esc((warehouseLogistics(warehouse).contacts || [])
+            .map(warehouseContactName).filter(Boolean).join(', ') || '—') + '</td><td>' + (items
+            ? ('<details><summary>' + esc(t('ui.view.stock')) + '</summary><ul>') + items + '</ul></details>'
+            : esc(t('parts.noStock'))) + '</td>' +
+          '<td><button class="btn btn-sm" data-warehouse-copy="' + esc(warehouse.id) + ('">' + esc(t('ui.copy.details')) + '</button> ') +
+          (canManage ? '<button class="btn btn-sm" data-warehouse-edit="' + esc(warehouse.id) + '">' +
+            esc(t('common.edit')) + '</button>' : '') + '</td></tr>';
+      }).join('') || ('<tr><td colspan="6"><div class="empty">' + esc(t('ui.no.warehouses.in.this.zone')) + '</div></td></tr>');
+      table.querySelectorAll('[data-warehouse-copy]').forEach(function (button) {
+        button.onclick = function () {
+          copyWarehouseDetails(warehouses.find(function (item) { return item.id === button.dataset.warehouseCopy; }));
+        };
+      });
+      table.querySelectorAll('[data-warehouse-edit]').forEach(function (button) {
+        button.onclick = function () {
+          var warehouse = warehouses.find(function (item) { return item.id === button.dataset.warehouseEdit; });
+          openWarehouseModal(sites.get(warehouse.site_id), warehouse, warehouses, render);
+        };
+      });
+    }
+    zoneSelect.onchange = refresh;
+    plantSelect.onchange = function () {
+      var next = '#/warehouses' + (plantSelect.value ? '?plant=' + encodeURIComponent(plantSelect.value) : '');
+      state.warehousePlant = '';
+      if (window.location.hash === next) refresh();
+      else nav(next);
+    };
+    refresh();
+  }
+
   async function viewParts(view) {
     var canManage = L.can('part.manage', state.profile.role);
     var pr = await sb.from('spare_parts').select('*').order('code');
@@ -6791,12 +9583,12 @@
       supplier: ['supplier', 'primarysupplier'] },
       template: 'code,name,warehouse_code,qty,category,unit,min_qty,owner\nBAT-001,Battery module,WH-EU-01,10, ESS,pcs,2,longi' },
     sites: { fields: [
-      { key: 'code', req: true, label: 'Project code' }, { key: 'name', req: true, label: 'Project name' },
-      { key: 'country', req: false, label: 'Country (2-letter)' }, { key: 'city', req: false, label: 'City' },
+      { key: 'code', req: true, get label() { return t('ui.project.code'); } }, { key: 'name', req: true, get label() { return t('ui.project.name'); } },
+      { key: 'country', req: false, get label() { return t('ui.country.2.letter'); } }, { key: 'city', req: false, label: 'City' },
       { key: 'address', req: false, label: 'Address' },
       { key: 'latitude', req: false, label: 'Latitude' }, { key: 'longitude', req: false, label: 'Longitude' },
-      { key: 'parent_code', req: false, label: 'Parent site code' },
-      { key: 'remote_owner_email', req: false, label: 'Remote owner email' },
+      { key: 'parent_code', req: false, get label() { return t('ui.parent.site.code'); } },
+      { key: 'remote_owner_email', req: false, get label() { return t('ui.remote.owner.email'); } },
       { key: 'description', req: false, label: 'Description' } ], aliases: {
       code: ['code', 'sitecode'], name: ['name', 'sitename'],
       /* v6.1: Massimo's bilingual header normalizes to 'countryiso'. */
@@ -6807,16 +9599,16 @@
       description: ['description', 'desc'] },
       template: 'code,name,country,city,latitude,longitude,parent_code,remote_owner_email\nIT-MDC-01,Montalto di Castro,IT,Montalto di Castro,42.35,11.61,IT,,massimo@longi.com' },
     warehouses: { fields: [
-      { key: 'code', req: true, label: 'Warehouse code' }, { key: 'name', req: true, label: 'Warehouse name' },
-      { key: 'parent_code', req: false, label: 'Parent warehouse code' },
-      { key: 'type', req: false, label: 'Type (on_site/off_site)' },
+      { key: 'code', req: true, get label() { return t('ui.warehouse.code'); } }, { key: 'name', req: true, get label() { return t('ui.warehouse.name'); } },
+      { key: 'parent_code', req: false, get label() { return t('ui.parent.warehouse.code'); } },
+      { key: 'type', req: false, get label() { return t('ui.type.on.site.off.site'); } },
       { key: 'address', req: false, label: 'Address' },
-      { key: 'contact_name', req: false, label: 'Contact name' },
-      { key: 'contact_phone', req: false, label: 'Contact phone' },
-      { key: 'contact_email', req: false, label: 'Contact email' },
+      { key: 'contact_name', req: false, get label() { return t('ui.contact.name'); } },
+      { key: 'contact_phone', req: false, get label() { return t('ui.contact.phone'); } },
+      { key: 'contact_email', req: false, get label() { return t('ui.contact.email'); } },
       /* v6.1: prefix match — Massimo's header is the long
          "Delivery notes (opening hours, delivery instructions…)". */
-      { key: 'delivery_notes', req: false, label: 'Delivery notes', prefix: true } ], aliases: {
+      { key: 'delivery_notes', req: false, get label() { return t('ui.delivery.notes'); }, prefix: true } ], aliases: {
       code: ['code', 'warehousecode'], name: ['name', 'warehousename'],
       parent_code: ['parentcode', 'parentwarehousecode', 'parent'],
       type: ['type', 'warehousetype'], address: ['address'],
@@ -6828,7 +9620,7 @@
       delivery_notes: ['deliverynotes', 'delivery'] },
       template: 'code,name,parent_code,type,address,contact_name,contact_phone\nWH-EU-01,EU central warehouse,,off_site, Rotterdam NL,Jan Jansen,+31101234567' },
     contacts: { fields: [
-      { key: 'first_name', req: true, label: 'First name' }, { key: 'last_name', req: false, label: 'Last name' },
+      { key: 'first_name', req: true, get label() { return t('ui.first.name'); } }, { key: 'last_name', req: false, get label() { return t('ui.last.name'); } },
       { key: 'company', req: false, label: 'Company' }, { key: 'role', req: false, label: 'Role' },
       { key: 'phone', req: false, label: 'Phone' }, { key: 'email', req: false, label: 'Email' },
       /* v6.1: Key People "Group" column → contacts.group_name */
@@ -6839,20 +9631,20 @@
       group_name: ['groupname', 'group'] },
       template: 'first_name,last_name,company,role,phone,email\nMario,Rossi,Rapsody,Field technician,+393331234567,mario.rossi@rapsody.it' },
     contracts: { fields: [
-      { key: 'site_code', req: true, label: 'Project code' },
-      { key: 'response_hours', req: false, label: 'Response hours' },
-      { key: 'onsite_hours', req: false, label: 'On-site hours' },
-      { key: 'resolve_hours', req: false, label: 'Resolve hours' },
-      { key: 'availability_pct', req: false, label: 'Availability %' },
-      { key: 'valid_from', req: false, label: 'Valid from (YYYY-MM-DD)' },
-      { key: 'valid_to', req: false, label: 'Valid to (YYYY-MM-DD)' },
+      { key: 'site_code', req: true, get label() { return t('ui.project.code'); } },
+      { key: 'response_hours', req: false, get label() { return t('ui.response.hours'); } },
+      { key: 'onsite_hours', req: false, get label() { return t('ui.on.site.hours'); } },
+      { key: 'resolve_hours', req: false, get label() { return t('ui.resolve.hours'); } },
+      { key: 'availability_pct', req: false, get label() { return t('ui.availability.296'); } },
+      { key: 'valid_from', req: false, get label() { return t('ui.valid.from.yyyy.mm.dd'); } },
+      { key: 'valid_to', req: false, get label() { return t('ui.valid.to.yyyy.mm.dd'); } },
       { key: 'coverage', req: false, label: 'Coverage' },
-      { key: 'phone_enabled', req: false, label: 'Phone enabled (true/false)' },
-      { key: 'onsite_enabled', req: false, label: 'On-site enabled (true/false)' },
-      { key: 'support_24_7', req: false, label: '24/7 (true/false)' },
-      { key: 'penalty_response', req: false, label: 'Penalty response' },
-      { key: 'penalty_onsite', req: false, label: 'Penalty on-site' },
-      { key: 'penalty_resolve', req: false, label: 'Penalty resolve' } ], aliases: {
+      { key: 'phone_enabled', req: false, get label() { return t('ui.phone.enabled.true.false'); } },
+      { key: 'onsite_enabled', req: false, get label() { return t('ui.on.site.enabled.true.false'); } },
+      { key: 'support_24_7', req: false, get label() { return t('ui.24.7.true.false'); } },
+      { key: 'penalty_response', req: false, get label() { return t('ui.penalty.response'); } },
+      { key: 'penalty_onsite', req: false, get label() { return t('ui.penalty.on.site'); } },
+      { key: 'penalty_resolve', req: false, get label() { return t('ui.penalty.resolve'); } } ], aliases: {
       site_code: ['sitecode', 'site', 'code'],
       response_hours: ['responsehours', 'response'], onsite_hours: ['onsitehours', 'onsite'],
       resolve_hours: ['resolvehours', 'resolve'], availability_pct: ['availabilitypct', 'availability'],
@@ -6863,14 +9655,14 @@
       penalty_resolve: ['penaltyresolve'] },
       template: 'site_code,response_hours,resolve_hours,availability_pct,valid_from,valid_to,onsite_enabled,support_24_7\nIT-MDC-01,3,5,98,2026-01-01,2028-12-31,true,true' },
     engineers: { fields: [
-      { key: 'first_name', req: true, label: 'First name' }, { key: 'last_name', req: false, label: 'Last name' },
+      { key: 'first_name', req: true, get label() { return t('ui.first.name'); } }, { key: 'last_name', req: false, get label() { return t('ui.last.name'); } },
       { key: 'company', req: false, label: 'Company' }, { key: 'role', req: false, label: 'Role' },
       { key: 'phone', req: false, label: 'Phone' }, { key: 'email', req: false, label: 'Email' },
       /* v6.1: Massimo Engineers sheet columns */
-      { key: 'country', req: false, label: 'Country (2-letter)' },
+      { key: 'country', req: false, get label() { return t('ui.country.2.letter'); } },
       { key: 'skills', req: false, label: 'Skills' },
-      { key: 'cert_level', req: false, label: 'Cert level' },
-      { key: 'project_scope', req: false, label: 'Project scope (site names)' },
+      { key: 'cert_level', req: false, get label() { return t('ui.cert.level'); } },
+      { key: 'project_scope', req: false, get label() { return t('ui.project.scope.site.names'); } },
       { key: 'language', req: false, label: 'Language' } ], aliases: {
       first_name: ['firstname', 'name', 'givenname'], last_name: ['lastname', 'surname', 'familyname'],
       company: ['company', 'organisation', 'organization'], role: ['role', 'title', 'position'],
@@ -7279,7 +10071,7 @@
                 if (rec.skills) pfields.skills = rec.skills;
                 var cl = String(rec.cert_level || '').toLowerCase();
                 if (cl === 'associate' || cl === 'professional') pfields.cert_level = cl;
-                if (rec.language) pfields.language = rec.language.toLowerCase().indexOf('zh') !== -1 ? 'zh' : 'en';
+                if (rec.language) pfields.language = normalizeLanguage(rec.language);
                 if (scopeIds.length) pfields.project_scope = scopeIds;
                 var pur = await sb.from('profiles').update(pfields).eq('id', pex.data.id);
                 if (pur.error) throw pur.error;
@@ -7335,7 +10127,259 @@
     };
   }
 
+  var WAREHOUSE_ADDRESS_FIELDS = {
+    country: 'Country', city: 'City', get street() { return t('ui.street.or.square'); }, get postcode() { return t('ui.postal.code'); }, get province() { return t('ui.province.region'); }
+  };
+  var WAREHOUSE_CONTACT_FIELDS = {
+    get first_name() { return t('ui.first.name'); }, get last_name() { return t('ui.last.name'); }, email: 'Email', get mobile() { return t('ui.mobile.phone'); }
+  };
+
+  function warehouseLogistics(warehouse) {
+    if (warehouse.logistics) return warehouse.logistics;
+    return {
+      address: { street: warehouse.address || '' },
+      contacts: warehouse.contact_name || warehouse.contact_email || warehouse.contact_phone
+        ? [{ first_name: warehouse.contact_name, email: warehouse.contact_email, mobile: warehouse.contact_phone }]
+        : []
+    };
+  }
+
+  function warehouseAddressLine(address) {
+    return [address.street, [address.postcode, address.city].filter(Boolean).join(' '),
+      address.province, address.country].filter(Boolean).join(', ');
+  }
+
+  function warehouseContactName(contact) {
+    return [contact.first_name, contact.last_name].filter(Boolean).join(' ');
+  }
+
+  var WAREHOUSE_OPENING_PERIODS = { get morning() { return t('ui.morning'); }, get afternoon() { return t('ui.afternoon'); } };
+
+  function warehouseLogisticsForm(warehouse) {
+    var details = warehouseLogistics(warehouse);
+    function input(key, label, value, type, scope) {
+      return '<label class="field"><span>' + esc(label) + '</span><input type="' + type +
+        '" data-warehouse-' + scope + '="' + key + '" value="' + esc(value || '') + '"></label>';
+    }
+    function contactFields(contact) {
+      return ('<fieldset class="warehouse-logistics__contact"><legend>' + esc(t('ui.warehouse.contact')) + '</legend>') +
+        '<div class="form-row">' + Object.keys(WAREHOUSE_CONTACT_FIELDS).map(function (key) {
+          var type = key === 'email' ? 'email' : key === 'mobile' ? 'tel' : 'text';
+          return input(key, WAREHOUSE_CONTACT_FIELDS[key], contact[key], type, 'contact');
+        }).join('') + ('</div><button type="button" class="btn btn-sm" data-remove-warehouse-contact>' + esc(t('ui.remove.contact')) + '</button></fieldset>');
+    }
+    return ('<fieldset class="warehouse-logistics"><legend>' + esc(t('ui.warehouse.address')) + '</legend><div class="form-row">') +
+      Object.keys(WAREHOUSE_ADDRESS_FIELDS).map(function (key) {
+        return input(key, WAREHOUSE_ADDRESS_FIELDS[key], (details.address || {})[key], 'text', 'address');
+      }).join('') + '</div></fieldset>' +
+      ('<fieldset class="warehouse-logistics"><legend>' + esc(t('ui.opening.hours')) + '</legend>') +
+      Object.keys(WAREHOUSE_OPENING_PERIODS).map(function (period) {
+        var times = (details.opening_hours || {})[period] || {};
+        var label = WAREHOUSE_OPENING_PERIODS[period];
+        return '<div class="form-row">' +
+          input(period + '_from', t('ui.periodOpening', { period: label }), times.from, 'time', 'hours') +
+          input(period + '_to', t('ui.periodClosing', { period: label }), times.to, 'time', 'hours') + '</div>';
+      }).join('') + '<div class="form-row">' +
+      input('shipping_hours', t('ui.opening.hours.notes'), details.shipping_hours, 'text', 'hours') +
+      input('receiving_hours', t('ui.receiving.hours.if.different'), details.receiving_hours, 'text', 'hours') +
+      ('</div></fieldset><fieldset class="warehouse-logistics"><legend>' + esc(t('ui.forklift')) + '</legend><div class="form-row">') +
+      ('<label class="field"><span>' + esc(t('ui.forklift.available')) + '</span><select data-warehouse-forklift="availability">') +
+      selectOptions({ '': t('ui.not.specified'), yes: t('ui.yes'), no: t('ui.no') },
+        details.forklift_available === true ? 'yes' : details.forklift_available === false ? 'no' : '') +
+      '</select></label>' +
+      '<label class="field" data-warehouse-capacity' + (details.forklift_available === true ? '' : ' hidden') + '>' +
+      ('<span>' + esc(t('ui.rated.capacity.tonnes')) + '</span><input type="number" step="any" min="0" data-warehouse-forklift="capacity"') +
+      ' value="' + esc(details.forklift_capacity_tonnes || '') + '"' +
+      (details.forklift_available === true ? '' : ' disabled') + '></label>' +
+      '</div></fieldset><div id="warehouse-contact-list">' +
+      ((details.contacts || []).length ? details.contacts : [{}]).map(contactFields).join('') +
+      '</div><template id="warehouse-contact-template">' + contactFields({}) + '</template>' +
+      ('<button type="button" class="btn btn-sm" data-add-warehouse-contact>' + esc(t('ui.add.contact')) + '</button>');
+  }
+
+  function bindWarehouseLogisticsForm(container) {
+    container.onchange = function (event) {
+      if (!event.target.matches('[data-warehouse-forklift="availability"]')) return;
+      var enabled = event.target.value === 'yes';
+      var capacity = container.querySelector('[data-warehouse-capacity]');
+      capacity.hidden = !enabled;
+      capacity.querySelector('input').disabled = !enabled;
+    };
+    container.onclick = function (event) {
+      if (event.target.closest('[data-add-warehouse-contact]')) {
+        var template = container.querySelector('#warehouse-contact-template');
+        var list = container.querySelector('#warehouse-contact-list');
+        list.append(template.content.cloneNode(true));
+        list.lastElementChild.querySelector('input').focus();
+      } else if (event.target.closest('[data-remove-warehouse-contact]')) {
+        event.target.closest('.warehouse-logistics__contact').remove();
+      }
+    };
+  }
+
+  function readWarehouseLogistics(container, requireContact) {
+    function read(scope, attribute) {
+      var fields = {};
+      scope.querySelectorAll('[data-warehouse-' + attribute + ']').forEach(function (field) {
+        if (!field.reportValidity()) throw new Error(t('ui.check.the.warehouse.details'));
+        fields[field.dataset['warehouse' + attribute[0].toUpperCase() + attribute.slice(1)]] = field.value.trim();
+      });
+      return fields;
+    }
+    var contacts = Array.from(container.querySelectorAll('.warehouse-logistics__contact'), function (row) {
+      return read(row, 'contact');
+    }).filter(function (row) { return Object.values(row).some(Boolean); });
+    if ((requireContact && !contacts.length) || contacts.some(function (contact) { return !warehouseContactName(contact); })) {
+      throw new Error(t('ui.enter.a.name.for.each.warehouse.contact'));
+    }
+    var hours = read(container, 'hours');
+    var opening = {};
+    Object.keys(WAREHOUSE_OPENING_PERIODS).forEach(function (period) {
+      var from = hours[period + '_from'];
+      var to = hours[period + '_to'];
+      if (!from && !to) return;
+      if (!from || !to || from >= to) {
+        throw new Error(t('ui.enter.both.opening.and.closing.times.in.order.for.the') + ' ' + period + ' period.');
+      }
+      opening[period] = { from: from, to: to };
+    });
+    if (opening.morning && opening.afternoon && opening.morning.to > opening.afternoon.from) {
+      throw new Error(t('ui.morning.and.afternoon.opening.hours.must.be.in.order.and.cannot.overlap'));
+    }
+    var availability = container.querySelector('[data-warehouse-forklift="availability"]').value;
+    var capacity = container.querySelector('[data-warehouse-forklift="capacity"]').valueAsNumber;
+    if (availability === 'yes' && (!Number.isFinite(capacity) || capacity <= 0)) {
+      throw new Error(t('ui.enter.a.forklift.capacity.greater.than.zero.in.tonnes'));
+    }
+
+    var address = read(container, 'address');
+    var primary = contacts[0] || {};
+    return {
+      logistics: {
+        address: address, contacts: contacts, opening_hours: opening,
+        shipping_hours: hours.shipping_hours, receiving_hours: hours.receiving_hours,
+        forklift_available: availability ? availability === 'yes' : null,
+        forklift_capacity_tonnes: availability === 'yes' ? capacity : null
+      },
+      address: warehouseAddressLine(address) || null,
+      contact_name: warehouseContactName(primary) || null,
+      contact_email: primary.email || null,
+      contact_phone: primary.mobile || null
+    };
+  }
+
+  async function copyWarehouseDetails(warehouse) {
+    var details = warehouseLogistics(warehouse);
+    var address = warehouseAddressLine(details.address || {});
+    var contacts = (details.contacts || []).map(function (contact) {
+      return [warehouseContactName(contact), contact.email, contact.mobile].filter(Boolean).join(' · ');
+    }).filter(Boolean);
+    var periods = Object.keys(WAREHOUSE_OPENING_PERIODS).map(function (period) {
+      var times = (details.opening_hours || {})[period];
+      return times && times.from && times.to ? WAREHOUSE_OPENING_PERIODS[period] + ' ' + times.from + '–' + times.to : '';
+    }).filter(Boolean);
+    var forklift = details.forklift_available === true
+      ? 'Yes' + (details.forklift_capacity_tonnes ? ' · ' + details.forklift_capacity_tonnes + ' t' : '')
+      : details.forklift_available === false ? 'No' : '';
+    var content = [
+      [warehouse.name, warehouse.code].filter(Boolean).join(' · '),
+      address && 'Address: ' + address,
+      periods.length && t('ui.opening.hours.327') + ' ' + periods.join(' / '),
+      details.shipping_hours && t('ui.opening.hours.notes.328') + ' ' + details.shipping_hours,
+      details.receiving_hours && t('ui.receiving.hours') + ' ' + details.receiving_hours,
+      forklift && t('ui.forklift.available.330') + ' ' + forklift,
+      contacts.length && 'Contacts:\n' + contacts.join('\n')
+    ].filter(Boolean).join('\n');
+    try {
+      await navigator.clipboard.writeText(content);
+      toast(t('ui.warehouse.details.copied'), 'ok');
+    } catch (e) {
+      var close = openModal(t('ui.copy.warehouse.details'),
+        '<textarea id="warehouse-copy-text" class="input" rows="8" readonly>' + esc(content) + '</textarea>',
+        '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>');
+      var area = document.getElementById('warehouse-copy-text');
+      area.focus();
+      area.select();
+      document.getElementById('m-cancel').onclick = close;
+    }
+  }
+
+  function openSiteWarehouseSetup(site, warehouses, done) {
+    var owners = { '': t('ui.select.owner'), longi: 'LONGi', get customer() { return t('ui.customer'); } };
+    var close = openModal(t('parts.newWarehouse'),
+      ('<div class="field"><label for="w-owner">' + esc(t('ui.inventory.owner')) + '</label><select id="w-owner">') +
+        selectOptions(owners, '') + '</select></div>' +
+      (state.v21 ? '' : ('<div class="field"><label for="w-cname">' + esc(t('ui.warehouse.manager')) + '</label>') +
+        '<input type="text" id="w-cname" required autocomplete="off"></div>') +
+      '<dl class="kv"><dt>' + esc(t('parts.name')) + '</dt><dd id="w-auto-name"></dd>' +
+        '<dt>' + esc(t('parts.code')) + '</dt><dd id="w-auto-code"></dd></dl>' +
+      '<p class="muted" id="w-existing-note" hidden></p>' +
+        (state.v21 ? '<div id="warehouse-logistics-fields" hidden></div>' : ''),
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save" disabled>' + esc(t('common.save')) + '</button>');
+    var ownerSelect = document.getElementById('w-owner');
+    var logisticsFields = document.getElementById('warehouse-logistics-fields');
+    if (logisticsFields) bindWarehouseLogisticsForm(logisticsFields);
+    var managerInput = document.getElementById('w-cname');
+    var saveButton = document.getElementById('m-save');
+    var note = document.getElementById('w-existing-note');
+    var codeOutput = document.getElementById('w-auto-code');
+    var nameOutput = document.getElementById('w-auto-name');
+    var existing;
+    function refreshWarehouseDetails() {
+      var owner = ownerSelect.value;
+      existing = warehouses.find(function (warehouse) {
+        return warehouse.created_from_project && warehouse.site_id === site.id && warehouse.inventory_owner === owner;
+      });
+      if (logisticsFields) {
+        logisticsFields.hidden = !owner;
+        logisticsFields.innerHTML = owner ? warehouseLogisticsForm(existing || { address: site.address }) : '';
+      } else {
+        managerInput.disabled = !owner;
+        managerInput.value = existing ? existing.contact_name || '' : '';
+      }
+      codeOutput.textContent = existing ? existing.code : owner ? site.code + '-WH-' + owner.toUpperCase() : '—';
+      nameOutput.textContent = existing ? existing.name : owner ? site.name + ' ' + owners[owner] + ' Warehouse' : '—';
+      note.hidden = !existing;
+      note.textContent = existing ? t('ui.this.warehouse.already.exists.save.to.update.its.details') : '';
+      saveButton.disabled = !owner || (!logisticsFields && !managerInput.value.trim());
+    }
+    ownerSelect.onchange = refreshWarehouseDetails;
+    if (managerInput) managerInput.oninput = function () { saveButton.disabled = !ownerSelect.value || !managerInput.value.trim(); };
+    document.getElementById('m-cancel').onclick = close;
+    refreshWarehouseDetails();
+    saveButton.onclick = async function () {
+      var owner = ownerSelect.value;
+      if (!owner || (!logisticsFields && !managerInput.value.trim())) return;
+      saveButton.disabled = true;
+      ownerSelect.disabled = true;
+      if (managerInput) managerInput.disabled = true;
+      try {
+        var details = logisticsFields ? readWarehouseLogistics(logisticsFields, true) : { contact_name: managerInput.value.trim() };
+        var result = existing
+          ? await sb.from('warehouses').update(details).eq('id', existing.id).select('id').single()
+          : await sb.from('warehouses').insert(Object.assign({
+              code: codeOutput.textContent, name: nameOutput.textContent, site_id: site.id, type: 'on_site',
+              inventory_owner: owner, created_from_project: true
+            }, details));
+        if (result.error) throw result.error;
+        close();
+        toast(t('parts.warehouseSaved'), 'ok');
+        done();
+      } catch (error) {
+        apiError(error);
+        saveButton.disabled = false;
+        ownerSelect.disabled = false;
+        if (managerInput) managerInput.disabled = false;
+      }
+    };
+  }
+
   function openWarehouseModal(site, warehouse, allWarehouses, done) {
+    if (state.v19 && site && !warehouse) {
+      openSiteWarehouseSetup(site, allWarehouses || [], done);
+      return;
+    }
     warehouse = warehouse || {};
     allWarehouses = allWarehouses || [];
     var body =
@@ -7348,6 +10392,12 @@
       (site
         ? '<div class="field"><label>' + esc(t('parts.site')) + '</label>' +
           '<input type="text" value="' + esc(site.code + ' — ' + site.name) + '" disabled></div>'
+        : '') +
+      (state.v19 && !warehouse.created_from_project
+        ? ('<div class="field"><label for="w-owner">' + esc(t('ui.inventory.owner')) + '</label><select id="w-owner">') +
+          selectOptions({ '': 'Unspecified', longi: 'LONGi', get customer() { return t('ui.customer'); } }, warehouse.inventory_owner || '') + '</select></div>' +
+          (!site && !warehouse.site_id ? ('<div class="field"><label for="w-zone">' + esc(t('ui.physical.zone')) + '</label><select id="w-zone">') +
+            zoneOptions(warehouse.zone_id, t('ui.no.zone')) + '</select></div>' : '')
         : '') +
       '<div class="field"><label>' + esc(t('parts.parentWarehouse')) + '</label>' +
         '<select id="w-parent"><option value="">' + esc(t('common.none')) + '</option>' +
@@ -7363,6 +10413,7 @@
               esc(t('parts.whType.' + k)) + '</option>';
           }).join('') + '</select></div>' +
       '</div>' +
+      (state.v21 ? '<div id="warehouse-logistics-fields">' + warehouseLogisticsForm(warehouse) + '</div>' :
       '<div class="field"><label>' + esc(t('parts.whAddress')) + '</label>' +
         '<input type="text" id="w-addr" value="' + esc(warehouse.address || '') + '"></div>' +
       '<div class="form-row">' +
@@ -7372,12 +10423,14 @@
           '<input type="text" id="w-cphone" value="' + esc(warehouse.contact_phone || '') + '"></div>' +
       '</div>' +
       '<div class="field"><label>' + esc(t('parts.contactEmail')) + '</label>' +
-        '<input type="text" id="w-cemail" value="' + esc(warehouse.contact_email || '') + '"></div>' +
+        '<input type="text" id="w-cemail" value="' + esc(warehouse.contact_email || '') + '"></div>' ) +
       '<div class="field"><label>' + esc(t('parts.deliveryNotes')) + '</label>' +
         '<textarea id="w-dnotes" style="height:52px">' + esc(warehouse.delivery_notes || '') + '</textarea></div>';
     var close = openModal(warehouse.id ? t('parts.editWarehouse') : t('parts.newWarehouse'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var logisticsFields = document.getElementById('warehouse-logistics-fields');
+    if (logisticsFields) bindWarehouseLogisticsForm(logisticsFields);
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -7388,14 +10441,20 @@
         var fields = { code: code, name: name,
                        parent_warehouse_id: document.getElementById('w-parent').value || null,
                        type: document.getElementById('w-type').value || null,
-                       address: document.getElementById('w-addr').value.trim() || null,
-                       contact_name: document.getElementById('w-cname').value.trim() || null,
-                       contact_phone: document.getElementById('w-cphone').value.trim() || null,
-                       contact_email: document.getElementById('w-cemail').value.trim() || null,
                        delivery_notes: document.getElementById('w-dnotes').value.trim() || null };
+        Object.assign(fields, logisticsFields ? readWarehouseLogistics(logisticsFields, false) : {
+          address: document.getElementById('w-addr').value.trim() || null,
+          contact_name: document.getElementById('w-cname').value.trim() || null,
+          contact_phone: document.getElementById('w-cphone').value.trim() || null,
+          contact_email: document.getElementById('w-cemail').value.trim() || null
+        });
         if (site) fields.site_id = site.id;
+        var owner = document.getElementById('w-owner');
+        var zone = document.getElementById('w-zone');
+        if (owner) fields.inventory_owner = owner.value || null;
+        if (zone) fields.zone_id = zone.value || null;
         var r = warehouse.id
-          ? await sb.from('warehouses').update(fields).eq('id', warehouse.id)
+          ? await sb.from('warehouses').update(fields).eq('id', warehouse.id).select('id').single()
           : await sb.from('warehouses').insert(fields);
         if (r.error) throw r.error;
         close(); toast(t('parts.warehouseSaved'), 'ok'); done();
@@ -7528,10 +10587,21 @@
     var warehouses = [];
     if (ticket.site_id) {
       try {
-        var wr = await sb.from('warehouses').select('id,code,name')
-          .eq('site_id', ticket.site_id).order('code');
-        if (!wr.error) warehouses = wr.data || [];
-      } catch (e) {}
+        var query = sb.from('warehouses').select('id,code,name').order('code');
+        if (state.v19) {
+          var allowed = await sb.rpc('site_issue_warehouse_ids', { p_site_id: ticket.site_id });
+          if (allowed.error) throw allowed.error;
+          if ((allowed.data || []).length) query = query.in('id', allowed.data);
+          else query = null;
+        } else {
+          query = query.eq('site_id', ticket.site_id);
+        }
+        if (query) {
+          var wr = await query;
+          if (wr.error) throw wr.error;
+          warehouses = wr.data || [];
+        }
+      } catch (error) { apiError(error); return; }
     }
     var pr = await sb.from('spare_parts').select('id,code,name,unit').order('code');
     if (pr.error) { apiError(pr.error); return; }
@@ -7714,6 +10784,8 @@
    * the 'high' policy. resolved_at/closed_at are never touched.
    */
   async function recomputeContractTickets(siteId, contract) {
+    var project = state.sites.find(function (site) { return site.id === siteId; });
+    if (state.v15 && project && project.support_type) return;
     try {
       var res = await sb.from('tickets').select('id,created_at')
         .eq('site_id', siteId).in('status', CONTRACT_TICKET_STATUSES);
@@ -7750,6 +10822,15 @@
     var canContract = L.can('contract.manage', state.profile.role);
     var canSite = L.can('site.manage', state.profile.role);
     var canPartManage = L.can('part.manage', state.profile.role);
+    if (state.v15 && site.is_inbox) {
+      view.innerHTML = '<div class="page-head"><h1>INBOX</h1></div><div class="card">' +
+        ('<p>' + esc(t('ui.incoming.tickets')) + '</p><button class="btn btn-primary" id="inbox-tickets">' + esc(t('ui.open.queue')) + '</button></div>');
+      document.getElementById('inbox-tickets').onclick = function () {
+        state.listFilters = Object.assign(blankFilters(), { site: site.id, status: 'open' });
+        nav('#/tickets');
+      };
+      return;
+    }
     var parent = site.parent_site_id && state.sites.find(function (s) { return s.id === site.parent_site_id; });
     var children = state.sites.filter(function (s) { return s.parent_site_id === id; });
 
@@ -7965,12 +11046,16 @@
         '<span class="tcode">' + esc(w.code) + '</span><span class="tname">' + esc(w.name) + '</span>' +
         (pw ? '<span class="muted" style="font-size:12px">← ' + esc(pw.code) + '</span>' : '') +
         '<span class="grow"></span>' +
+        (L.can('part.view', state.profile.role) ? '<button class="btn btn-sm" data-site-warehouse-copy="' +
+          esc(w.id) + ('">' + esc(t('ui.copy.details')) + '</button>') : '') +
         (canPartManage ? '<button class="btn btn-sm" data-whedit="' + w.id + '">' + esc(t('common.edit')) + '</button> ' +
           '<button class="btn btn-sm btn-danger" data-whdel="' + w.id + '">' + esc(t('common.delete')) + '</button>' : '') +
       '</div>';
     }).join('');
     var whcard =
       '<div class="card"><h2>' + esc(t('sites.warehouses')) + '</h2>' +
+        (state.v19 && L.can('part.view', state.profile.role) ? '<a class="btn btn-sm" href="#/warehouses?plant=' +
+          encodeURIComponent(site.id) + ('">' + esc(t('ui.open.plant.total.warehouse')) + '</a>') : '') +
       (whRows || '<div class="empty">—</div>') +
       (canPartManage ? '<div class="form-actions"><button class="btn btn-sm btn-primary" id="wh-new">+ ' +
         esc(t('parts.newWarehouse')) + '</button> ' +
@@ -8161,6 +11246,14 @@
       };
     });
     document.getElementById('back-btn').onclick = function () { nav('#/sites'); };
+    if (state.v15 && !site.is_inbox && L.can('site.manage', state.profile.role)) {
+      var moveButton = document.createElement('button');
+      moveButton.className = 'btn btn-sm';
+      moveButton.textContent = t('ui.move.to.zone');
+      document.getElementById('back-btn').after(moveButton);
+      moveButton.onclick = function () { openMoveToZone(site, render); };
+    }
+
     /* v8 (#8): member add/remove writes profiles.project_scope. */
     var memberAddBtn = document.getElementById('member-add-btn');
     if (memberAddBtn) memberAddBtn.onclick = async function () {
@@ -8235,7 +11328,8 @@
           var ins = await sb.from('tickets').insert({
             title: t('tracker.maintenance') + ' — ' + site.code + ' ' + plan[mi].slice(0, 7),
             description: '', status: 'open', priority: 'medium', source: 'internal_discovery',
-            tracker: 'maintenance', workflow_key: site.segment === 'utility' ? 'utility' : 'ci',
+            tracker: 'maintenance',
+            workflow_key: L.resolveWorkflowKey(trackerByKey('maintenance'), site.segment, state.segments),
             site_id: site.id, planned_date: plan[mi], custom_values: cv,
             created_by: state.profile.id, is_ltsa: !!(c9 && L.isContractActive(c9))
           });
@@ -8309,6 +11403,11 @@
       var cdel = document.getElementById('contract-del');
       if (cdel) cdel.onclick = function () { deleteContract(site, function () { render(); }); };
     }
+    view.querySelectorAll('[data-site-warehouse-copy]').forEach(function (button) {
+      button.onclick = function () {
+        copyWarehouseDetails(warehouses.find(function (warehouse) { return warehouse.id === button.dataset.siteWarehouseCopy; }));
+      };
+    });
     if (canPartManage) {
       var whNew = document.getElementById('wh-new');
       if (whNew) whNew.onclick = function () {
@@ -8321,12 +11420,12 @@
       if (whLink) whLink.onclick = async function () {
         var all = [];
         try {
-          var ar = await sb.from('warehouses').select('id,code,name,site_id').order('code');
+          var ar = await sb.from('warehouses').select('*').order('code');
           if (!ar.error) all = ar.data || [];
         } catch (e) {}
         var mine = {};
         warehouses.forEach(function (w) { mine[w.id] = true; });
-        var cands = all.filter(function (w) { return !mine[w.id]; });
+        var cands = all.filter(function (w) { return !mine[w.id] && !w.zone_id && !w.created_from_project; });
         if (!cands.length) { toast(t('parts.noWarehouseToLink'), 'error'); return; }
         var siteName = function (sid) {
           if (!sid) return t('parts.noSite');
@@ -8388,6 +11487,8 @@
         '<input type="' + (date ? 'date' : 'text') + '" id="' + id + '" value="' + esc(v || '') + '"></div>';
     }
     var body =
+      (state.v24 ? txt('c-ref', contract.contract_reference, t('ui.contract.reference')) +
+        txt('c-party', contract.contract_counterparty, t('ui.contracting.customer')) : '') +
       '<div class="form-row">' +
         '<div class="field"><label><input type="checkbox" id="c-phone"' +
           (contract.phone_enabled ? ' checked' : '') + ' style="width:auto;margin-right:6px">' +
@@ -8411,6 +11512,7 @@
               esc(nm + (c.company ? ' (' + c.company + ')' : '')) + '</label>';
           }).join('') + '</div></div>'
         : '') +
+      (site.support_type ? ('<p class="muted">' + esc(t('ui.ticket.deadlines.use.the.sla.settings.configured.on.the.project')) + '</p>') : '') +
       '<div class="form-row">' +
         num('c-resp', contract.response_hours, t('contract.responseHours')) +
         num('c-onsite-h', contract.onsite_hours, t('contract.onsiteHours')) +
@@ -8458,6 +11560,10 @@
           valid_from: tv('c-from'),
           valid_to: tv('c-to')
         };
+        if (state.v24) {
+          row.contract_reference = tv('c-ref');
+          row.contract_counterparty = tv('c-party');
+        }
         var r = await sb.from('ltsa_contracts').upsert(row, { onConflict: 'site_id' });
         if (r.error) throw r.error;
         var re = await sb.from('ltsa_contracts').select('*').eq('site_id', site.id).single();
@@ -8680,7 +11786,7 @@
     list.forEach(function (e) { state.nameCache[e.id] = e.display_name || e.email; });
 
     var cols = '200px repeat(' + nDays + ', minmax(70px, 1fr))';
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var todayKey = ymd(new Date());
     var headCells = days.map(function (d) {
       /* v4: today's column header — blue tint (was red). */
@@ -8794,7 +11900,7 @@
             return '<option value="' + s.id + '"' + (planUi.site === s.id ? ' selected' : '') + '>' +
               esc(s.code + ' — ' + s.name) + '</option>';
           }).join('') + '</select></div>' +
-        '<div class="f"><label>&nbsp;</label><div style="display:flex;gap:6px;align-items:center">' +
+        ('<div class="f"><label>&nbsp;</label><div style="display:flex;gap:6px;align-items:center">') +
           [1, 2, 4].map(function (w) {
             return '<button class="btn btn-sm' + (planUi.weeks === w ? ' btn-primary' : '') + '" data-weeks="' + w + '">' +
               esc(t('plan.weeks' + w)) + '</button>';
@@ -8862,7 +11968,7 @@
       ticketId: existing.ticket_id || null  // preserved across panel re-renders
     };
     var covSites = existing.covered_site_ids || [];
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var dayLabel = new Date(day + 'T12:00:00')
       .toLocaleDateString(loc, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     var curKey = L.resolveDayState({
@@ -9303,7 +12409,7 @@
       var b = (byDay[k] = byDay[k] || { shifts: [], tickets: [] });
       b.tickets.push(x);
     });
-    var loc = lang === 'zh' ? 'zh-CN' : 'en-GB';
+    var loc = currentLocale();
     var title = first.toLocaleDateString(loc, { year: 'numeric', month: 'long' });
     var dows = [];
     for (var w = 0; w < 7; w++) {
@@ -9367,13 +12473,14 @@
 
   /* -------------------------------- boot -------------------------------- */
   async function boot() {
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    applyLanguage('en');
     if (KEY_MISSING || CDN_MISSING) { render(); return; }
     // Password-recovery landing: Supabase redirects here with #type=recovery.
     var isRecovery = window.location.hash.indexOf('type=recovery') !== -1;
     sb.auth.onAuthStateChange(function (event) {
       if (event === 'SIGNED_OUT' && state.profile) {
         state.user = null; state.profile = null; state.nameCache = {};
+        applyLanguage('en');
         nav('#/login');
       }
     });
