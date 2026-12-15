@@ -50,6 +50,15 @@ const SMTP_PORT = parseInt(Deno.env.get("SMTP_PORT") || "465", 10);
 const SMTP_USER = Deno.env.get("SMTP_USER") || "";
 const SMTP_PASS = Deno.env.get("SMTP_PASS") || "";
 const SMTP_FROM = Deno.env.get("SMTP_FROM") || SMTP_USER;
+// Set in the test project's Edge Function secrets. In test mode an empty list blocks all mail.
+const TEST_MAIL_ONLY = Deno.env.get("TEST_MAIL_ONLY") === "true";
+const TEST_MAIL_RECIPIENTS = new Set((Deno.env.get("TEST_MAIL_RECIPIENTS") || "")
+  .split(",").map((address) => address.trim().toLowerCase()).filter(Boolean));
+
+function recipientsAllowed(recipients: string[]): boolean {
+  return !TEST_MAIL_ONLY || recipients.every((address) => TEST_MAIL_RECIPIENTS.has(address.trim().toLowerCase()));
+}
+
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -189,9 +198,12 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
   const messageId = `<${id}@${SMTP_FROM.split("@").pop()}>`;
   const smtp = new Smtp();
   let accepted = false;
+  let blocked = false;
   try {
     const blind = await caller.from("ticket_mail_bcc").select("recipients").eq("message_id", id).single();
     if (blind.error) throw blind.error;
+    blocked = !recipientsAllowed([...message.recipients_to, ...message.recipients_cc, ...blind.data.recipients]);
+    if (blocked) throw new Error("Recipient outside the test allowlist");
     let replyId: string | undefined;
     if (message.reply_to_message_id) {
       const parent = await caller.from("ticket_mail_messages").select("rfc_message_id")
@@ -212,6 +224,7 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
     ? { status: "sent", sender_email: SMTP_FROM, sent_at: new Date().toISOString(), rfc_message_id: messageId }
     : { status: "failed" }).eq("id", id).eq("status", "sending");
   if (saved.error) return json(500, { ok: false, error: "Could not update the delivery status" });
+  if (blocked) return json(403, { ok: false, error: "Recipient outside the test allowlist" });
   if (!accepted) return json(502, { ok: false, error: "The mail server did not confirm delivery" });
   return json(200, { ok: true });
 }
@@ -241,6 +254,7 @@ Deno.serve(async (req: Request) => {
   const toList: string[] = (Array.isArray(body.to) ? body.to : [body.to])
     .filter((x: unknown) => typeof x === "string" && /.+@.+\..+/.test(x as string));
   if (!toList.length) return json(400, { ok: false, error: "'to' is required" });
+  if (!recipientsAllowed(toList)) return json(403, { ok: false, error: "Recipient outside the test allowlist" });
 
   let subject: string = body.subject || "";
   let html: string = body.html || "";
