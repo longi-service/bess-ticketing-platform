@@ -596,14 +596,15 @@
   function baseTicketQuery(columns, selectOpts) {
     var q = sb.from('tickets').select(columns || '*', selectOpts);
     var p = state.profile, role = p.role, me = p.id;
-    if (role === 'admin' || role === 'dispatcher') { /* no extra filter */ }
+    /* v9.4.2 (Manolo 2026-12-14): engineer + tech_manager see all
+       tickets; RLS ticket_visible() is the real filter and matches. */
+    if (role === 'admin' || role === 'dispatcher' ||
+        role === 'engineer' || role === 'tech_manager') { /* no extra filter */ }
     else if (role === 'pm') {
       var scope = p.project_scope || [];
       if (scope.length) {
         q = q.or('site_id.in.(' + scope.join(',') + '),created_by.eq.' + me + ',assigned_to.eq.' + me);
       }
-    } else if (role === 'engineer' || role === 'tech_manager') {
-      q = q.or('created_by.eq.' + me + ',assigned_to.eq.' + me);
     } else { // customer
       q = q.eq('created_by', me);
     }
@@ -1867,7 +1868,7 @@
     var role = state.profile.role;
     var filtersActive = !!(f.status || f.priority || f.source || f.site || f.segment || f.assignee ||
                            f.q || f.tag || f.customer || f.unassignedOnly || f.contractOnly || f.group);
-    var scopeLimited = role === 'engineer' || role === 'tech_manager' || role === 'customer' ||
+    var scopeLimited = role === 'customer' ||
       (role === 'pm' && (state.profile.project_scope || []).length > 0);
     /* v3 D7: "Showing X of Y" = loaded rows vs. filter matches (all pages). */
     function scopeLineInner(loaded) {

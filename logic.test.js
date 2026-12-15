@@ -254,7 +254,10 @@ ok('customer sees own', L.canViewTicket(t1, cust1) === true);
 ok('customer cannot see others', L.canViewTicket(t2, cust1) === false);
 ok('customer sees own assigned ticket', L.canViewTicket(t3, cust1) === true);
 ok('engineer sees assigned', L.canViewTicket(t3, eng) === true);
-ok('engineer cannot see unassigned', L.canViewTicket(t1, eng) === false);
+ok('engineer sees all tickets incl. others\' unassigned (v9.4.2)',
+   L.canViewTicket(t1, eng) === true && L.canViewTicket(t2, eng) === true);
+ok('tech_manager sees all tickets (v9.4.2)',
+   L.canViewTicket(t2, U('tm','tech_manager')) === true);
 ok('engineer sees own-created ticket (created_by=self rule)',
    L.canViewTicket(TK('e', null, 'siteB'), eng) === true);
 ok('pm empty scope sees all', L.canViewTicket(t2, pmAll) === true);
@@ -273,6 +276,7 @@ ok('unknown role → false', L.canViewTicket(t2, U('x','superadmin')) === false)
 eq('visibilityReason admin → role', L.visibilityReason(t2, admin), 'role');
 eq('visibilityReason creator → creator', L.visibilityReason(t1, cust1), 'creator');
 eq('visibilityReason assignee → assignee', L.visibilityReason(t3, eng), 'assignee');
+eq('visibilityReason engineer other ticket → role', L.visibilityReason(t2, eng), 'role');
 eq('visibilityReason pm scope → scope', L.visibilityReason(t1, pmScope), 'scope');
 ok('visibilityReason denied → null', L.visibilityReason(t2, cust1) === null);
 

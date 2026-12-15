@@ -298,7 +298,13 @@
    */
   function canViewTicket(ticket, user) {
     if (!ticket || !user || !user.id) return false;
-    if (user.role === 'admin' || user.role === 'dispatcher') return true;
+    /* v9.4.2 (2026-12-15, Manolo request): engineer + tech_manager see
+       every ticket, like admin/dispatcher. Mirrors ticket_visible() RLS
+       (migration_20261215_engineer_ticket_visibility.sql). Update rights
+       are unchanged — v2_tickets_update still limits edits to
+       creator/assignee. */
+    if (user.role === 'admin' || user.role === 'dispatcher' ||
+        user.role === 'engineer' || user.role === 'tech_manager') return true;
     if (ticket.created_by === user.id) return true;
     if (ticket.assigned_to === user.id) return true;
     if (user.role === 'pm') {
@@ -315,9 +321,10 @@
    */
   function visibilityReason(ticket, user) {
     if (!ticket || !user || !user.id) return null;
-    if (user.role === 'admin' || user.role === 'dispatcher') return 'role';
     if (ticket.created_by === user.id) return 'creator';
     if (ticket.assigned_to === user.id) return 'assignee';
+    if (user.role === 'admin' || user.role === 'dispatcher' ||
+        user.role === 'engineer' || user.role === 'tech_manager') return 'role';
     if (user.role === 'pm') {
       var scope = user.project_scope || [];
       if (scope.length === 0) return 'scope';
