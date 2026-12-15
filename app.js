@@ -1135,16 +1135,25 @@
   var refreshStamp = null;
   var refreshScopes = ['dashboard', 'tickets', 'tasks', 'detail', 'planning', 'calendar', 'sla-alerts'];
   var editedViews = new WeakSet();
+  var chatDraftViews = new WeakSet();
   document.addEventListener('input', rememberDeskEdit);
   document.addEventListener('change', rememberDeskEdit);
 
   function rememberDeskEdit(event) {
     var control = event.target;
     if (!control.matches || !control.matches('input, textarea, select')) return;
-    if (control.closest('#ticket-chat-form, #comment-tabs, #task-mention') || control.id === 'comment-input') {
-      var view = control.closest('#view');
-      if (view) editedViews.add(view);
+    var view = control.closest('#view');
+    if (view && ['detail', 'planning', 'calendar'].includes(currentRoute().name)) {
+      (control.closest('#ticket-chat-form') ? chatDraftViews : editedViews).add(view);
     }
+  }
+
+  function deskEditInProgress(view) {
+    var active = document.activeElement;
+    var modal = document.querySelector('#modal-root .modal');
+    return (modal && !modal.querySelector('#ticket-overview-timeline')) ||
+      document.querySelector('.sidebar-open') || editedViews.has(view) || chatDraftViews.has(view) ||
+      (active && view.contains(active) && active.matches('input, textarea, select, [contenteditable="true"], button:disabled'));
   }
 
   async function deskRefreshStamp(route) {
@@ -1187,26 +1196,21 @@
 
   async function refreshDesk() {
     var view = document.getElementById('view');
-    if (refreshBusy || !view || !state.profile || document.hidden) return;
+    if (refreshBusy || !view || !state.profile || document.hidden || deskEditInProgress(view)) return;
     var route = currentRoute();
     if (!refreshScopes.includes(route.name)) return;
     refreshBusy = true;
     try {
       var stamp = await deskRefreshStamp(route);
-      if (!view.isConnected || view !== document.getElementById('view')) return;
+      if (!view.isConnected || view !== document.getElementById('view') || deskEditInProgress(view)) return;
       if (view !== refreshView) { refreshView = view; refreshStamp = stamp; return; }
       if (stamp === refreshStamp) return;
 
       var timeline = document.getElementById('ticket-overview-timeline');
-      var active = document.activeElement;
       if (timeline && timeline.refreshTimeline) {
         if (timeline.refreshStamp !== stamp && await timeline.refreshTimeline()) timeline.refreshStamp = stamp;
         return;
       }
-      if (document.querySelector('#modal-root .modal, .sidebar-open') || editedViews.has(view) ||
-          (view.contains(active) && active.matches('input, textarea, select')) ||
-          view.querySelector('button[disabled]:focus')) return;
-
       var y = window.scrollY;
       var focusedWork = view.querySelector('.task-focused, .chat-timeline-focus');
       var opened = Array.from(view.querySelectorAll('details[open]')).filter(function (item) {
@@ -1236,6 +1240,10 @@
   window.addEventListener('hashchange', render);
 
   async function render(options) {
+    if (options && options.background) {
+      var currentView = document.getElementById('view');
+      if (!currentView || deskEditInProgress(currentView)) return;
+    }
     var route = currentRoute();
     if (KEY_MISSING || CDN_MISSING) { viewLogin(true); return; }
     if (route.name === 'login') {
@@ -4338,7 +4346,7 @@
       clearTimeout(deb); deb = setTimeout(search, 400);
     };
   }
-  function openModal(title, bodyHtml, footHtml, wide) {
+  function openModal(title, bodyHtml, footHtml, wide, onClose) {
     var root = document.getElementById('modal-root');
     root.innerHTML =
       '<div class="modal-backdrop" id="m-back"><div class="modal' + (wide ? ' wide' : '') + '" role="dialog">' +
@@ -4347,10 +4355,16 @@
         '<div class="modal-body">' + bodyHtml + '</div>' +
         (footHtml ? '<div class="modal-foot">' + footHtml + '</div>' : '') +
       '</div></div>';
-    function close() { root.innerHTML = ''; }
+    function close() { root.innerHTML = ''; if (onClose) onClose(); }
     document.getElementById('m-x').onclick = close;
-    document.getElementById('m-back').onclick = function (e) {
-      if (e.target.id === 'm-back') close();
+    var backdrop = document.getElementById('m-back');
+    var startedOnBackdrop = false;
+    var changed = false;
+    backdrop.addEventListener('input', function () { changed = true; });
+    backdrop.addEventListener('change', function () { changed = true; });
+    backdrop.onpointerdown = function (event) { startedOnBackdrop = event.target === backdrop; };
+    backdrop.onclick = function (event) {
+      if (event.target === backdrop && startedOnBackdrop && !changed) close();
     };
     return close;
   }
@@ -5259,7 +5273,7 @@
         var result = await sb.rpc(state.v28 ? 'post_ticket_group_chat' : 'post_ticket_chat', params);
         if (result.error) throw result.error;
         var mainView = panel.closest('#view');
-        if (mainView && !mainView.querySelector('#comment-input')?.value.trim()) editedViews.delete(mainView);
+        if (mainView) chatDraftViews.delete(mainView);
         await Promise.all([renderTicketChat(ticket), refreshCommunicationHeading(ticket)]);
       } catch (e) { apiError(e); }
       finally { button.disabled = false; }
@@ -6938,7 +6952,10 @@
     document.getElementById('site-q').oninput = function () {
       var v = this.value;
       clearTimeout(deb);
-      deb = setTimeout(function () { state.siteSearch = v; render(); }, 400);
+      deb = setTimeout(function () {
+        state.siteSearch = v;
+        if (view.isConnected && !document.querySelector('#modal-root .modal')) render();
+      }, 400);
     };
     var segSel = document.getElementById('site-segment');
     if (segSel) segSel.onchange = function () { state.siteSegment = this.value; render(); };
@@ -8375,7 +8392,7 @@
     };
   }
 
-  function openCustomerModal(customer, done) {
+  function openCustomerModal(customer, done, onClose) {
     customer = customer || {};
     function fld(id, label, val, ph) {
       return '<div class="field"><label>' + esc(label) + '</label>' +
@@ -8399,7 +8416,7 @@
       '</div>';
     var close = openModal(customer.id ? t('customers.edit') : t('customers.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', false, onClose);
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -8426,6 +8443,9 @@
 
   function openSiteModal(site, done, onlyLtsa) {
     site = site || {};
+    var canSaveDraft = state.v15 && state.sites.some(function (project) {
+      return Object.prototype.hasOwnProperty.call(project, 'service_draft');
+    });
     // Cycle guard (UI): a site cannot be parented to itself or any of its
     // descendants — that would silently hide sites from the tree.
     // (DB trigger trg_sites_no_cycle enforces the same server-side.)
@@ -8445,7 +8465,7 @@
     }
     var body =
       (state.v15 ? ('<div class="field"><label for="s-zone">' + esc(t('ui.zone')) + '</label><select id="s-zone" required>') +
-        zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>' : '') +
+        zoneOptions((site.service_draft || {})['s-zone'] ?? site.zone_id, t('ui.select.zone')) + '</select></div>' : '') +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('sites.code')) + '<span class="req">*</span></label>' +
           '<input type="text" id="s-code" required placeholder="' + esc(t('sites.codePh')) +
@@ -8546,7 +8566,17 @@
     if (state.v15) body += plantServiceForm(site);
     var close = openModal(site.id ? t('sites.edit') : t('sites.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      (state.v15 && (site.id || canSaveDraft)
+        ? '<button class="btn" id="s-save-progress">' +
+          esc(t(canSaveDraft ? 'ui.save.draft' : 'plant.saveBasic')) + '</button>' : '') +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', state.v15);
+    var modal = document.getElementById('s-code').closest('.modal');
+    var serviceInputs = Array.from(modal.querySelectorAll('input[id^="plant-"], select[id^="plant-"]'));
+    serviceInputs.forEach(function (input) {
+      var value = (site.service_draft || {})[input.id];
+      if (input.type === 'checkbox' && typeof value === 'boolean') input.checked = value;
+      if (input.type !== 'checkbox' && typeof value === 'string') input.value = value;
+    });
     if (state.v15) bindPlantServiceForm();
     if (onlyLtsa) document.getElementById('plant-support').disabled = true;
     document.getElementById('m-cancel').onclick = close;
@@ -8555,6 +8585,7 @@
     if (custNewBtn) custNewBtn.onclick = function () {
       var before = {};
       state.customers.forEach(function (c) { before[c.id] = true; });
+      var projectDialog = document.getElementById('m-back');
       openCustomerModal(null, async function () {
         await loadReferenceData();
         var sel = document.getElementById('s-customer');
@@ -8566,7 +8597,7 @@
           }).join('');
         var fresh = state.customers.filter(function (c) { return !before[c.id]; })[0];
         sel.value = fresh ? fresh.id : cur;
-      });
+      }, function () { document.getElementById('modal-root').appendChild(projectDialog); });
     };
     sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
       .order('display_name').then(function (r) {
@@ -8585,9 +8616,12 @@
           });
         }
       });
-    document.getElementById('m-save').onclick = async function () {
-      var btn = this;
-      var modal = document.getElementById('s-code').closest('.modal');
+    var finalSave = document.getElementById('m-save');
+    var progressSave = document.getElementById('s-save-progress');
+    if (progressSave) progressSave.onclick = function () { saveProject(true); };
+    finalSave.onclick = function () { saveProject(false); };
+    async function saveProject(inProgress) {
+      if (finalSave.disabled || (progressSave && progressSave.disabled)) return;
       var timeZone = document.getElementById('plant-timezone');
       if (timeZone) {
         timeZone.setCustomValidity('');
@@ -8609,17 +8643,21 @@
         }
       });
       var invalid = Array.from(modal.querySelectorAll('input, select')).find(function (field) {
+        if (inProgress && (field.id === 's-zone' || field.id.startsWith('plant-'))) {
+          if (!(canSaveDraft && field.id === 'plant-pct')) return false;
+        }
         return field.willValidate && !field.validity.valid;
       });
       if (invalid) {
         invalid.reportValidity();
         return;
       }
-      btn.disabled = true;
+      finalSave.disabled = true;
+      if (progressSave) progressSave.disabled = true;
       try {
         var code = document.getElementById('s-code').value.trim();
         var name = document.getElementById('s-name').value.trim();
-        if (!code || !name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
+        if (!code || !name) { throw new Error(t('new.fillRequired')); }
         function numOrNull(id) {
           var v = document.getElementById(id).value.trim();
           return v === '' || isNaN(Number(v)) ? null : Number(v);
@@ -8631,7 +8669,6 @@
           country: (document.getElementById('s-country').value.trim() || null),
           city: document.getElementById('s-city').value.trim() || null,
           address: document.getElementById('s-addr').value.trim() || null,
-          parent_site_id: state.v15 ? null : document.getElementById('s-parent').value || null,
           /* v8 (#11): remote owner may be a group ("g:<id>") or a person. */
           remote_owner_id: ownerVal.indexOf('g:') === 0 ? null : (ownerVal || null),
           description: document.getElementById('s-desc').value.trim() || null,
@@ -8653,10 +8690,21 @@
           var grpSel = document.getElementById('s-group');
           fields.default_group_id = grpSel ? (grpSel.value || null) : (site.default_group_id || null);
         }
+        if (!state.v15) fields.parent_site_id = document.getElementById('s-parent').value || null;
         if (state.v15) {
-          fields.zone_id = document.getElementById('s-zone').value || null;
-          if (!fields.zone_id) throw new Error(t('ui.select.a.zone.for.this.project'));
-          Object.assign(fields, readPlantService());
+          if (inProgress && canSaveDraft) {
+            fields.service_draft = Object.fromEntries(serviceInputs.map(function (input) {
+              return [input.id, input.type === 'checkbox' ? input.checked : input.value];
+            }));
+            fields.service_draft['s-zone'] = document.getElementById('s-zone').value;
+          }
+          if (!inProgress) {
+            fields.zone_id = document.getElementById('s-zone').value || null;
+            if (!fields.zone_id) throw new Error(t('ui.select.a.zone.for.this.project'));
+            fields.parent_site_id = null;
+            Object.assign(fields, readPlantService());
+            if (canSaveDraft) fields.service_draft = null;
+          }
           if (state.v19) {
             fields.warehouse_ref_id = document.getElementById('s-warehouse-ref').value || null;
             if (state.v20) {
@@ -8675,9 +8723,13 @@
         if (r.error) throw r.error;
         toast(t('sites.saved'), 'ok');
         await loadReferenceData();
-        close(); done();
-      } catch (e) { apiError(e); btn.disabled = false; }
-    };
+        if (!inProgress || canSaveDraft) { close(); done(); }
+      } catch (e) { apiError(e); }
+      finally {
+        finalSave.disabled = false;
+        if (progressSave) progressSave.disabled = false;
+      }
+    }
   }
 
   async function deleteSite(site, done) {
@@ -11999,7 +12051,10 @@
     document.getElementById('plan-q').oninput = function () {
       var v = this.value;
       clearTimeout(deb);
-      deb = setTimeout(function () { planUi.q = v; render(); }, 400);
+      deb = setTimeout(function () {
+        planUi.q = v;
+        if (view.isConnected && !document.querySelector('#modal-root .modal')) render();
+      }, 400);
     };
     document.getElementById('plan-cert').onchange = function () { planUi.cert = this.value; render(); };
     var planSiteSel = document.getElementById('plan-site');
