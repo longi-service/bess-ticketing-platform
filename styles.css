@@ -1287,3 +1287,8 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   outline-offset: -2px;
 }
 .chat-timeline-focus { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 5px; }
+
+.company-entry { border-top: 1px solid var(--border); padding: 10px 0; }
+.company-entry > summary { cursor: pointer; }
+.company-people { padding-inline-start: 20px; overflow-wrap: anywhere; }
+.company-people li + li { margin-top: 5px; }

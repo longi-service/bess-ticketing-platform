@@ -421,6 +421,17 @@
         if (!cu.error) state.customers = cu.data || [];
       } catch (e) {}
     }
+    state.v34 = false;
+    state.subcontractors = [];
+    if (state.v3) {
+      try {
+        var subcontractors = await sb.from('subcontractors').select('*').order('company_name');
+        if (!subcontractors.error) {
+          state.v34 = true;
+          state.subcontractors = subcontractors.data || [];
+        }
+      } catch (e) {}
+    }
     // v4: feature probe — engineer_status_definitions exists only after
     // migration_v4. When present, load both definition tables; the app
     // renders ALL status/duty colors and labels from them (table-driven,
@@ -7038,7 +7049,7 @@
             esc(segmentLabel(sg.key)) + '</option>';
         }).join('') + '</select></div></div>' +
       '<div id="site-tree" class="projects-tree">' + bodyHtml + '</div></div>' +
-      (state.v3 && canManageSites ? '<div class="card" id="customers-card"></div>' : '');
+      (state.v3 && !state.v34 && canManageSites ? '<div class="card" id="customers-card"></div>' : '');
     var deb = null;
     document.getElementById('site-q').oninput = function () {
       var v = this.value;
@@ -7218,6 +7229,70 @@
     return g ? g.name : (id ? id.slice(0, 8) + '…' : t('common.unassigned'));
   }
 
+  function companyPeople(companyId, kind) {
+    return state.contacts.filter(function (contact) { return contact[kind + '_id'] === companyId; });
+  }
+
+  function companyContactList(people, editable) {
+    if (!people.length) return '<p class="muted">' + esc(t('common.none')) + '</p>';
+    return '<ul class="company-people">' + people.map(function (person) {
+      var details = [person.role, person.email, person.phone].filter(Boolean).join(' · ');
+      return '<li><b>' + esc([person.first_name, person.last_name].filter(Boolean).join(' ')) + '</b>' +
+        (details ? ' · ' + esc(details) : '') +
+        (editable ? ' <button class="btn btn-sm" data-company-person="' + esc(person.id) + '">' +
+          esc(t('common.edit')) + '</button>' : '') + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function companyAddress(company) {
+    return [company.address, company.postal_code, company.city, company.province, company.country]
+      .filter(Boolean).join(', ');
+  }
+
+  function companyReferenceContact(company, people) {
+    var reference = [company.contact_name, company.contact_email, company.contact_phone].filter(Boolean);
+    var alreadyListed = company.contact_email && people.some(function (person) {
+      return (person.email || '').toLowerCase() === company.contact_email.toLowerCase();
+    });
+    return reference.length && !alreadyListed ?
+      '<p>' + esc(t('company.representative')) + ' · ' + esc(reference.join(' · ')) + '</p>' : '';
+  }
+
+  function companyDirectory(kind, companies) {
+    var label = kind === 'customer' ? 'customers.title' : 'company.subcontractors';
+    return '<section class="card"><div class="page-head"><h2>' + esc(t(label)) + '</h2>' +
+      '<button class="btn btn-sm" data-company-new="' + kind + '">+ ' +
+      esc(t(kind === 'customer' ? 'customers.new' : 'company.newSubcontractor')) + '</button></div>' +
+      (companies.map(function (company) {
+        var people = companyPeople(company.id, kind);
+        return '<details class="company-entry" data-company-kind="' + kind + '" data-company-id="' + esc(company.id) + '">' +
+          '<summary><b>' + esc(company.company_name) + '</b>' +
+          (company.vat_id ? ' · ' + esc(company.vat_id) : '') + '</summary>' +
+          (companyAddress(company) ? '<p>' + esc(companyAddress(company)) + '</p>' : '') +
+          (company.note ? '<p>' + esc(company.note) + '</p>' : '') +
+          '<div class="form-actions"><button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) +
+          '</button> <button class="btn btn-sm" data-company-add-person>+ ' + esc(t('contacts.new')) + '</button></div>' +
+          companyReferenceContact(company, people) + companyContactList(people, true) + '</details>';
+      }).join('') || '<p class="muted">' + esc(t('common.none')) + '</p>') + '</section>';
+  }
+
+  function projectCompaniesCard(site) {
+    if (!state.v34 || state.profile.role === 'customer') return '';
+    var pairs = [['customer', state.customers, site.customer_id],
+      ['subcontractor', state.subcontractors, site.subcontractor_id]];
+    var cards = pairs.map(function (pair) {
+      var company = pair[1].find(function (entry) { return entry.id === pair[2]; });
+      if (!company) return '';
+      var people = companyPeople(company.id, pair[0]).filter(function (person) { return person.is_active !== false; });
+      return '<div class="card"><h2>' + esc(t(pair[0] === 'customer' ? 'sites.customer' : 'company.subcontractor')) +
+        '</h2><b>' + esc(company.company_name) + '</b>' +
+        (company.vat_id ? '<p>' + esc(t('customers.vat')) + ' · ' + esc(company.vat_id) + '</p>' : '') +
+        (companyAddress(company) ? '<p>' + esc(companyAddress(company)) + '</p>' : '') +
+        companyReferenceContact(company, people) + companyContactList(people, false) + '</div>';
+    }).join('');
+    return cards;
+  }
+
   async function viewGroups(view) {
     if (!state.v61) {
       view.innerHTML = '<div class="page"><div class="inline-err">' +
@@ -7274,7 +7349,42 @@
             esc(teams.join(', ') || '—') + ' ' + certBadge(u.cert_level) + '</span></div>';
         }).join('') + ('<p><a href="#/planning">' + esc(t('ui.planning')) + '</a></p></section>'));
     }
-    function refresh() { loadReferenceData().then(function () { viewGroups(view); }); }
+    if (!view.isConnected) return;
+    if (state.v34) {
+      view.insertAdjacentHTML('beforeend', companyDirectory('customer', state.customers) +
+        companyDirectory('subcontractor', state.subcontractors));
+    }
+    function refresh() {
+      var open = Array.from(view.querySelectorAll('details[data-company-id][open]')).map(function (row) {
+        return row.dataset.companyKind + ':' + row.dataset.companyId;
+      });
+      loadReferenceData().then(async function () {
+        if (!view.isConnected) return;
+        await viewGroups(view);
+        view.querySelectorAll('details[data-company-id]').forEach(function (row) {
+          row.open = open.includes(row.dataset.companyKind + ':' + row.dataset.companyId);
+        });
+      });
+    }
+    view.querySelectorAll('[data-company-new]').forEach(function (button) {
+      button.onclick = function () { openCustomerModal(null, refresh, null, button.dataset.companyNew); };
+    });
+    view.querySelectorAll('[data-company-id]').forEach(function (row) {
+      var kind = row.dataset.companyKind;
+      var company = (kind === 'customer' ? state.customers : state.subcontractors).find(function (entry) {
+        return entry.id === row.dataset.companyId;
+      });
+      row.querySelector('[data-company-edit]').onclick = function () { openCustomerModal(company, refresh, null, kind); };
+      row.querySelector('[data-company-add-person]').onclick = function () {
+        openContactModal(null, refresh, { kind: kind, company: company });
+      };
+      row.querySelectorAll('[data-company-person]').forEach(function (button) {
+        button.onclick = function () {
+          openContactModal(state.contacts.find(function (person) { return person.id === button.dataset.companyPerson; }),
+            refresh, { kind: kind, company: company });
+        };
+      });
+    });
     document.getElementById('group-new').onclick = function () {
       openGroupModal(null, refresh);
     };
@@ -8333,7 +8443,7 @@
     };
   }
 
-  function openContactModal(contact, done) {
+  function openContactModal(contact, done, directory) {
     contact = contact || {};
     function fld(id, label, val, ph) {
       return '<div class="field"><label>' + esc(label) + '</label>' +
@@ -8363,6 +8473,16 @@
       });
       return h;
     }
+    var companyPicker = '';
+    if (state.v34 && !directory) {
+      var opts = { '': t('common.none') };
+      state.customers.forEach(function (company) { opts['customer:' + company.id] = company.company_name + ' · ' + t('sites.customer'); });
+      state.subcontractors.forEach(function (company) { opts['subcontractor:' + company.id] = company.company_name + ' · ' + t('company.subcontractor'); });
+      var selected = contact.customer_id ? 'customer:' + contact.customer_id :
+        contact.subcontractor_id ? 'subcontractor:' + contact.subcontractor_id : '';
+      companyPicker = '<div class="field"><label for="ct-company-link">' + esc(t('company.directoryLink')) +
+        '</label><select id="ct-company-link">' + selectOptions(opts, selected) + '</select></div>';
+    }
     var body =
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('contacts.firstName')) + '<span class="req">*</span></label>' +
@@ -8371,10 +8491,16 @@
           '<input type="text" id="ct-last" value="' + esc(contact.last_name || '') + '"></div>' +
       '</div>' +
       '<div class="form-row">' +
-        fld('ct-company', t('contacts.company'), contact.company) +
-        fld('ct-role', t('contacts.role'), contact.role) +
+        (directory ? '<div class="field"><b>' + esc(directory.company.company_name) + '</b></div>' :
+          fld('ct-company', t('contacts.company'), contact.company)) +
+        '<div class="field"><label for="ct-role">' + esc(t('contacts.role')) + '</label>' +
+        '<input id="ct-role" list="company-role-options" value="' + esc(contact.role || '') + '">' +
+        '<datalist id="company-role-options">' +
+          ['role.engineer', 'company.contractManager', 'company.assetManager', 'company.representative'].map(function (key) {
+            return '<option value="' + esc(t(key)) + '"></option>';
+          }).join('') + '</datalist></div>' +
       '</div>' +
-      '<div class="form-row">' +
+      companyPicker + '<div class="form-row">' +
         fld('ct-phone', t('contacts.phone'), contact.phone) +
         fld('ct-email', t('contacts.email'), contact.email) +
       '</div>' +
@@ -8382,9 +8508,9 @@
         (contact.is_active !== false ? ' checked' : '') + '> ' + esc(t('contacts.active')) + '</label></div>' +
       '<div class="field"><label>' + esc(t('contacts.notes')) + '</label>' +
         '<textarea id="ct-notes" style="height:52px">' + esc(contact.notes || '') + '</textarea></div>' +
-      '<div class="field"><label>' + esc(t('contacts.projects')) + '</label>' +
+      (directory ? '' : '<div class="field"><label>' + esc(t('contacts.projects')) + '</label>' +
         '<div style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px 10px">' +
-        (projChecks(tree, 0) || '<span class="muted">—</span>') + '</div></div>';
+        (projChecks(tree, 0) || '<span class="muted">—</span>') + '</div></div>');
     var close = openModal(contact.id ? t('contacts.edit') : t('contacts.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
@@ -8395,13 +8521,22 @@
         var row = {
           first_name: document.getElementById('ct-first').value.trim(),
           last_name: document.getElementById('ct-last').value.trim() || null,
-          company: document.getElementById('ct-company').value.trim() || null,
+          company: directory ? directory.company.company_name : document.getElementById('ct-company').value.trim() || null,
           role: document.getElementById('ct-role').value.trim() || null,
           phone: document.getElementById('ct-phone').value.trim() || null,
           email: document.getElementById('ct-email').value.trim() || null,
           is_active: document.getElementById('ct-active').checked,
           notes: document.getElementById('ct-notes').value.trim() || null
         };
+        if (state.v34) {
+          var selection = directory ? [directory.kind, directory.company.id] :
+            document.getElementById('ct-company-link').value.split(':');
+          row.customer_id = selection[0] === 'customer' ? selection[1] : null;
+          row.subcontractor_id = selection[0] === 'subcontractor' ? selection[1] : null;
+          var linkedCompany = (selection[0] === 'customer' ? state.customers : state.subcontractors)
+            .find(function (company) { return company.id === selection[1]; });
+          if (linkedCompany) row.company = linkedCompany.company_name;
+        }
         var errs = L.validateContact(row);
         if (errs.length) {
           toast(t(errs[0] === 'contact.email' ? 'contacts.badEmail' : 'new.fillRequired'), 'error');
@@ -8416,6 +8551,11 @@
           var ir = await sb.from('contacts').insert(row).select('id').single();
           if (ir.error) throw ir.error;
           saved = ir.data;
+        }
+        if (directory) {
+          toast(t('contacts.saved'), 'ok');
+          close(); done();
+          return;
         }
         var sel = Array.prototype.map.call(
           document.querySelectorAll('.cp-proj:checked'), function (el) { return el.value; });
@@ -8483,8 +8623,9 @@
     };
   }
 
-  function openCustomerModal(customer, done, onClose) {
+  function openCustomerModal(customer, done, onClose, kind) {
     customer = customer || {};
+    var subcontractor = kind === 'subcontractor';
     function fld(id, label, val, ph) {
       return '<div class="field"><label>' + esc(label) + '</label>' +
         '<input type="text" id="' + id + '" value="' + esc(val || '') + '"' +
@@ -8497,15 +8638,19 @@
         fld('cu-country', t('common.country'), customer.country) +
         fld('cu-vat', t('customers.vat'), customer.vat_id) +
       '</div>' +
-      '<div class="form-row">' +
+      (state.v34 ? fld('cu-address', t('sites.address'), customer.address) + '<div class="form-row">' +
+        fld('cu-city', t('common.city'), customer.city) + fld('cu-postal', t('ui.postal.code'), customer.postal_code) +
+        fld('cu-province', t('ui.province.region'), customer.province) + '</div>' : '') +
+      (state.v34 ? fld('cu-note', t('customers.note'), customer.note) : '<div class="form-row">' +
         fld('cu-contact', t('customers.contactName'), customer.contact_name) +
         fld('cu-email', t('customers.contactEmail'), customer.contact_email) +
       '</div>' +
       '<div class="form-row">' +
         fld('cu-phone', t('customers.contactPhone'), customer.contact_phone) +
         fld('cu-note', t('customers.note'), customer.note) +
-      '</div>';
-    var close = openModal(customer.id ? t('customers.edit') : t('customers.new'), body,
+      '</div>');
+    var close = openModal(subcontractor ? t(customer.id ? 'company.subcontractor' : 'company.newSubcontractor') :
+      t(customer.id ? 'customers.edit' : 'customers.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', false, onClose);
     document.getElementById('m-cancel').onclick = close;
@@ -8518,14 +8663,22 @@
           company_name: name,
           country: document.getElementById('cu-country').value.trim().toUpperCase() || null,
           vat_id: document.getElementById('cu-vat').value.trim() || null,
-          contact_name: document.getElementById('cu-contact').value.trim() || null,
-          contact_email: document.getElementById('cu-email').value.trim() || null,
-          contact_phone: document.getElementById('cu-phone').value.trim() || null,
           note: document.getElementById('cu-note').value.trim() || null
         };
-        var r = customer.id
-          ? await sb.from('customers').update(row).eq('id', customer.id)
-          : await sb.from('customers').insert(row);
+        if (!state.v34) {
+          row.contact_name = document.getElementById('cu-contact').value.trim() || null;
+          row.contact_email = document.getElementById('cu-email').value.trim() || null;
+          row.contact_phone = document.getElementById('cu-phone').value.trim() || null;
+        }
+        if (state.v34) {
+          row.address = document.getElementById('cu-address').value.trim() || null;
+          row.city = document.getElementById('cu-city').value.trim() || null;
+          row.postal_code = document.getElementById('cu-postal').value.trim() || null;
+          row.province = document.getElementById('cu-province').value.trim() || null;
+        }
+        var table = subcontractor ? 'subcontractors' : 'customers';
+        var write = customer.id ? sb.from(table).update(row).eq('id', customer.id) : sb.from(table).insert(row);
+        var r = await write.select('id').single();
         if (r.error) throw r.error;
         close(); toast(t('common.saved'), 'ok'); done();
       } catch (e) { apiError(e); btn.disabled = false; }
@@ -8640,8 +8793,16 @@
           }).join('') + '</select>' +
           /* v8 (#12): create the customer right here — the register used
              to be discoverable only at the bottom of the Projects page. */
-          '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button></div></div>'
+          (!state.v34 ? '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button>' : '') + '</div></div>'
         : '');
+    if (state.v34) {
+      body += '<div class="field"><label for="s-subcontractor">' + esc(t('company.subcontractor')) +
+        '</label><select id="s-subcontractor"><option value="">' + esc(t('common.none')) + '</option>' +
+        state.subcontractors.map(function (company) {
+          return '<option value="' + esc(company.id) + '"' + (company.id === site.subcontractor_id ? ' selected' : '') +
+            '>' + esc(company.company_name) + '</option>';
+        }).join('') + '</select></div>';
+    }
     if (state.v19) {
       body += ('<h3>' + esc(t('ui.spare.parts.warehouses')) + '</h3>') + warehouseReferenceField('s', site.warehouse_ref_id);
       if (state.v20) {
@@ -8810,6 +8971,7 @@
           var grpSel = document.getElementById('s-group');
           fields.default_group_id = grpSel ? (grpSel.value || null) : (site.default_group_id || null);
         }
+        if (state.v34) fields.subcontractor_id = document.getElementById('s-subcontractor').value || null;
         if (!state.v15) fields.parent_site_id = document.getElementById('s-parent').value || null;
         if (state.v15) {
           if (inProgress && canSaveDraft) {
@@ -11254,8 +11416,19 @@
         '<dt>' + esc(t('contract.penaltyResolve')) + '</dt><dd>' + esc(contract.penalty_resolve || t('contract.penaltyNotSpecified')) + '</dd>' +
         '</dl>'
       : '<div class="empty">' + esc(t('sites.contract.none')) + '</div>';
+    var contractPeople = [];
+    if (state.v34 && contract && state.profile.role !== 'customer') {
+      var existingLinks = (state.contractContacts || {})[contract.id] || [];
+      contractPeople = state.contacts.filter(function (person) {
+        return person.is_active !== false && (existingLinks.includes(person.id) ||
+          (site.customer_id && person.customer_id === site.customer_id) ||
+          (site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
+      });
+    }
     var ccard =
-      '<div class="card"><h2>' + esc(t('sites.contractInfo')) + '</h2>' + csum + contractOpenTicketsTable() +
+      '<div class="card"><h2>' + esc(t('sites.contractInfo')) + '</h2>' + csum +
+      (contractPeople.length ? '<h3>' + esc(t('contract.contacts')) + '</h3>' + companyContactList(contractPeople, false) : '') +
+      contractOpenTicketsTable() +
       '</div>';
 
     /* v3 I4: this site's open tickets with the 3 SLA clock badges, reusing
@@ -11481,7 +11654,7 @@
       tab === 'settings'
         ? '<div class="grid-2"><div>' + membersCard() + '</div><div>' + trackersCard() + '</div></div>' :
       ((site.support_type === 'ltsa' || contract) ? plantServiceCard(site) : '') +
-        '<div class="grid-2"><div>' + ident + ccard + '</div><div>' + whcard + tcard + teamCard() +
+        '<div class="grid-2"><div>' + ident + projectCompaniesCard(site) + ccard + '</div><div>' + whcard + tcard + teamCard() +
         maintCard() + chcard + rollupCard() + '</div></div>';
     view.innerHTML =
       '<button class="btn btn-sm" id="back-btn" style="margin-bottom:12px">← ' + esc(t('sites.backToSites')) + '</button>' +
@@ -11744,7 +11917,7 @@
           (contract.support_24_7 ? ' checked' : '') + ' style="width:auto;margin-right:6px">' +
           esc(t('contract.support247')) + '</label></div>' +
       '</div>' +
-      (state.v6
+      (state.v6 && !state.v34
         ? '<div class="field"><label>' + esc(t('contract.contacts')) + '</label>' +
           '<div style="max-height:150px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px 10px">' +
           state.contacts.map(function (c) {
@@ -11808,7 +11981,7 @@
     var saved = r.data;
     state.contracts[siteId] = saved;
     /* v6: sync contract <-> contact links (multi contacts per contract). */
-    if (state.v6 && saved.id) {
+    if (state.v6 && !state.v34 && saved.id) {
       var selC = Array.prototype.map.call(
         document.querySelectorAll('.cc-contact:checked'), function (el) { return el.value; });
       var previous = state.contractContacts[saved.id] || [];
