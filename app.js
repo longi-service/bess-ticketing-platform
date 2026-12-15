@@ -6568,6 +6568,39 @@
     refresh(initial && initial.id);
   }
 
+  function plantServiceChoices(family, service) {
+    var choices = { no: t('ui.no'), yes: t('ui.yes'), na: t('ui.n.a.not.applicable'), outside: t('ui.n.a.outside.scope') };
+    if (service === 'remote') choices = { yes: t('ui.yes.mandatory'), outside: t('ui.n.a.outside.scope') };
+    if (family === 'pcs' && service === 'performance') choices.rte_only = t('plant.rteOnly');
+    if (service === 'strategic') choices.quote = t('ui.mandatory.to.be.quoted');
+    if (service === 'extended') choices.included = t('ui.included.availability');
+    return choices;
+  }
+
+  function plantServiceCard(site) {
+    var scope = site.service_scope || {};
+    var families = Object.keys(COMPONENT_FAMILIES).filter(function (family) { return scope[family]; });
+    var heading = '<section class="card"><h2>' + esc(t('ui.service.level')) + '</h2>';
+    if (!families.length) {
+      return heading + '<p class="muted">' + esc(t('common.none')) + '</p></section>';
+    }
+    var columns = families.map(function (family) {
+      return '<th scope="col">' + esc(COMPONENT_FAMILIES[family]) + '</th>';
+    }).join('');
+    var rows = Object.keys(PLANT_SERVICES).map(function (service) {
+      var cells = families.map(function (family) {
+        var choices = plantServiceChoices(family, service);
+        var value = scope[family][service];
+        var label = Object.prototype.hasOwnProperty.call(choices, value) ? choices[value] : '—';
+        return '<td>' + esc(label) + '</td>';
+      }).join('');
+      return '<tr><th scope="row">' + esc(PLANT_SERVICES[service]) + '</th>' + cells + '</tr>';
+    }).join('');
+    return heading + '<div class="table-wrap"><table class="tbl plant-service-matrix"><thead><tr>' +
+      '<th scope="col">' + esc(t('ui.service')) + '</th>' + columns + '</tr></thead><tbody>' +
+      rows + '</tbody></table></div></section>';
+  }
+
   function plantServiceForm(site) {
     var sla = site.plant_sla || {};
     var bands = sla.bands || [];
@@ -6624,11 +6657,7 @@
             esc(t('plant.copyBess')) + '</button>' : '') + '</th>';
       }).join('') + '</tr></thead><tbody>' + Object.keys(PLANT_SERVICES).map(function (service) {
         return '<tr><th scope="row">' + PLANT_SERVICES[service] + '</th>' + familyKeys.map(function (family) {
-          var choices = { no: t('ui.no'), yes: t('ui.yes'), na: t('ui.n.a.not.applicable'), outside: t('ui.n.a.outside.scope') };
-          if (service === 'remote') choices = { yes: t('ui.yes.mandatory'), outside: t('ui.n.a.outside.scope') };
-          if (family === 'pcs' && service === 'performance') choices.rte_only = t('plant.rteOnly');
-          if (service === 'strategic') choices.quote = t('ui.mandatory.to.be.quoted');
-          if (service === 'extended') choices.included = t('ui.included.availability');
+          var choices = plantServiceChoices(family, service);
           return '<td><select id="plant-service-' + family + '-' + service + '" aria-label="' +
             esc(COMPONENT_FAMILIES[family] + ' – ' + PLANT_SERVICES[service]) + '">' +
             selectOptions(choices, (scope[family] || {})[service]) + '</select></td>';
@@ -11230,7 +11259,8 @@
       tab === 'calendar' ? calendarCard() :
       tab === 'settings'
         ? '<div class="grid-2"><div>' + membersCard() + '</div><div>' + trackersCard() + '</div></div>' :
-      '<div class="grid-2"><div>' + ident + ccard + '</div><div>' + whcard + tcard + teamCard() +
+      ((site.support_type === 'ltsa' || contract) ? plantServiceCard(site) : '') +
+        '<div class="grid-2"><div>' + ident + ccard + '</div><div>' + whcard + tcard + teamCard() +
         maintCard() + chcard + rollupCard() + '</div></div>';
     view.innerHTML =
       '<button class="btn btn-sm" id="back-btn" style="margin-bottom:12px">← ' + esc(t('sites.backToSites')) + '</button>' +
