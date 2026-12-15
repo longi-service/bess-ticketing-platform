@@ -6745,6 +6745,8 @@
         '" style="--project-depth:' + Math.min(depth, 6) + '">';
     }
 
+    var canManageSites = L.can('site.manage', state.profile.role);
+
     function nodeHtml(s, depth, showCategory) {
       var contract = (state.contracts || {})[s.id];
       var statusBadge = (s.status && s.status !== 'active')
@@ -6762,9 +6764,10 @@
           (showCategory && s.segment && !s.is_inbox ? '<span class="muted">' + esc(segmentLabel(s.segment)) + '</span>' : '') +
           badge('status-open', (counts[s.id] || 0) + ' ' + t('sites.openTickets')) +
           (owner ? '<span class="muted">' + esc(owner) + '</span>' : '') +
+          (canManageSites && !s.is_inbox ? '<button type="button" class="btn btn-sm" data-project-edit="' +
+            esc(s.id) + '">' + esc(t('sites.edit')) + '</button>' : '') +
         '</div></div>';
     }
-    var canManageSites = L.can('site.manage', state.profile.role);
     var bodyHtml;
     var segF = state.siteSegment || '';
     if (q || segF) {
@@ -6887,6 +6890,12 @@
       button.onclick = function () {
         var zone = state.zones.find(function (item) { return item.id === button.dataset.zoneDelete; });
         if (zone && !zoneHasChildren(zone)) confirmDeleteZone(zone);
+      };
+    });
+    view.querySelectorAll('[data-project-edit]').forEach(function (button) {
+      button.onclick = function () {
+        var site = state.sites.find(function (item) { return item.id === button.dataset.projectEdit; });
+        if (site) openSiteModal(site, render);
       };
     });
     var siteNewBtn = document.getElementById('site-new');
