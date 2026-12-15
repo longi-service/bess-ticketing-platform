@@ -818,6 +818,25 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .check-list label { display: block; font-weight: normal; padding: 2px 0; }
 
 /* The service scope matrix scrolls independently on narrow displays. */
+.modal .field label .req,
+.modal .field label:has(+ :required:not(:disabled)):not(:has(.req))::after {
+  color: #b42318;
+  margin-left: 3px;
+}
+.modal .field label:has(+ :required:not(:disabled)):not(:has(.req))::after {
+  content: "*";
+}
+.plant-band-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.plant-band-row .field { min-width: 0; margin-bottom: 0; }
+.plant-band-row .field[hidden] { display: none; }
+@media (max-width: 520px) {
+  .plant-band-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .table-wrap:has(.plant-service-matrix) { overflow-x: auto; }
 .plant-service-matrix th, .plant-service-matrix td { padding: 6px; vertical-align: middle; }
 .plant-service-matrix th[scope="row"] { min-width: 160px; text-align: left; }

@@ -6613,22 +6613,22 @@
       return '<label for="' + id + '">' + label + '</label><select id="' + id + '">' +
         selectOptions(yesNo, value == null ? '' : value ? 'yes' : 'no') + '</select>';
     }
-    function numberField(id, label, value, step) {
+    function numberField(id, label, value, step, min) {
       return '<label for="' + id + '">' + label + '</label><input type="number" id="' + id +
-        '" min="0" step="' + step + '" value="' + esc(value == null ? '' : value) + '">';
+        '" min="' + min + '" step="' + step + '" value="' + esc(value == null ? '' : value) + '">';
     }
     function termFields(key, label) {
       var term = sla[key] || {};
       return '<div class="form-row"><div class="field">' +
         booleanField('plant-' + key + '-enabled', label + ' ' + t('ui.in.contract'), term.enabled) +
-        '</div><div class="field">' + numberField('plant-' + key + '-value', t('ui.time'), term.value, 'any') +
+        '</div><div class="field">' + numberField('plant-' + key + '-value', t('ui.time'), term.value, 'any', 0) +
         '</div><div class="field"><label for="plant-' + key + ('-unit">' + esc(t('ui.unit')) + '</label><select id="plant-') + key + '-unit">' +
         selectOptions({ hours: t('ui.hours'), working_days: t('ui.working.days'), calendar_days: t('ui.calendar.days') }, term.unit) +
         '</select></div></div>';
     }
     var familyKeys = Object.keys(COMPONENT_FAMILIES);
     return ('<h3>' + esc(t('ui.support.and.sla')) + '</h3><div class="field"><label for="plant-support">' + esc(t('ui.support.category')) + '</label>') +
-      '<select id="plant-support">' +
+      '<select id="plant-support" required>' +
       selectOptions(Object.assign({ '': t('ui.select.support.category') }, SUPPORT_TYPES), site.support_type ||
         (site.id && state.contracts[site.id] && L.isContractActive(state.contracts[site.id]) ? 'ltsa' : '')) +
       ('</select></div><p id="plant-no-sla" hidden>' + esc(t('ui.availability.no.sla.times.0.response.time.bands.disabled')) + '</p>') +
@@ -6637,17 +6637,17 @@
       ('</div><div class="field"><label for="plant-pct">' + esc(t('ui.availability')) + '</label><select id="plant-pct">') +
       selectOptions({ '': t('ui.select'), 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
       ('</select></div></div><div class="field"><label for="plant-timezone">' + esc(t('ui.plant.time.zone')) + '</label>') +
-      '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || '') + '"></div>' +
+      '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || (String(site.country).toUpperCase() === 'IT' ? 'Europe/Rome' : '')) + '"></div>' +
       '<p class="muted">' + esc(t('plant.bandHelp')) + '</p>' +
       [0, 1, 2].map(function (i) {
         var band = bands[i] || {};
         var prefix = 'plant-band-' + i;
-        return '<div class="form-row"><div class="field">' +
+        return '<div class="plant-band-row"><div class="field">' +
           booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), (bands.length ? !!band.enabled : i === 0)) +
           '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
           '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
           ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
-          '"></div><div class="field">' + numberField(prefix + '-minutes', t('ui.response.minutes'), band.minutes, '1') + '</div></div>';
+          '"></div><div class="field">' + numberField(prefix + '-minutes', t('ui.response.minutes'), band.minutes, '1', 1) + '</div></div>';
       }).join('') + termFields('onsite', t('ui.boot.on.site')) + termFields('resolution', t('ui.resolution.time')) +
       ('</div><h3>' + esc(t('ui.service.level')) + '</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">' + esc(t('ui.service')) + '</th>') +
       familyKeys.map(function (family) {
@@ -6672,16 +6672,30 @@
       el('no-sla').hidden = !off;
       el('terms').hidden = off;
       el('terms').querySelectorAll('input, select').forEach(function (field) { field.disabled = off; });
+      el('availability').required = !off;
+      el('timezone').required = !off;
       el('pct').disabled = off || el('availability').value !== 'yes';
+      el('pct').required = !el('pct').disabled;
       ['onsite', 'resolution'].forEach(function (term) {
         var enabled = !off && el(term + '-enabled').value === 'yes';
-        el(term + '-value').disabled = !enabled;
-        el(term + '-unit').disabled = !enabled;
+        el(term + '-enabled').required = !off;
+        var deadline = el(term + '-value');
+        var inDays = el(term + '-unit').value !== 'hours';
+        deadline.step = inDays ? '1' : 'any';
+        deadline.min = inDays ? '1' : '0';
+        deadline.max = inDays ? '3650' : '';
+        ['value', 'unit'].forEach(function (field) {
+          el(term + '-' + field).disabled = !enabled;
+          el(term + '-' + field).required = enabled;
+        });
       });
       [0, 1, 2].forEach(function (i) {
         var key = 'band-' + i;
         ['start', 'end', 'minutes'].forEach(function (field) {
-          el(key + '-' + field).disabled = off || el(key + '-enabled').value !== 'yes';
+          var input = el(key + '-' + field);
+          input.disabled = off || el(key + '-enabled').value !== 'yes';
+          input.required = !input.disabled;
+          input.closest('.field').hidden = input.disabled;
         });
       });
       Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
@@ -8430,14 +8444,14 @@
       }
     }
     var body =
-      (state.v15 ? ('<div class="field"><label for="s-zone">' + esc(t('ui.zone')) + '</label><select id="s-zone">') +
+      (state.v15 ? ('<div class="field"><label for="s-zone">' + esc(t('ui.zone')) + '</label><select id="s-zone" required>') +
         zoneOptions(site.zone_id, t('ui.select.zone')) + '</select></div>' : '') +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('sites.code')) + '<span class="req">*</span></label>' +
-          '<input type="text" id="s-code" placeholder="' + esc(t('sites.codePh')) +
+          '<input type="text" id="s-code" required placeholder="' + esc(t('sites.codePh')) +
           '" value="' + esc(site.code || '') + '"></div>' +
         '<div class="field"><label>' + esc(t('sites.name')) + '<span class="req">*</span></label>' +
-          '<input type="text" id="s-name" value="' + esc(site.name || '') + '"></div>' +
+          '<input type="text" id="s-name" required value="' + esc(site.name || '') + '"></div>' +
       '</div>' +
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('common.country')) + '</label>' +
@@ -8572,7 +8586,36 @@
         }
       });
     document.getElementById('m-save').onclick = async function () {
-      var btn = this; btn.disabled = true;
+      var btn = this;
+      var modal = document.getElementById('s-code').closest('.modal');
+      var timeZone = document.getElementById('plant-timezone');
+      if (timeZone) {
+        timeZone.setCustomValidity('');
+        var zoneName = timeZone.value.trim();
+        if (timeZone.required && zoneName) {
+          try {
+            new Intl.DateTimeFormat('en', { timeZone: zoneName });
+            if (/^[+-]/.test(zoneName)) throw new RangeError();
+          } catch (e) {
+            timeZone.setCustomValidity(t('ui.plant.time.zone') + ': Europe/Rome');
+          }
+        }
+      }
+      ['onsite', 'resolution'].forEach(function (term) {
+        var deadline = document.getElementById('plant-' + term + '-value');
+        if (deadline) {
+          deadline.setCustomValidity(!deadline.disabled && deadline.value !== '' && Number(deadline.value) <= 0
+            ? t('ui.time') + ' > 0' : '');
+        }
+      });
+      var invalid = Array.from(modal.querySelectorAll('input, select')).find(function (field) {
+        return field.willValidate && !field.validity.valid;
+      });
+      if (invalid) {
+        invalid.reportValidity();
+        return;
+      }
+      btn.disabled = true;
       try {
         var code = document.getElementById('s-code').value.trim();
         var name = document.getElementById('s-name').value.trim();
