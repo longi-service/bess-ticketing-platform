@@ -549,6 +549,13 @@
         state.v30 = !taskDependencyProbe.error;
       } catch (e) {}
     }
+    state.v33 = false;
+    if (state.v15) {
+      try {
+        var scheduleProbe = await sb.from('tickets').select('sla_resolution_type', { head: true });
+        state.v33 = !scheduleProbe.error;
+      } catch (e) {}
+    }
     state.v23 = false;
     if (state.v22) {
       try {
@@ -2925,6 +2932,13 @@
       !['resolved', 'closed'].includes(ticket.status) &&
       ((ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)) || L.can('ticket.edit.core', role));
     var isCustomer = role === 'customer';
+    var projectResolution = ((ticketSite || {}).plant_sla || {}).resolution_types || {};
+    var resolutionOptions = Object.fromEntries(Object.entries(resolutionTypes()).filter(function (entry) {
+      return projectResolution[entry[0]];
+    }));
+    var canSetResolution = state.v33 && !isCustomer && !inboxTicket &&
+      !['resolved', 'closed'].includes(ticket.status) && (['admin', 'dispatcher', 'pm'].includes(role) ||
+        (ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)));
 
     /* ----- SLA badges ----- */
     var clocks = L.ticketSla(ticket);
@@ -2974,6 +2988,11 @@
           (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
             (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
+          (state.v33 && Object.keys(resolutionOptions).length ? '<div class="field"><label for="ticket-resolution-type">' +
+            esc(t('plant.resolutionType')) + '</label><select id="ticket-resolution-type"' +
+            (canSetResolution ? '' : ' disabled') + '>' +
+            selectOptions(Object.assign({ '': t('ui.select') }, resolutionOptions), ticket.sla_resolution_type) +
+            '</select></div>' : '') +
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
           (ticket.is_ltsa && ticket.sla_reaction_minutes == null && state.contracts[ticket.site_id]
             ? '<div class="hint" style="margin-top:8px">' + esc(t('ticket.contractReq')) + '： ' +
@@ -3140,6 +3159,21 @@
       '</div></div>';
 
     view.innerHTML = html;
+    var resolutionSelect = document.getElementById('ticket-resolution-type');
+    if (resolutionSelect && canSetResolution) resolutionSelect.onchange = async function () {
+      resolutionSelect.disabled = true;
+      try {
+        var result = await sb.from('tickets').update({ sla_resolution_type: resolutionSelect.value || null })
+          .eq('id', ticket.id).select('id').single();
+        if (result.error) throw result.error;
+        if (view.isConnected) render();
+      } catch (error) {
+        apiError(error);
+        resolutionSelect.value = ticket.sla_resolution_type || '';
+        resolutionSelect.disabled = false;
+      }
+    };
+
     if (state.v15) {
       var elapsed = document.getElementById('first-response-elapsed');
       var updateElapsed = function () {
@@ -6615,6 +6649,14 @@
       rows + '</tbody></table></div></section>';
   }
 
+  function resolutionTypes() {
+    return {
+      diagnostics: t('plant.diagnostics'),
+      intervention: t('plant.intervention'),
+      onsite_repair: t('plant.onsiteRepair')
+    };
+  }
+
   function plantServiceForm(site) {
     var sla = site.plant_sla || {};
     var bands = sla.bands || [];
@@ -6640,6 +6682,40 @@
         selectOptions({ hours: t('ui.hours'), working_days: t('ui.working.days'), calendar_days: t('ui.calendar.days') }, term.unit) +
         '</select></div></div>';
     }
+    function bandFields(group, rules, label) {
+      return [0, 1, 2].map(function (i) {
+        var band = rules[i] || {};
+        var prefix = 'plant-' + group + '-' + i;
+        return '<div class="plant-band-row"><div class="field">' +
+          booleanField(prefix + '-enabled', label + ' ' + (i + 1), (rules.length ? !!band.enabled : group === 'band' && i === 0)) +
+          '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
+          '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
+          ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
+          '"></div><div class="field">' + numberField(prefix + (state.v33 ? '-hours' : '-minutes'), state.v33 ? t('ui.hours') : t('ui.response.minutes'),
+            state.v33 && band.minutes != null ? band.minutes / 60 : band.minutes, state.v33 ? 'any' : '1', state.v33 ? 0 : 1) + '</div></div>';
+      }).join('');
+    }
+    function workingTimeField(key, label, value) {
+      return '<div class="field"><label for="plant-' + key + '">' + esc(label) +
+        '</label><input id="plant-' + key + '" type="time" value="' + esc(value) + '"></div>';
+    }
+    function resolutionFields() {
+      var schedule = sla.working_schedule || {};
+      return '<h4>' + esc(t('plant.workingSchedule')) + '</h4><div class="form-row">' +
+        workingTimeField('work-start', t('ui.from'), schedule.start || '08:30') +
+        workingTimeField('work-end', t('ui.to'), schedule.end || '17:30') + '</div>' +
+        '<h4>' + esc(t('ui.resolution.time')) + '</h4>' +
+        Object.entries(resolutionTypes()).map(function (entry) {
+          var key = 'plant-res-' + entry[0];
+          var selected = (sla.resolution_types || {})[entry[0]] || {};
+          return '<div class="form-row"><div class="field">' +
+            numberField(key + '-value', esc(entry[1]), selected.value, 'any', 0) +
+            '</div><div class="field"><label for="' + key + '-unit">' + esc(t('ui.unit')) +
+            '</label><select id="' + key + '-unit">' + selectOptions({
+              working_hours: t('plant.workingHours'), working_days: t('ui.working.days')
+            }, selected.unit) + '</select></div></div>';
+        }).join('');
+    }
     var familyKeys = Object.keys(COMPONENT_FAMILIES);
     return ('<h3>' + esc(t('ui.support.and.sla')) + '</h3><div class="field"><label for="plant-support">' + esc(t('ui.support.category')) + '</label>') +
       '<select id="plant-support" required>' +
@@ -6653,16 +6729,12 @@
       ('</select></div></div><div class="field"><label for="plant-timezone">' + esc(t('ui.plant.time.zone')) + '</label>') +
       '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || (String(site.country).toUpperCase() === 'IT' ? 'Europe/Rome' : '')) + '"></div>' +
       '<p class="muted">' + esc(t('plant.bandHelp')) + '</p>' +
-      [0, 1, 2].map(function (i) {
-        var band = bands[i] || {};
-        var prefix = 'plant-band-' + i;
-        return '<div class="plant-band-row"><div class="field">' +
-          booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), (bands.length ? !!band.enabled : i === 0)) +
-          '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
-          '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
-          ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
-          '"></div><div class="field">' + numberField(prefix + '-minutes', t('ui.response.minutes'), band.minutes, '1', 1) + '</div></div>';
-      }).join('') + termFields('onsite', t('ui.boot.on.site')) + termFields('resolution', t('ui.resolution.time')) +
+      bandFields('band', bands, t('ui.response.band')) +
+      (state.v33 ? '<h4>' + esc(t('ui.boot.on.site')) + '</h4>' +
+        bandFields('onsite-band', sla.onsite_bands || (sla.onsite && sla.onsite.enabled && sla.onsite.unit === 'hours'
+          ? [{ enabled: true, start: '00:00', end: '00:00', minutes: Math.round(sla.onsite.value * 60) }] : []),
+          t('plant.onsiteBand')) + resolutionFields() :
+        termFields('onsite', t('ui.boot.on.site')) + termFields('resolution', t('ui.resolution.time'))) +
       ('</div><h3>' + esc(t('ui.service.level')) + '</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">' + esc(t('ui.service')) + '</th>') +
       familyKeys.map(function (family) {
         return '<th scope="col"><label for="plant-family-' + family + '">' + COMPONENT_FAMILIES[family] +
@@ -6690,7 +6762,7 @@
       el('timezone').required = !off;
       el('pct').disabled = off || el('availability').value !== 'yes';
       el('pct').required = !el('pct').disabled;
-      ['onsite', 'resolution'].forEach(function (term) {
+      (state.v33 ? [] : ['onsite', 'resolution']).forEach(function (term) {
         var enabled = !off && el(term + '-enabled').value === 'yes';
         el(term + '-enabled').required = !off;
         var deadline = el(term + '-value');
@@ -6703,13 +6775,20 @@
           el(term + '-' + field).required = enabled;
         });
       });
-      [0, 1, 2].forEach(function (i) {
-        var key = 'band-' + i;
-        ['start', 'end', 'minutes'].forEach(function (field) {
+      if (state.v33) {
+        el('work-start').required = !off;
+        el('work-end').required = !off;
+      }
+      var bands = state.v33 ? ['band', 'onsite-band'] : ['band'];
+      bands.forEach(function (group) {
+        [0, 1, 2].forEach(function (i) {
+          var key = group + '-' + i;
+          ['start', 'end', state.v33 ? 'hours' : 'minutes'].forEach(function (field) {
           var input = el(key + '-' + field);
           input.disabled = off || el(key + '-enabled').value !== 'yes';
           input.required = !input.disabled;
-          input.closest('.field').hidden = input.disabled;
+            input.closest('.field').hidden = input.disabled;
+          });
         });
       });
       Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
@@ -6753,13 +6832,22 @@
     refreshCopyButtons();
   }
 
-  function readPlantService() {
+  function readPlantService(site) {
     var el = function (id) { return document.getElementById('plant-' + id); };
     var value = function (id) { return el(id).value; };
     function term(key) {
       var enabled = value(key + '-enabled');
       if (!enabled) throw new Error(t('ui.specify.whether') + ' ' + key + ' ' + t('ui.is.in.the.contract'));
       return { enabled: enabled === 'yes', value: enabled === 'yes' ? Number(value(key + '-value')) : 0, unit: value(key + '-unit') };
+    }
+    function readBands(group) {
+      return [0, 1, 2].map(function (i) {
+        var key = group + '-' + i;
+        return {
+          enabled: value(key + '-enabled') === 'yes', start: value(key + '-start'),
+          end: value(key + '-end'), minutes: state.v33 ? Math.round(Number(value(key + '-hours')) * 60) : Number(value(key + '-minutes'))
+        };
+      });
     }
     var type = value('support');
     if (!type) throw new Error(t('ui.select.a.support.category'));
@@ -6779,24 +6867,39 @@
         availability_pct: value('availability') === 'yes' ? Number(value('pct')) : 0,
         timezone: value('timezone').trim(),
         response_policy: 'bands',
-        onsite: term('onsite'),
-        resolution: term('resolution'),
-        bands: [0, 1, 2].map(function (i) {
-          var key = 'band-' + i;
-          return {
-            enabled: value(key + '-enabled') === 'yes', start: value(key + '-start'),
-            end: value(key + '-end'), minutes: Number(value(key + '-minutes'))
-          };
-        })
+        onsite: state.v33 ? (site.plant_sla || {}).onsite || { enabled: false } : term('onsite'),
+        resolution: state.v33 ? (site.plant_sla || {}).resolution || { enabled: false } : term('resolution'),
+        bands: readBands('band')
       };
     }
-    if (sla) {
-      var enabled = sla.bands.filter(function (band) { return band.enabled; });
-      if (!enabled.length) throw new Error(t('plant.bandRequired'));
+    if (sla && state.v33) {
+      var start = value('work-start');
+      var end = value('work-end');
+      if (!start || !end || start >= end) throw new Error(t('plant.workingScheduleInvalid'));
+      sla.working_schedule = { start: start, end: end };
+      sla.resolution_types = {};
+      Object.keys(resolutionTypes()).forEach(function (key) {
+        var input = el('res-' + key + '-value');
+        if (input.value === '') return;
+        var amount = Number(input.value);
+        var unit = value('res-' + key + '-unit');
+        if (!(amount > 0) || amount > 3650 || (unit === 'working_days' && !Number.isInteger(amount))) {
+          input.focus();
+          throw new Error(resolutionTypes()[key] + ': ' + t('plant.resolutionInvalid'));
+        }
+        sla.resolution_types[key] = { value: amount, unit: unit };
+      });
+      var onsiteBands = readBands('onsite-band');
+      if (onsiteBands.some(function (band) { return band.enabled; }) || (site.plant_sla || {}).onsite_bands ||
+        !sla.onsite.enabled || sla.onsite.unit === 'hours') sla.onsite_bands = onsiteBands;
+    }
+    if (sla && !sla.bands.some(function (band) { return band.enabled; })) throw new Error(t('plant.bandRequired'));
+    (sla ? [sla.bands, sla.onsite_bands || []] : []).forEach(function (bands) {
+      var enabled = bands.filter(function (band) { return band.enabled; });
       var occupied = new Set();
       enabled.forEach(function (band) {
         if (!band.start || !band.end || (band.start === band.end && band.start !== '00:00') ||
-            !Number.isInteger(band.minutes) || band.minutes <= 0) throw new Error(t('plant.bandInvalid'));
+            !Number.isInteger(band.minutes) || band.minutes <= 0 || band.minutes > 2147483647) throw new Error(t(state.v33 ? 'plant.bandHoursInvalid' : 'plant.bandInvalid'));
         var start = Number(band.start.slice(0, 2)) * 60 + Number(band.start.slice(3));
         var end = Number(band.end.slice(0, 2)) * 60 + Number(band.end.slice(3));
         var duration = ((end - start + 1440) % 1440) || 1440;
@@ -6806,7 +6909,7 @@
           occupied.add(minute);
         }
       });
-    }
+    });
     return { support_type: type, plant_sla: sla, service_scope: serviceScope };
   }
 
@@ -8573,7 +8676,12 @@
     var modal = document.getElementById('s-code').closest('.modal');
     var serviceInputs = Array.from(modal.querySelectorAll('input[id^="plant-"], select[id^="plant-"]'));
     serviceInputs.forEach(function (input) {
-      var value = (site.service_draft || {})[input.id];
+      var draft = site.service_draft || {};
+      var value = draft[input.id];
+      if (value == null && /^plant-band-\d-hours$/.test(input.id)) {
+        var previousMinutes = draft[input.id.replace(/-hours$/, '-minutes')];
+        if (previousMinutes) value = String(Number(previousMinutes) / 60);
+      }
       if (input.type === 'checkbox' && typeof value === 'boolean') input.checked = value;
       if (input.type !== 'checkbox' && typeof value === 'string') input.value = value;
     });
@@ -8702,7 +8810,7 @@
             fields.zone_id = document.getElementById('s-zone').value || null;
             if (!fields.zone_id) throw new Error(t('ui.select.a.zone.for.this.project'));
             fields.parent_site_id = null;
-            Object.assign(fields, readPlantService());
+            Object.assign(fields, readPlantService(site));
             if (canSaveDraft) fields.service_draft = null;
           }
           if (state.v19) {
