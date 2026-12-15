@@ -2970,9 +2970,6 @@
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
           (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
             (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
-          (state.v15 && ticket.sla_reaction_minutes > 0 && ticket.taken_in_charge_at
-            ? ('<p>' + esc(t('ui.reaction.due')) + ' ') + esc(fmtDate(new Date(Date.parse(ticket.taken_in_charge_at) +
-              ticket.sla_reaction_minutes * 60000))) + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
           (ticket.is_ltsa && ticket.sla_reaction_minutes == null && state.contracts[ticket.site_id]
@@ -6578,6 +6575,10 @@
 
   function plantServiceForm(site) {
     var sla = site.plant_sla || {};
+    var bands = sla.bands || [];
+    if (!bands.some(function (band) { return band.enabled; }) && sla.response_minutes > 0) {
+      bands = [{ enabled: true, start: '00:00', end: '00:00', minutes: sla.response_minutes }];
+    }
     var scope = site.service_scope || {};
     var yesNo = { '': t('ui.select'), yes: t('ui.yes'), no: t('ui.no') };
     function booleanField(id, label, value) {
@@ -6609,15 +6610,12 @@
       selectOptions({ '': t('ui.select'), 96: '96%', 97: '97%', 98: '98%', 99: '99%' }, String(sla.availability_pct || '')) +
       ('</select></div></div><div class="field"><label for="plant-timezone">' + esc(t('ui.plant.time.zone')) + '</label>') +
       '<input id="plant-timezone" placeholder="Europe/Rome" value="' + esc(sla.timezone || '') + '"></div>' +
-      '<div class="form-row"><div class="field">' +
-      numberField('plant-response', t('ui.first.response.minutes'), sla.response_minutes, '1') +
-      '</div><div class="field">' + numberField('plant-reaction', t('ui.reaction.after.taking.charge.minutes'), sla.reaction_minutes, '1') +
-      '</div></div>' +
+      '<p class="muted">' + esc(t('plant.bandHelp')) + '</p>' +
       [0, 1, 2].map(function (i) {
-        var band = (sla.bands || [])[i] || {};
+        var band = bands[i] || {};
         var prefix = 'plant-band-' + i;
         return '<div class="form-row"><div class="field">' +
-          booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), !!band.enabled) +
+          booleanField(prefix + '-enabled', t('ui.response.band') + ' ' + (i + 1), (bands.length ? !!band.enabled : i === 0)) +
           '</div><div class="field"><label for="' + prefix + ('-start">' + esc(t('ui.from')) + '</label><input type="time" id="') + prefix +
           '-start" value="' + esc(band.start || '') + '"></div><div class="field"><label for="' + prefix +
           ('-end">' + esc(t('ui.to')) + '</label><input type="time" id="') + prefix + '-end" value="' + esc(band.end || '') +
@@ -6626,11 +6624,14 @@
       ('</div><h3>' + esc(t('ui.service.level')) + '</h3><div class="table-wrap"><table class="table plant-service-matrix"><thead><tr><th scope="col">' + esc(t('ui.service')) + '</th>') +
       familyKeys.map(function (family) {
         return '<th scope="col"><label for="plant-family-' + family + '">' + COMPONENT_FAMILIES[family] +
-          (' ' + esc(t('ui.supplied')) + '</label><br><input type="checkbox" id="plant-family-') + family + '"' + (scope[family] ? ' checked' : '') + '></th>';
+          (' ' + esc(t('ui.supplied')) + '</label><br><input type="checkbox" id="plant-family-') + family + '"' + (scope[family] ? ' checked' : '') + '>' +
+          (family !== 'bess' ? '<br><button type="button" class="btn btn-sm" data-copy-bess="' + family + '">' +
+            esc(t('plant.copyBess')) + '</button>' : '') + '</th>';
       }).join('') + '</tr></thead><tbody>' + Object.keys(PLANT_SERVICES).map(function (service) {
         return '<tr><th scope="row">' + PLANT_SERVICES[service] + '</th>' + familyKeys.map(function (family) {
           var choices = { no: t('ui.no'), yes: t('ui.yes'), na: t('ui.n.a.not.applicable'), outside: t('ui.n.a.outside.scope') };
           if (service === 'remote') choices = { yes: t('ui.yes.mandatory'), outside: t('ui.n.a.outside.scope') };
+          if (family === 'pcs' && service === 'performance') choices.rte_only = t('plant.rteOnly');
           if (service === 'strategic') choices.quote = t('ui.mandatory.to.be.quoted');
           if (service === 'extended') choices.included = t('ui.included.availability');
           return '<td><select id="plant-service-' + family + '-' + service + '" aria-label="' +
@@ -6673,10 +6674,31 @@
         });
       });
     }
+    var copyButtons = Array.from(document.querySelectorAll('[data-copy-bess]'));
+    function refreshCopyButtons() {
+      copyButtons.forEach(function (button) {
+        button.disabled = !el('family-bess').checked || !el('family-' + button.dataset.copyBess).checked;
+      });
+    }
+    copyButtons.forEach(function (button) {
+      button.onclick = function () {
+        Object.keys(PLANT_SERVICES).forEach(function (service) {
+          var source = el('service-bess-' + service);
+          var target = el('service-' + button.dataset.copyBess + '-' + service);
+          if (!target.disabled && Array.from(target.options).some(function (option) {
+            return option.value === source.value;
+          })) target.value = source.value;
+        });
+        refresh();
+      };
+    });
     el('terms').onchange = refresh;
     el('support').onchange = refresh;
-    Object.keys(COMPONENT_FAMILIES).forEach(function (family) { el('family-' + family).onchange = refresh; });
+    Object.keys(COMPONENT_FAMILIES).forEach(function (family) {
+      el('family-' + family).onchange = function () { refresh(); refreshCopyButtons(); };
+    });
     refresh();
+    refreshCopyButtons();
   }
 
   function readPlantService() {
@@ -6704,8 +6726,7 @@
         availability: value('availability') === 'yes',
         availability_pct: value('availability') === 'yes' ? Number(value('pct')) : 0,
         timezone: value('timezone').trim(),
-        response_minutes: Number(value('response')),
-        reaction_minutes: Number(value('reaction')),
+        response_policy: 'bands',
         onsite: term('onsite'),
         resolution: term('resolution'),
         bands: [0, 1, 2].map(function (i) {
@@ -6716,6 +6737,23 @@
           };
         })
       };
+    }
+    if (sla) {
+      var enabled = sla.bands.filter(function (band) { return band.enabled; });
+      if (!enabled.length) throw new Error(t('plant.bandRequired'));
+      var occupied = new Set();
+      enabled.forEach(function (band) {
+        if (!band.start || !band.end || (band.start === band.end && band.start !== '00:00') ||
+            !Number.isInteger(band.minutes) || band.minutes <= 0) throw new Error(t('plant.bandInvalid'));
+        var start = Number(band.start.slice(0, 2)) * 60 + Number(band.start.slice(3));
+        var end = Number(band.end.slice(0, 2)) * 60 + Number(band.end.slice(3));
+        var duration = ((end - start + 1440) % 1440) || 1440;
+        for (var offset = 0; offset < duration; offset++) {
+          var minute = (start + offset) % 1440;
+          if (occupied.has(minute)) throw new Error(t('plant.bandOverlap'));
+          occupied.add(minute);
+        }
+      });
     }
     return { support_type: type, plant_sla: sla, service_scope: serviceScope };
   }

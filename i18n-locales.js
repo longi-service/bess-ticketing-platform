@@ -389,7 +389,13 @@
     "task.blocked": "Blocked",
     "task.depends": "Depends on",
     "task.dependency": "Set prerequisite",
-    "task.treeCount": "Open tasks in this ticket tree: {count}"
+    "task.treeCount": "Open tasks in this ticket tree: {count}",
+    "plant.copyBess": "Copy from BESS / DC",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Set the start, end and response time for each enabled band. Outside those bands there is no response deadline. Use 00:00–00:00 for 24 hours.",
+    "plant.bandRequired": "Enable at least one response time band.",
+    "plant.bandInvalid": "Enter valid times and a positive number of response minutes.",
+    "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
     "ui.warehouses": "Magazzini",
@@ -1838,7 +1844,13 @@
     "task.blocked": "Bloccata",
     "task.depends": "Dipende da",
     "task.dependency": "Imposta dipendenza",
-    "task.treeCount": "Task aperti nell’albero: {count}"
+    "task.treeCount": "Task aperti nell’albero: {count}",
+    "plant.copyBess": "Copia da BESS / DC",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Imposta inizio, fine e minuti di risposta per ogni fascia attiva. Fuori fascia non c’è una scadenza per la risposta. Usa 00:00–00:00 per coprire 24 ore.",
+    "plant.bandRequired": "Attiva almeno una fascia di risposta.",
+    "plant.bandInvalid": "Inserisci orari validi e un numero positivo di minuti per rispondere.",
+    "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
     "ui.warehouses": "Entrepôts",
@@ -3286,7 +3298,13 @@
     "task.blocked": "Bloquée",
     "task.depends": "Dépend de",
     "task.dependency": "Définir un préalable",
-    "task.treeCount": "Tâches ouvertes dans l’arborescence : {count}"
+    "task.treeCount": "Tâches ouvertes dans l’arborescence : {count}",
+    "plant.copyBess": "Copier depuis BESS / DC",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Indiquez le début, la fin et le délai de réponse de chaque plage active. Hors plage, aucun délai ne s’applique. Utilisez 00:00–00:00 pour couvrir 24 heures.",
+    "plant.bandRequired": "Activez au moins une plage de réponse.",
+    "plant.bandInvalid": "Saisissez des horaires valides et un délai de réponse positif.",
+    "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
     "ui.warehouses": "Lagerhäuser",
@@ -4735,7 +4753,13 @@
     "task.blocked": "Blockiert",
     "task.depends": "Hängt ab von",
     "task.dependency": "Voraussetzung festlegen",
-    "task.treeCount": "Offene Aufgaben in diesem Ticketbaum: {count}"
+    "task.treeCount": "Offene Aufgaben in diesem Ticketbaum: {count}",
+    "plant.copyBess": "Von BESS / DC kopieren",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Legen Sie Beginn, Ende und Antwortzeit je aktivem Zeitfenster fest. Außerhalb gilt keine Antwortfrist. 00:00–00:00 deckt 24 Stunden ab.",
+    "plant.bandRequired": "Aktivieren Sie mindestens ein Antwortzeitfenster.",
+    "plant.bandInvalid": "Geben Sie gültige Zeiten und eine positive Anzahl Antwortminuten ein.",
+    "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
     "ui.warehouses": "Almacenes",
@@ -6184,7 +6208,13 @@
     "task.blocked": "Bloqueada",
     "task.depends": "Depende de",
     "task.dependency": "Definir requisito",
-    "task.treeCount": "Tareas abiertas en el árbol: {count}"
+    "task.treeCount": "Tareas abiertas en el árbol: {count}",
+    "plant.copyBess": "Copiar de BESS / DC",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Indica el inicio, el fin y el plazo de respuesta de cada franja activa. Fuera de ellas no hay plazo. Usa 00:00–00:00 para cubrir 24 horas.",
+    "plant.bandRequired": "Activa al menos una franja de respuesta.",
+    "plant.bandInvalid": "Introduce horarios válidos y un número positivo de minutos.",
+    "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
     "ui.warehouses": "Armazéns",
@@ -7633,7 +7663,13 @@
     "task.blocked": "Bloqueada",
     "task.depends": "Depende de",
     "task.dependency": "Definir pré-requisito",
-    "task.treeCount": "Tarefas abertas nesta árvore: {count}"
+    "task.treeCount": "Tarefas abertas nesta árvore: {count}",
+    "plant.copyBess": "Copiar de BESS / DC",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "Indique o início, o fim e o prazo de resposta de cada faixa ativa. Fora das faixas não há prazo. Use 00:00–00:00 para cobrir 24 horas.",
+    "plant.bandRequired": "Ative pelo menos uma faixa de resposta.",
+    "plant.bandInvalid": "Indique horários válidos e um número positivo de minutos.",
+    "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
     "ui.warehouses": "仓库",
@@ -8109,7 +8145,13 @@
     "task.blocked": "受阻",
     "task.depends": "依赖",
     "task.dependency": "设置前置任务",
-    "task.treeCount": "此工单树中的待办任务：{count}"
+    "task.treeCount": "此工单树中的待办任务：{count}",
+    "plant.copyBess": "从 BESS / DC 复制",
+    "plant.rteOnly": "Yes Only RTE",
+    "plant.bandHelp": "为每个启用时段设定开始时间、结束时间和回复时限。时段外没有回复时限。00:00–00:00 表示全天。",
+    "plant.bandRequired": "请至少启用一个回复时段。",
+    "plant.bandInvalid": "请输入有效的时间和正数分钟数。",
+    "plant.bandOverlap": "回复时段不能重叠。"
   }
 };
   Object.keys(catalogs).forEach(function (language) {
