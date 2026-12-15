@@ -5066,30 +5066,18 @@
 
   /* --------------------------- user management -------------------------- */
   function viewContracts(view) {
-    var canEdit = L.can('contract.manage', state.profile.role);
     var sites = state.sites.filter(function (site) {
-      return !site.is_inbox && (site.support_type === 'ltsa' || state.contracts[site.id]);
+      return !site.is_inbox && (!site.support_type || site.support_type === 'ltsa') &&
+        L.isContractActive(state.contracts[site.id]);
     });
-    view.innerHTML = ('<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1>') +
-      (canEdit && state.v15 ? ('<button class="btn btn-primary" id="new-ltsa-project">' + esc(t('ui.new.ltsa.project')) + '</button>') : '') + '</div>' +
+    view.innerHTML = '<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1></div>' +
       (sites.map(function (site) {
-        var c = state.contracts[site.id];
-        var details = c ? [c.contract_reference, c.contract_counterparty, c.valid_from, c.valid_to, c.coverage].filter(Boolean).join(' · ') : t('ui.contract.terms.pending');
-        return '<section class="card"><h2><a href="#/site/' + site.id + '">' + esc(site.name) +
-          '</a></h2><p>' + esc(details || t('ui.contract.registered')) + '</p>' +
-          (canEdit ? '<button class="btn" data-contract="' + site.id + '">' +
-            (c ? t('ui.edit.terms') : t('ui.set.up.contract')) + '</button>' : '') + '</section>';
-      }).join('') || ('<div class="empty">' + esc(t('ui.create.an.ltsa.plant.under.projects.to.set.up.its.contract.here')) + '</div>'));
-    var newProject = document.getElementById('new-ltsa-project');
-    if (newProject) newProject.onclick = function () {
-      openSiteModal({ support_type: 'ltsa' }, function () { viewContracts(view); }, true);
-    };
-    view.querySelectorAll('[data-contract]').forEach(function (b) {
-      b.onclick = function () {
-        var site = sites.find(function (s) { return s.id === b.dataset.contract; });
-        openContractModal(site, state.contracts[site.id], function () { viewContracts(view); });
-      };
-    });
+        var contract = state.contracts[site.id];
+        var details = [contract.contract_reference, contract.contract_counterparty,
+          contract.valid_from, contract.valid_to, contract.coverage].filter(Boolean).join(' · ');
+        return '<section class="card"><h2><a href="#/site/' + esc(site.id) + '">' + esc(site.name) +
+          '</a></h2>' + contractBadgeFor(contract) + (details ? '<p>' + esc(details) + '</p>' : '') + '</section>';
+      }).join('') || '<div class="empty">' + esc(t('plant.noActiveContracts')) + '</div>');
   }
 
   async function openOperationsAssignments(user) {
@@ -8544,8 +8532,11 @@
     };
   }
 
-  function openSiteModal(site, done, onlyLtsa) {
+  function openSiteModal(site, done) {
     site = site || {};
+    var savedSiteId = site.id;
+    var contract = state.contracts[site.id] || null;
+    var canManageContract = L.can('contract.manage', state.profile.role);
     var canSaveDraft = state.v15 && state.sites.some(function (project) {
       return Object.prototype.hasOwnProperty.call(project, 'service_draft');
     });
@@ -8667,6 +8658,12 @@
       }
     }
     if (state.v15) body += plantServiceForm(site);
+    if (canManageContract) {
+      body += '<fieldset id="project-contract-fields" class="field"><legend>' +
+        esc(t('sites.contractInfo')) + '</legend>' + projectContractFields(contract || {}) +
+        (contract ? '<button type="button" class="btn btn-sm btn-danger" id="project-contract-delete">' +
+          esc(t('sites.contractDelete')) + '</button>' : '') + '</fieldset>';
+    }
     var close = openModal(site.id ? t('sites.edit') : t('sites.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       (state.v15 && (site.id || canSaveDraft)
@@ -8686,7 +8683,22 @@
       if (input.type !== 'checkbox' && typeof value === 'string') input.value = value;
     });
     if (state.v15) bindPlantServiceForm();
-    if (onlyLtsa) document.getElementById('plant-support').disabled = true;
+    var contractFields = document.getElementById('project-contract-fields');
+    var contractChanged = false;
+    var support = document.getElementById('plant-support');
+    function showContractFields() {
+      if (!contractFields) return;
+      var visible = !support || support.value === 'ltsa';
+      contractFields.hidden = !visible;
+      contractFields.disabled = !visible;
+    }
+    if (support) support.addEventListener('change', showContractFields);
+    showContractFields();
+    if (contractFields) contractFields.addEventListener('change', function () { contractChanged = true; });
+    var removeContract = document.getElementById('project-contract-delete');
+    if (removeContract) removeContract.onclick = function () {
+      deleteContract(site, function () { close(); done(); });
+    };
     document.getElementById('m-cancel').onclick = close;
     /* v8 (#12): quick-create a customer from the site form. */
     var custNewBtn = document.getElementById('s-customer-new');
@@ -8825,13 +8837,25 @@
           }
         }
         if (fields.country) fields.country = fields.country.toUpperCase();
-        var r = site.id
-          ? await sb.from('sites').update(fields).eq('id', site.id).select('id').single()
-          : await sb.from('sites').insert(fields);
+        var saveContract = !inProgress && contractChanged && contractFields && !contractFields.disabled;
+        var validFrom = saveContract && document.getElementById('c-from');
+        var validTo = saveContract && document.getElementById('c-to');
+        if (validFrom && validFrom.value && validTo.value && validTo.value < validFrom.value) {
+          validTo.focus();
+          throw new Error(t('plant.contractDatesInvalid'));
+        }
+        var siteWrite = savedSiteId ? sb.from('sites').update(fields).eq('id', savedSiteId)
+          : sb.from('sites').insert(fields);
+        var r = await siteWrite.select('id').single();
         if (r.error) throw r.error;
+        savedSiteId = r.data.id;
+        if (saveContract) {
+          contract = await saveProjectContract(savedSiteId, contract || {});
+          if (!state.v15) await recomputeContractTickets(savedSiteId, contract);
+        }
         toast(t('sites.saved'), 'ok');
         await loadReferenceData();
-        if (!inProgress || canSaveDraft) { close(); done(); }
+        if (!inProgress || (canSaveDraft && !contractChanged)) { close(); done(); }
       } catch (e) { apiError(e); }
       finally {
         finalSave.disabled = false;
@@ -11214,14 +11238,14 @@
           esc(contract.phone_enabled ? t('common.yes') : t('common.no')) + '</dd>' +
         '<dt>' + esc(t('contract.onsiteEnabled')) + '</dt><dd>' +
           esc(contract.onsite_enabled ? t('common.yes') : t('common.no')) + '</dd>' +
-        '<dt>' + esc(t('contract.responseHours')) + '</dt><dd>' +
+        (site.support_type ? '' : '<dt>' + esc(t('contract.responseHours')) + '</dt><dd>' +
           esc(contract.response_hours == null ? '—' : contract.response_hours) + '</dd>' +
         '<dt>' + esc(t('contract.onsiteHours')) + '</dt><dd>' +
           esc(contract.onsite_hours == null ? '—' : contract.onsite_hours) + '</dd>' +
         '<dt>' + esc(t('contract.resolveHours')) + '</dt><dd>' +
           esc(contract.resolve_hours == null ? '—' : contract.resolve_hours) + '</dd>' +
         '<dt>' + esc(t('contract.availability')) + '</dt><dd>' +
-          esc(contract.availability_pct == null ? '—' : contract.availability_pct + '%') + '</dd>' +
+          esc(contract.availability_pct == null ? '—' : contract.availability_pct + '%') + '</dd>') +
         '<dt>' + esc(t('contract.coverage')) + '</dt><dd>' + esc(contract.coverage || '—') + '</dd>' +
         '<dt>' + esc(t('contract.validFrom')) + ' – ' + esc(t('contract.validTo')) + '</dt><dd>' +
           esc(contract.valid_from || '—') + ' – ' + esc(contract.valid_to || '—') + '</dd>' +
@@ -11232,12 +11256,6 @@
       : '<div class="empty">' + esc(t('sites.contract.none')) + '</div>';
     var ccard =
       '<div class="card"><h2>' + esc(t('sites.contractInfo')) + '</h2>' + csum + contractOpenTicketsTable() +
-      (canContract ? '<div class="form-actions">' +
-        '<button class="btn btn-sm btn-primary" id="contract-edit">' +
-          esc(contract ? t('sites.contractEdit') : t('sites.contractNew')) + '</button>' +
-        (contract ? ' <button class="btn btn-sm btn-danger" id="contract-del">' +
-          esc(t('sites.contractDelete')) + '</button>' : '') +
-        '</div>' : '') +
       '</div>';
 
     /* v3 I4: this site's open tickets with the 3 SLA clock badges, reusing
@@ -11629,12 +11647,7 @@
             } catch (e) { apiError(e); }
           };
         });
-      var ceBtn = document.getElementById('contract-edit');
-      if (ceBtn) ceBtn.onclick = function () {
-        openContractModal(site, contract, function () { render(); });
-      };
-      var cdel = document.getElementById('contract-del');
-      if (cdel) cdel.onclick = function () { deleteContract(site, function () { render(); }); };
+
     }
     view.querySelectorAll('[data-site-warehouse-copy]').forEach(function (button) {
       button.onclick = function () {
@@ -11708,8 +11721,7 @@
     }
   }
 
-  function openContractModal(site, contract, done) {
-    contract = contract || {};
+  function projectContractFields(contract) {
     function num(id, v, label) {
       return '<div class="field"><label>' + esc(label) + '</label>' +
         '<input type="number" id="' + id + '" min="0" step="any" value="' +
@@ -11719,8 +11731,7 @@
       return '<div class="field"><label>' + esc(label) + '</label>' +
         '<input type="' + (date ? 'date' : 'text') + '" id="' + id + '" value="' + esc(v || '') + '"></div>';
     }
-    var body =
-      (state.v24 ? txt('c-ref', contract.contract_reference, t('ui.contract.reference')) +
+    return (state.v24 ? txt('c-ref', contract.contract_reference, t('ui.contract.reference')) +
         txt('c-party', contract.contract_counterparty, t('ui.contracting.customer')) : '') +
       '<div class="form-row">' +
         '<div class="field"><label><input type="checkbox" id="c-phone"' +
@@ -11745,15 +11756,14 @@
               esc(nm + (c.company ? ' (' + c.company + ')' : '')) + '</label>';
           }).join('') + '</div></div>'
         : '') +
-      (site.support_type ? ('<p class="muted">' + esc(t('ui.ticket.deadlines.use.the.sla.settings.configured.on.the.project')) + '</p>') : '') +
-      '<div class="form-row">' +
+      (!state.v15 ? ('<div class="form-row">' +
         num('c-resp', contract.response_hours, t('contract.responseHours')) +
         num('c-onsite-h', contract.onsite_hours, t('contract.onsiteHours')) +
       '</div>' +
       '<div class="form-row">' +
         num('c-resolve', contract.resolve_hours, t('contract.resolveHours')) +
         num('c-avail', contract.availability_pct, t('contract.availability')) +
-      '</div>' +
+      '</div>') : '') +
       '<div class="form-row">' +
         txt('c-from', contract.valid_from, t('contract.validFrom'), true) +
         txt('c-to', contract.valid_to, t('contract.validTo'), true) +
@@ -11762,62 +11772,61 @@
       txt('c-pen-r', contract.penalty_response, t('contract.penaltyResponse')) +
       txt('c-pen-o', contract.penalty_onsite, t('contract.penaltyOnsite')) +
       txt('c-pen-s', contract.penalty_resolve, t('contract.penaltyResolve'));
-    var close = openModal(t('sites.contractInfo') + ' — ' + site.code, body,
-      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>', true);
-    document.getElementById('m-cancel').onclick = close;
-    document.getElementById('m-save').onclick = async function () {
-      var btn = this; btn.disabled = true;
-      try {
-        function nv(id) {
-          var v = document.getElementById(id).value.trim();
-          return v === '' ? null : Number(v);
-        }
-        function tv(id) {
-          var v = document.getElementById(id).value.trim();
-          return v || null;
-        }
-        var row = {
-          site_id: site.id,
-          phone_enabled: document.getElementById('c-phone').checked,
-          onsite_enabled: document.getElementById('c-onsite').checked,
-          support_24_7: document.getElementById('c-247').checked,
-          response_hours: nv('c-resp'),
-          onsite_hours: nv('c-onsite-h'),
-          resolve_hours: nv('c-resolve'),
-          penalty_response: tv('c-pen-r'),
-          penalty_onsite: tv('c-pen-o'),
-          penalty_resolve: tv('c-pen-s'),
-          availability_pct: nv('c-avail'),
-          coverage: tv('c-coverage'),
-          valid_from: tv('c-from'),
-          valid_to: tv('c-to')
-        };
-        if (state.v24) {
-          row.contract_reference = tv('c-ref');
-          row.contract_counterparty = tv('c-party');
-        }
-        var r = await sb.from('ltsa_contracts').upsert(row, { onConflict: 'site_id' });
-        if (r.error) throw r.error;
-        var re = await sb.from('ltsa_contracts').select('*').eq('site_id', site.id).single();
-        var saved = re.error ? row : re.data;
-        state.contracts[site.id] = saved;
-        await recomputeContractTickets(site.id, saved);
-        /* v6: sync contract <-> contact links (multi contacts per contract). */
-        if (state.v6 && saved.id) {
-          var selC = Array.prototype.map.call(
-            document.querySelectorAll('.cc-contact:checked'), function (el) { return el.value; });
-          await sb.from('ltsa_contract_contacts').delete().eq('contract_id', saved.id);
-          if (selC.length) {
-            var lr = await sb.from('ltsa_contract_contacts').insert(
-              selC.map(function (cid) { return { contract_id: saved.id, contact_id: cid }; }));
-            if (lr.error) throw lr.error;
-          }
-          state.contractContacts[saved.id] = selC;
-        }
-        close(); toast(t('sites.contractSaved'), 'ok'); done();
-      } catch (e) { apiError(e); btn.disabled = false; }
+  }
+
+  async function saveProjectContract(siteId, contract) {
+    function nv(id) {
+      var v = document.getElementById(id).value.trim();
+      return v === '' ? null : Number(v);
+    }
+    function tv(id) {
+      var v = document.getElementById(id).value.trim();
+      return v || null;
+    }
+    var row = {
+      site_id: siteId,
+      phone_enabled: document.getElementById('c-phone').checked,
+      onsite_enabled: document.getElementById('c-onsite').checked,
+      support_24_7: document.getElementById('c-247').checked,
+      response_hours: state.v15 ? (contract.response_hours ?? null) : nv('c-resp'),
+      onsite_hours: state.v15 ? (contract.onsite_hours ?? null) : nv('c-onsite-h'),
+      resolve_hours: state.v15 ? (contract.resolve_hours ?? null) : nv('c-resolve'),
+      penalty_response: tv('c-pen-r'),
+      penalty_onsite: tv('c-pen-o'),
+      penalty_resolve: tv('c-pen-s'),
+      availability_pct: state.v15 ? (contract.availability_pct ?? null) : nv('c-avail'),
+      coverage: tv('c-coverage'),
+      valid_from: tv('c-from'),
+      valid_to: tv('c-to')
     };
+    if (state.v24) {
+      row.contract_reference = tv('c-ref');
+      row.contract_counterparty = tv('c-party');
+    }
+    var r = await sb.from('ltsa_contracts').upsert(row, { onConflict: 'site_id' }).select('*').single();
+    if (r.error) throw r.error;
+    var saved = r.data;
+    state.contracts[siteId] = saved;
+    /* v6: sync contract <-> contact links (multi contacts per contract). */
+    if (state.v6 && saved.id) {
+      var selC = Array.prototype.map.call(
+        document.querySelectorAll('.cc-contact:checked'), function (el) { return el.value; });
+      var previous = state.contractContacts[saved.id] || [];
+      var added = selC.filter(function (id) { return !previous.includes(id); });
+      var removed = previous.filter(function (id) { return !selC.includes(id); });
+      if (added.length) {
+        var lr = await sb.from('ltsa_contract_contacts').upsert(
+          added.map(function (cid) { return { contract_id: saved.id, contact_id: cid }; }),
+          { onConflict: 'contract_id,contact_id', ignoreDuplicates: true });
+        if (lr.error) throw lr.error;
+      }
+      if (removed.length) {
+        var unlink = await sb.from('ltsa_contract_contacts').delete().eq('contract_id', saved.id).in('contact_id', removed);
+        if (unlink.error) throw unlink.error;
+      }
+      state.contractContacts[saved.id] = selC;
+    }
+    return saved;
   }
 
   async function deleteContract(site, done) {
