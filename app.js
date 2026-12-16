@@ -432,6 +432,13 @@
         }
       } catch (e) {}
     }
+    state.v36 = false;
+    if (state.v34) {
+      try {
+        var technicianProbe = await sb.from('tickets').select('assigned_subcontractor_contact_id', { head: true });
+        state.v36 = !technicianProbe.error;
+      } catch (e) {}
+    }
     // v4: feature probe — engineer_status_definitions exists only after
     // migration_v4. When present, load both definition tables; the app
     // renders ALL status/duty colors and labels from them (table-driven,
@@ -2943,6 +2950,8 @@
       !['resolved', 'closed'].includes(ticket.status) &&
       ((ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)) || L.can('ticket.edit.core', role));
     var isCustomer = role === 'customer';
+    var externalTechnician = !isCustomer && ticket.assigned_subcontractor_contact_id &&
+      state.contacts.find(function (person) { return person.id === ticket.assigned_subcontractor_contact_id; });
     var projectResolution = ((ticketSite || {}).plant_sla || {}).resolution_types || {};
     var resolutionOptions = Object.fromEntries(Object.entries(resolutionTypes()).filter(function (entry) {
       return projectResolution[entry[0]];
@@ -2987,6 +2996,8 @@
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      (externalTechnician ? '<p>' + esc(t('company.technician')) + ' · <strong>' +
+        esc([externalTechnician.first_name, externalTechnician.last_name].filter(Boolean).join(' ')) + '</strong></p>' : '') +
       (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
         (canTriageEmail ? t('ui.smista.email') : t('ui.route.to.project')) + '</button> ' : '') +
@@ -3898,6 +3909,7 @@
     var site = (state.sites || []).filter(function (x) { return x.id === ticket.site_id; })[0] || {};
     var siteRegion = L.regionOfCountry(site.country);
     var ranked = L.rankEngineers(engs, site.country);
+    var subcontractorAssignment = state.v36 && (subcontractorTechnicians(site).length || ticket.assigned_subcontractor_contact_id);
     box.innerHTML =
       '<dl class="kv" style="margin-bottom:12px">' +
         '<dt>' + esc(t('detail.assignee')) + '</dt><dd>' + esc(displayName(ticket.assigned_to)) + '</dd>' +
@@ -3922,11 +3934,27 @@
         candidateListHtml(ranked, ticket.assigned_to, 'assign-eng') + '</div>' +
       '<div class="field"><label>' + esc(t('detail.plannedCheckAt')) + '</label>' +
         '<input type="datetime-local" id="assign-planned" value="' + fmtInputDateTime(ticket.planned_check_at) + '"></div>' +
+      (subcontractorAssignment ? '<div class="field"><label for="assign-subcontractor-tech">' +
+        esc(t('company.technician')) + '</label><select id="assign-subcontractor-tech">' +
+        subcontractorTechnicianOptions(site, ticket.assigned_subcontractor_contact_id || '') +
+        '</select><button class="btn btn-sm" id="assign-subcontractor-save">' + esc(t('common.save')) +
+        '</button></div>' : '') +
       '<div class="form-actions">' +
         '<button class="btn btn-primary btn-sm" id="assign-btn">' +
           esc(ticket.assigned_to ? t('detail.reassign') : t('detail.assign')) + '</button>' +
         (ticket.assigned_to ? '<button class="btn btn-sm" id="unassign-btn">' + esc(t('detail.unassign')) + '</button>' : '') +
       '</div>';
+    var saveTechnician = document.getElementById('assign-subcontractor-save');
+    if (saveTechnician) saveTechnician.onclick = async function () {
+      saveTechnician.disabled = true;
+      try {
+        var id = document.getElementById('assign-subcontractor-tech').value || null;
+        var result = await sb.from('tickets').update({ assigned_subcontractor_contact_id: id })
+          .eq('id', ticket.id).select('id').single();
+        if (result.error) throw result.error;
+        await render();
+      } catch (error) { apiError(error); saveTechnician.disabled = false; }
+    };
     document.getElementById('assign-btn').onclick = async function () {
       var engId = candidateValue('assign-eng');
       /* v6.1: the ticket can be routed to a support group even without
@@ -4718,6 +4746,9 @@
       '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
         (state.v15 ? projectPickerHtml('nt-route') + projectField : '') +
+        (state.v36 && L.can('ticket.assign', state.profile.role) ?
+          '<div class="field" hidden><label for="nt-subcontractor-tech">' + esc(t('company.technician')) +
+          '</label><select id="nt-subcontractor-tech"></select></div>' : '') +
         '<div class="field span2"><label>' + esc(t('new.field.title')) + star('nt-title') + '</label>' +
           '<input type="text" id="nt-title"' + reqAttr('nt-title') + '></div>' +
         '<div class="field"><label>' + esc(t('new.field.priority')) + '</label>' +
@@ -4889,6 +4920,14 @@
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var technician = document.getElementById('nt-subcontractor-tech');
+      if (technician) {
+        var previousTechnician = technician.value;
+        technician.innerHTML = subcontractorTechnicianOptions(selectedSite, '');
+        technician.value = Array.from(technician.options).some(function (option) { return option.value === previousTechnician; })
+          ? previousTechnician : '';
+        technician.closest('.field').hidden = technician.options.length <= 1;
+      }
       var active = selectedSite && selectedSite.support_type
         ? selectedSite.support_type === 'ltsa' : c && L.isContractActive(c);
       var notice = document.getElementById('nt-contract-notice');
@@ -5025,6 +5064,8 @@
           insData.assigned_group_id = gEl ? (gEl.value || null)
             : ((siteRow && siteRow.default_group_id) || null);
         }
+        var subcontractorTech = document.getElementById('nt-subcontractor-tech');
+        if (subcontractorTech && subcontractorTech.value) insData.assigned_subcontractor_contact_id = subcontractorTech.value;
         var ins = await sb.from('tickets').insert(insData).select('id,ticket_no').single();
         if (ins.error) throw ins.error;
         /* v8: persist related contacts + watchers chosen on the form. */
@@ -7269,6 +7310,12 @@
           '<summary><b>' + esc(company.company_name) + '</b>' +
           (company.vat_id ? ' · ' + esc(company.vat_id) : '') + '</summary>' +
           (companyAddress(company) ? '<p>' + esc(companyAddress(company)) + '</p>' : '') +
+          (kind === 'subcontractor' ? state.sites.filter(function (site) {
+            return site.subcontractor_id === company.id;
+          }).map(function (site) {
+            return '<p><a href="#/site/' + esc(site.id) + '">' + esc(site.name) + '</a>' +
+              (site.subcontractor_contract_reference ? ' · ' + esc(site.subcontractor_contract_reference) : '') + '</p>';
+          }).join('') : '') +
           (company.note ? '<p>' + esc(company.note) + '</p>' : '') +
           '<div class="form-actions"><button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) +
           '</button> <button class="btn btn-sm" data-company-add-person>+ ' + esc(t('contacts.new')) + '</button></div>' +
@@ -7291,6 +7338,67 @@
         companyReferenceContact(company, people) + companyContactList(people, false) + '</div>';
     });
     return asPanels ? cards : cards.join('');
+  }
+
+  async function openLongiEngineerModal(engineer, refresh) {
+    var contracts = state.v24 ? await sb.from('ltsa_profile_assignments').select('site_id').eq('profile_id', engineer.id) : null;
+    if (contracts && contracts.error) { apiError(contracts.error); return; }
+    var selected = state.groupMembers.filter(function (member) {
+      return member.member_type === 'profile' && member.member_id === engineer.id;
+    }).map(function (member) { return member.group_id; });
+    var body = '<div class="field"><label for="engineer-name">' + esc(t('users.displayName')) +
+      '</label><input id="engineer-name" required value="' + esc(engineer.display_name || '') + '"></div>' +
+      '<fieldset class="field"><legend>' + esc(t('ui.teams')) + '</legend><div class="check-list">' +
+      (state.groups.map(function (group) {
+        return '<label><input type="checkbox" data-engineer-group value="' + esc(group.id) + '"' +
+          (selected.includes(group.id) ? ' checked' : '') + '> ' + esc(group.name) + '</label>';
+      }).join('') || esc(t('common.none'))) + '</div></fieldset>';
+    var close = openModal(t('users.edit') + ' · ' + (engineer.display_name || engineer.email), body,
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var btn = this;
+      var name = document.getElementById('engineer-name');
+      if (!name.value.trim()) { name.value = ''; name.reportValidity(); return; }
+      var groups = Array.from(document.querySelectorAll('[data-engineer-group]:checked'), function (input) { return input.value; });
+      btn.disabled = true;
+      try {
+        var profile = await sb.from('profiles').update({ display_name: name.value.trim() }).eq('id', engineer.id).select('id').single();
+        if (profile.error) throw profile.error;
+        if (contracts) {
+          var assigned = await sb.rpc('save_operations_user_assignments', {
+            p_profile: engineer.id, p_groups: groups,
+            p_ltsa_sites: contracts.data.map(function (link) { return link.site_id; })
+          });
+          if (assigned.error) throw assigned.error;
+        }
+        state.nameCache[engineer.id] = name.value.trim();
+        close();
+        toast(t('common.saved'), 'ok');
+        refresh();
+      } catch (error) { apiError(error); }
+      finally { btn.disabled = false; }
+    };
+  }
+
+  function subcontractorTechnicians(site) {
+    if (!site || !site.subcontractor_id) return [];
+    return companyPeople(site.subcontractor_id, 'subcontractor').filter(function (person) {
+      return person.is_active !== false && person.is_subcontractor_technician;
+    });
+  }
+
+  function subcontractorTechnicianOptions(site, current) {
+    var options = { '': t('common.none') };
+    subcontractorTechnicians(site).forEach(function (person) {
+      options[person.id] = [person.first_name, person.last_name].filter(Boolean).join(' ');
+    });
+    if (current && !options[current]) {
+      var previous = state.contacts.find(function (person) { return person.id === current; });
+      options[current] = previous ? [previous.first_name, previous.last_name].filter(Boolean).join(' ') : '—';
+    }
+    return selectOptions(options, current);
   }
 
   async function viewGroups(view) {
@@ -7339,12 +7447,14 @@
     var directory = await sb.from('profiles').select('id,display_name,email,role,country,skills,cert_level,is_active')
       .in('role', ['engineer', 'tech_manager']).order('display_name');
     if (!directory.error) {
-      view.insertAdjacentHTML('beforeend', ('<section class="card"><h2>' + esc(t('ui.engineers')) + '</h2>') +
+      view.insertAdjacentHTML('beforeend', ('<section class="card"><h2>' + esc(t('company.longiEngineers')) + '</h2>') +
         (directory.data || []).map(function (u) {
           var teams = (state.groupMembers || []).filter(function (m) {
             return m.member_type === 'profile' && m.member_id === u.id;
           }).map(function (m) { return groupName(m.group_id); });
-          return '<div class="sf-row"><span><b>' + esc(u.display_name || u.email) + '</b><br>' +
+          var label = esc(u.display_name || u.email);
+          return '<div class="sf-row"><span>' + (state.profile.role === 'admin' && state.v24 ?
+            '<button class="btn-link" data-edit-longi-engineer="' + esc(u.id) + '">' + label + '</button>' : '<b>' + label + '</b>') + '<br>' +
             esc([u.country, u.skills].filter(Boolean).join(' · ')) + '</span><span>' +
             esc(teams.join(', ') || '—') + ' ' + certBadge(u.cert_level) + '</span></div>';
         }).join('') + ('<p><a href="#/planning">' + esc(t('ui.planning')) + '</a></p></section>'));
@@ -7366,6 +7476,13 @@
         });
       });
     }
+    view.querySelectorAll('[data-edit-longi-engineer]').forEach(function (button) {
+      button.onclick = function () {
+        openLongiEngineerModal(directory.data.find(function (engineer) {
+          return engineer.id === button.dataset.editLongiEngineer;
+        }), refresh);
+      };
+    });
     view.querySelectorAll('[data-company-new]').forEach(function (button) {
       button.onclick = function () { openCustomerModal(null, refresh, null, button.dataset.companyNew); };
     });
@@ -8500,7 +8617,10 @@
             return '<option value="' + esc(t(key)) + '"></option>';
           }).join('') + '</datalist></div>' +
       '</div>' +
-      companyPicker + '<div class="form-row">' +
+      companyPicker + (state.v36 && (!directory || directory.kind === 'subcontractor') ?
+        '<div class="field" id="ct-technician-field"><label><input type="checkbox" id="ct-technician"' +
+        (contact.is_subcontractor_technician ? ' checked' : '') +
+        '> ' + esc(t('company.technician')) + '</label></div>' : '') + '<div class="form-row">' +
         fld('ct-phone', t('contacts.phone'), contact.phone) +
         fld('ct-email', t('contacts.email'), contact.email) +
       '</div>' +
@@ -8514,6 +8634,12 @@
     var close = openModal(contact.id ? t('contacts.edit') : t('contacts.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    var picker = document.getElementById('ct-company-link');
+    var technicianField = document.getElementById('ct-technician-field');
+    if (picker && technicianField) {
+      picker.onchange = function () { technicianField.hidden = !picker.value.startsWith('subcontractor:'); };
+      picker.onchange();
+    }
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -8536,6 +8662,10 @@
           var linkedCompany = (selection[0] === 'customer' ? state.customers : state.subcontractors)
             .find(function (company) { return company.id === selection[1]; });
           if (linkedCompany) row.company = linkedCompany.company_name;
+        }
+        if (state.v36) {
+          var technician = document.getElementById('ct-technician');
+          row.is_subcontractor_technician = Boolean(row.subcontractor_id && technician && technician.checked);
         }
         var errs = L.validateContact(row);
         if (errs.length) {
@@ -8803,6 +8933,11 @@
             '>' + esc(company.company_name) + '</option>';
         }).join('') + '</select></div>';
     }
+    if (state.v36) {
+      body += '<div class="field" id="s-subcontractor-contract-field"><label for="s-subcontractor-contract">' +
+        esc(t('company.subcontractorAgreement')) + '</label><input id="s-subcontractor-contract" value="' +
+        esc(site.subcontractor_contract_reference || '') + '"></div>';
+    }
     if (state.v19) {
       body += ('<h3>' + esc(t('ui.spare.parts.warehouses')) + '</h3>') + warehouseReferenceField('s', site.warehouse_ref_id);
       if (state.v20) {
@@ -8844,6 +8979,13 @@
       if (input.type !== 'checkbox' && typeof value === 'string') input.value = value;
     });
     if (state.v15) bindPlantServiceForm();
+    if (state.v36) {
+      var subcontractorSelect = document.getElementById('s-subcontractor');
+      subcontractorSelect.onchange = function () {
+        document.getElementById('s-subcontractor-contract-field').hidden = !subcontractorSelect.value;
+      };
+      subcontractorSelect.onchange();
+    }
     var contractFields = document.getElementById('project-contract-fields');
     var contractChanged = false;
     var support = document.getElementById('plant-support');
@@ -8972,6 +9114,8 @@
           fields.default_group_id = grpSel ? (grpSel.value || null) : (site.default_group_id || null);
         }
         if (state.v34) fields.subcontractor_id = document.getElementById('s-subcontractor').value || null;
+        if (state.v36) fields.subcontractor_contract_reference = fields.subcontractor_id
+          ? document.getElementById('s-subcontractor-contract').value.trim() || null : null;
         if (!state.v15) fields.parent_site_id = document.getElementById('s-parent').value || null;
         if (state.v15) {
           if (inProgress && canSaveDraft) {
