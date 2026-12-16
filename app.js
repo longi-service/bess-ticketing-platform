@@ -8186,6 +8186,25 @@
     }).join('') + '</ul>';
   }
 
+  function customerContactTable(people, editable) {
+    var rows = people.map(function (person) {
+      var name = [person.first_name, person.last_name].filter(Boolean).join(' ') || person.email || '—';
+      return '<tr><td><b>' + esc(name) + '</b>' +
+        (person.is_active === false ? ' ' + badge('status-closed', t('users.inactive')) : '') + '</td>' +
+        '<td>' + esc(person.role || t('contract.roleNotSpecified')) + '</td>' +
+        '<td>' + esc(person.email || '—') + '</td><td>' + esc(person.phone || '—') + '</td>' +
+        (editable ? '<td><button class="btn btn-sm" data-company-person="' + esc(person.id) + '">' +
+          esc(t('common.edit')) + '</button></td>' : '') + '</tr>';
+    }).join('');
+    return '<h3>' + esc(t('contacts.title')) + '</h3>' +
+      (rows ? '<div class="customer-contacts-table"><table class="tbl"><thead><tr><th>' +
+        esc(t('ui.name')) + '</th><th>' + esc(t('common.role')) + '</th><th>' +
+        esc(t('contacts.email')) + '</th><th>' + esc(t('contacts.phone')) + '</th>' +
+        (editable ? '<th>' + esc(t('common.actions')) + '</th>' : '') +
+        '</tr></thead><tbody>' + rows + '</tbody></table></div>' :
+        '<p class="muted">' + esc(t('common.none')) + '</p>');
+  }
+
   function companyAddress(company) {
     return [company.address, company.postal_code, company.city, company.province, company.country]
       .filter(Boolean).join(', ');
@@ -8226,7 +8245,9 @@
             (canManageCompany ? '<button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) + '</button> ' : '') +
             (canManagePeople ? '<button class="btn btn-sm" data-company-add-person>+ ' + esc(t('contacts.new')) + '</button>' : '') +
             '</div>' : '') +
-          companyReferenceContact(company, people) + companyContactList(people, canManagePeople) + '</details>';
+          companyReferenceContact(company, people) +
+          (kind === 'customer' ? customerContactTable(people, canManagePeople) : companyContactList(people, canManagePeople)) +
+          '</details>';
       }).join('') || '<p class="muted">' + esc(t('common.none')) + '</p>') + '</section>';
   }
 
@@ -8237,12 +8258,15 @@
     var cards = pairs.map(function (pair) {
       var company = pair[1].find(function (entry) { return entry.id === pair[2]; });
       if (!company) return '';
-      var people = companyPeople(company.id, pair[0]).filter(function (person) { return person.is_active !== false; });
+      var isCustomer = pair[0] === 'customer';
+      var people = companyPeople(company.id, pair[0]);
+      if (!isCustomer) people = people.filter(function (person) { return person.is_active !== false; });
       return '<div class="card"><h2>' + esc(t(pair[0] === 'customer' ? 'sites.customer' : 'company.subcontractor')) +
         '</h2><b>' + esc(company.company_name) + '</b>' +
         (company.vat_id ? '<p>' + esc(t('customers.vat')) + ' · ' + esc(company.vat_id) + '</p>' : '') +
         (companyAddress(company) ? '<p>' + esc(companyAddress(company)) + '</p>' : '') +
-        companyReferenceContact(company, people) + companyContactList(people, false) + '</div>';
+        companyReferenceContact(company, people) +
+        (isCustomer ? customerContactTable(people, false) : companyContactList(people, false)) + '</div>';
     });
     return asPanels ? cards : cards.join('');
   }
@@ -9779,6 +9803,48 @@
     };
   }
 
+  function remoteOwnerSelect(site, id) {
+    var groupId = state.v8owner && site.remote_owner_group_id;
+    var person = groupId ? null : site.remote_owner_id;
+    return '<select id="' + id + '"><option value="">' + esc(t('sites.noOwner')) + '</option>' +
+      '<optgroup label="' + esc(t('sites.ownerPeople')) + '" data-owner-people>' +
+      (person ? '<option value="' + esc(person) + '" selected>' + esc(displayName(person)) + '</option>' : '') +
+      '</optgroup>' +
+      (state.v8owner ? '<optgroup label="' + esc(t('ui.teams')) + '">' +
+        state.groups.filter(function (group) {
+          return group.is_active !== false || group.id === groupId;
+        }).map(function (group) {
+          return '<option value="g:' + esc(group.id) + '"' + (group.id === groupId ? ' selected' : '') +
+            '>' + esc(group.name) + '</option>';
+        }).join('') +
+        (groupId && !state.groups.some(function (group) { return group.id === groupId; }) ?
+          '<option value="g:' + esc(groupId) + '" selected>' + esc(groupName(groupId)) + '</option>' : '') +
+        '</optgroup>' : '') + '</select>';
+  }
+
+  async function populateRemoteOwnerPeople(select) {
+    var result = await sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
+      .neq('role', 'customer').order('display_name');
+    if (!select.isConnected || result.error) return;
+    var group = select.querySelector('[data-owner-people]');
+    (result.data || []).forEach(function (user) {
+      var name = user.display_name || user.email;
+      state.nameCache[user.id] = name;
+      var existing = Array.from(group.children).find(function (option) { return option.value === user.id; });
+      var option = existing || document.createElement('option');
+      option.value = user.id;
+      option.textContent = name + ' (' + t('role.' + user.role) + ')';
+      if (!existing) group.appendChild(option);
+    });
+  }
+
+  function remoteOwnerFields(value) {
+    var isGroup = state.v8owner && value.startsWith('g:');
+    var fields = { remote_owner_id: isGroup ? null : value || null };
+    if (state.v8owner) fields.remote_owner_group_id = isGroup ? value.slice(2) : null;
+    return fields;
+  }
+
   function openSiteModal(site, done) {
     site = site || {};
     var savedSiteId = site.id;
@@ -9869,17 +9935,8 @@
           return '<option value="' + x.id + '"' + (site.parent_site_id === x.id ? ' selected' : '') + '>' +
             esc(x.code + ' — ' + x.name) + '</option>';
         }).join('') + '</select></div>') +
-      '<div class="field"><label>' + esc(t('sites.remoteOwner')) + '</label>' +
-        '<select id="s-owner"><option value="">' + esc(t('sites.noOwner')) + '</option>' +
-        '<optgroup id="s-owner-people" label="' + esc(t('sites.ownerPeople')) + '"></optgroup>' +
-        (state.v8owner
-          ? '<optgroup id="s-owner-groups" label="' + esc(t('sites.ownerGroups')) + '">' +
-            state.groups.filter(function (g) { return g.is_active !== false; }).map(function (g) {
-              return '<option value="g:' + g.id + '"' +
-                (site.remote_owner_group_id === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>';
-            }).join('') + '</optgroup>'
-          : '') +
-        '</select></div>' +
+      '<div class="field"><label for="s-owner">' + esc(t('sites.remoteOwner')) + '</label>' +
+        remoteOwnerSelect(site, 's-owner') + '</div>' +
       (state.v3
         ? '<div class="field"><label>' + esc(t('sites.customer')) + '</label>' +
           '<div style="display:flex;gap:6px"><select id="s-customer" style="flex:1"><option value="">' + esc(t('common.none')) + '</option>' +
@@ -9988,23 +10045,7 @@
         sel.value = fresh ? fresh.id : cur;
       }, function () { document.getElementById('modal-root').appendChild(projectDialog); });
     };
-    sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
-      .order('display_name').then(function (r) {
-        var sel = document.getElementById('s-owner');
-        var og = document.getElementById('s-owner-people');
-        if (!sel || !og) return;
-        if (!r.error) {
-          (r.data || []).forEach(function (u) {
-            if (u.role === 'customer') return;
-            state.nameCache[u.id] = u.display_name || u.email;
-            var o = document.createElement('option');
-            o.value = u.id;
-            o.textContent = (u.display_name || u.email) + ' (' + t('role.' + u.role) + ')';
-            if (site.remote_owner_id === u.id) o.selected = true;
-            og.appendChild(o);
-          });
-        }
-      });
+    populateRemoteOwnerPeople(document.getElementById('s-owner')).catch(apiError);
     var finalSave = document.getElementById('m-save');
     var progressSave = document.getElementById('s-save-progress');
     if (progressSave) progressSave.onclick = function () { saveProject(true); };
@@ -10058,8 +10099,6 @@
           country: (document.getElementById('s-country').value.trim() || null),
           city: document.getElementById('s-city').value.trim() || null,
           address: document.getElementById('s-addr').value.trim() || null,
-          /* v8 (#11): remote owner may be a group ("g:<id>") or a person. */
-          remote_owner_id: ownerVal.indexOf('g:') === 0 ? null : (ownerVal || null),
           description: document.getElementById('s-desc').value.trim() || null,
           status: document.getElementById('s-status').value,
           latitude: numOrNull('s-lat'),
@@ -10067,9 +10106,7 @@
           workflow_mode: document.getElementById('s-wfmode').value,
           segment: document.getElementById('s-segment').value
         };
-        if (state.v8owner) {
-          fields.remote_owner_group_id = ownerVal.indexOf('g:') === 0 ? ownerVal.slice(2) : null;
-        }
+        Object.assign(fields, remoteOwnerFields(ownerVal));
         if (state.v3) {
           var custSel = document.getElementById('s-customer');
           fields.customer_id = custSel ? (custSel.value || null) : (site.customer_id || null);
@@ -12802,8 +12839,8 @@
           esc(site.default_group_id ? groupName(site.default_group_id) : '—') + '</dd>' : '') +
       '</dl>' +
       (canContract
-        ? '<div style="margin-top:12px"><div class="field"><label>' + esc(t('sites.setOwner')) + '</label>' +
-          '<select id="owner-sel"><option value="">' + esc(t('sites.noOwner')) + '</option></select></div>' +
+        ? '<div style="margin-top:12px"><div class="field"><label for="owner-sel">' + esc(t('sites.setOwner')) + '</label>' +
+          remoteOwnerSelect(site, 'owner-sel') + '</div>' +
           '<button class="btn btn-sm btn-primary" id="owner-save">' + esc(t('common.save')) + '</button></div>'
         : '') +
       (canSite ? '<div class="form-actions"><button class="btn btn-sm" id="site-edit">' + esc(t('sites.edit')) +
@@ -13204,34 +13241,23 @@
       el.onclick = function () { nav('#/site/' + el.getAttribute('data-child')); };
     });
 
-    if (canContract) {
-      // Remote-owner picker: active admin/dispatcher/engineer (M5).
-      sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
-        .order('display_name').then(function (r) {
-          var sel = document.getElementById('owner-sel');
-          if (!sel) return;
-          if (!r.error) {
-            (r.data || []).forEach(function (u) {
-              if (['admin', 'dispatcher', 'engineer'].indexOf(u.role) === -1) return;
-              state.nameCache[u.id] = u.display_name || u.email;
-              var o = document.createElement('option');
-              o.value = u.id;
-              o.textContent = (u.display_name || u.email) + ' (' + t('role.' + u.role) + ')';
-              if (site.remote_owner_id === u.id) o.selected = true;
-              sel.appendChild(o);
-            });
-          }
-          document.getElementById('owner-save').onclick = async function () {
-            try {
-              var up = await sb.from('sites').update({ remote_owner_id: sel.value || null }).eq('id', site.id);
-              if (up.error) throw up.error;
-              toast(t('sites.ownerSaved'), 'ok');
-              await loadReferenceData();
-              render();
-            } catch (e) { apiError(e); }
-          };
-        });
-
+    var ownerSelect = view.querySelector('#owner-sel');
+    var ownerSave = view.querySelector('#owner-save');
+    if (ownerSelect && ownerSave) {
+      populateRemoteOwnerPeople(ownerSelect).catch(apiError);
+      ownerSave.onclick = async function () {
+        ownerSave.disabled = true;
+        try {
+          var result = await sb.from('sites').update(remoteOwnerFields(ownerSelect.value)).eq('id', site.id);
+          if (result.error) throw result.error;
+          toast(t('sites.ownerSaved'), 'ok');
+          await loadReferenceData();
+          await render();
+        } catch (error) {
+          apiError(error);
+          ownerSave.disabled = false;
+        }
+      };
     }
     view.querySelectorAll('[data-site-warehouse-copy]').forEach(function (button) {
       button.onclick = function () {
