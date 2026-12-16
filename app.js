@@ -4782,6 +4782,7 @@
     var isCustomer = (role === 'customer');
     var generalIntake = state.v15 && state.v41 && !isCustomer;
     var selectedProjectId = new URLSearchParams(window.location.hash.split('?')[1] || '').get('project');
+    if (selectedProjectId) newTicketPrefill = null;
     var reqIds = L.requiredNewTicketFields(role);
     if (state.v15 && !generalIntake && state.sites.some(function (site) { return !site.is_inbox; })) {
       if (reqIds.indexOf('nt-site') === -1) reqIds.push('nt-site');
