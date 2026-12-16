@@ -11240,6 +11240,41 @@
     var moving = null;
     var editing = false;
 
+    grid.onpointerdown = function (event) {
+      var grip = event.target.closest('[data-layout-resize]');
+      if (!editing || !grip || event.button !== 0 || !event.isPrimary) return;
+      var panel = grip.parentElement;
+      var direction = grip.dataset.layoutResize;
+      var horizontal = direction.includes('e') ? 1 : direction.includes('w') ? -1 : 0;
+      var vertical = direction.includes('s') ? 1 : direction.includes('n') ? -1 : 0;
+      var gridWidth = grid.clientWidth;
+      var width = panel.offsetWidth;
+      var height = panel.offsetHeight;
+      var startX = event.clientX;
+      var startY = event.clientY;
+      var desktop = !window.matchMedia('(max-width: 720px)').matches;
+      var pointerId = event.pointerId;
+      event.preventDefault();
+      grip.setPointerCapture(pointerId);
+      grid.classList.add('project-layout-resizing');
+
+      grip.onpointermove = function (move) {
+        if (move.pointerId !== pointerId) return;
+        if (horizontal && desktop && gridWidth) {
+          var nextWidth = 100 * (width + horizontal * (move.clientX - startX)) / gridWidth;
+          panel.style.width = Math.max(20, Math.min(100, nextWidth)) + '%';
+        }
+        if (vertical) {
+          var nextHeight = height + vertical * (move.clientY - startY);
+          panel.style.height = Math.max(100, Math.min(2400, nextHeight)) + 'px';
+        }
+      };
+      grip.onlostpointercapture = function () {
+        grip.onpointermove = null;
+        grid.classList.remove('project-layout-resizing');
+      };
+    };
+
     function start() {
       editing = true;
       buildGrid();
@@ -11329,9 +11364,12 @@
           var heading = content.querySelector('h2, h3');
           var label = heading ? heading.textContent : '';
           shell.insertAdjacentHTML('beforeend', '<div class="project-layout-controls">' +
-            '<button class="btn btn-sm" draggable="true" data-layout-move aria-label="' + esc(t('layout.move') + ' ' + label) + '">↕</button>' +
+            '<button class="btn btn-sm" draggable="true" data-layout-move aria-label="' + esc(t('layout.move') + ' ' + label) + '">⠿ ' + esc(label) + '</button>' +
             '<button class="btn btn-sm" data-layout-earlier aria-label="' + esc(label + ' ↑') + '">↑</button>' +
-            '<button class="btn btn-sm" data-layout-later aria-label="' + esc(label + ' ↓') + '">↓</button></div>');
+            '<button class="btn btn-sm" data-layout-later aria-label="' + esc(label + ' ↓') + '">↓</button></div>' +
+            ['n', 'e', 's', 'w', 'ne', 'se', 'sw', 'nw'].map(function (direction) {
+              return '<span class="project-layout-grip" data-layout-resize="' + direction + '" aria-hidden="true"></span>';
+            }).join(''));
         }
         shell.appendChild(content);
         grid.appendChild(shell);
