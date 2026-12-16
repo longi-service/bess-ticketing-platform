@@ -3866,7 +3866,7 @@
         var contact = state.contacts.find(function (person) { return person.id === link.contact_id; });
         if (!contact) return '';
         return '<div class="related-row">' + esc([contact.first_name, contact.last_name].filter(Boolean).join(' ')) +
-          ' <span class="muted">· ' + esc(t('groups.type.contact')) + '</span></div>';
+          ' <span class="muted">· ' + esc(t(contact.subcontractor_id ? 'company.subcontractors' : 'groups.type.contact')) + '</span></div>';
       }).join('');
       wBox.innerHTML = watcherRows + externalWatchers || '<div class="empty">—</div>';
       var pr = await sb.from('profiles').select('id,display_name,email,role')
@@ -4917,11 +4917,9 @@
       '<form id="new-form" class="nt-grid">' +
         (state.v15 ? projectPickerHtml('nt-route', projectField) : '') +
         (state.v15 && !isCustomer ? '<fieldset class="field span2"><legend>' + esc(t('new.eventTiming')) + '</legend>' +
-          '<label><input id="nt-use-notification" type="checkbox"> ' + esc(t('new.useNotificationTime')) + '</label>' +
-          '<div class="form-row"><div class="field" id="nt-notification-field" hidden><label for="nt-notification">' +
-          esc(t('new.notificationTime')) + '</label><input id="nt-notification" type="datetime-local" disabled></div>' +
+          '<p class="hint">' + esc(t('new.notificationAtCreation')) + '</p>' +
           (state.v42 ? '<div class="field"><label for="nt-event-start">' + esc(t('new.eventStartTime')) +
-            '</label><input id="nt-event-start" type="datetime-local"></div>' : '') + '</div>' +
+            '</label><input id="nt-event-start" type="datetime-local"></div>' : '') +
           '<p class="hint" id="nt-time-zone"></p></fieldset>' : '') +
         '<section class="span2" id="nt-project-sla" hidden></section>' +
         (state.v33 && !isCustomer ? '<div class="field" hidden><label for="nt-resolution-type">' +
@@ -4984,16 +4982,8 @@
           ? '<div class="field span2"><label>' + esc(t('new.field.tags')) + '</label>' +
             '<input type="text" id="nt-tags" placeholder="' + esc(t('new.field.tagsPh')) + '"></div>'
           : '') +
-        /* v8 (tier-2 variant): related contacts + internal watchers.
-           Contacts are external people (no account needed); watchers are
-           internal users only — external mail stays on the customer
-           channel by design. */
         (state.v8tc && !isCustomer
-          ? '<div class="field span2"><label>' + esc(t('new.contacts')) + '</label>' +
-            '<input type="text" id="nt-contact-q" placeholder="' + esc(t('new.contactsPh')) + '">' +
-            '<div id="nt-contacts" class="check-list"></div>' +
-            '<button type="button" class="btn btn-sm" id="nt-contact-new">+ ' + esc(t('contacts.new')) + '</button></div>' +
-            '<div class="field span2"><label>' + esc(t('new.watchers')) + '</label>' +
+          ? '<div class="field span2"><label>' + esc(t('new.watchers')) + '</label>' +
             '<div id="nt-watchers" class="check-list"><span class="muted">' + esc(t('common.loading')) + '</span></div></div>'
           : '') +
         (state.v23 ? '<div class="span2" id="nt-custom-fields"></div>' : '') +
@@ -5003,36 +4993,8 @@
         '</div>' +
       '</form></div>';
     document.getElementById('nt-cancel').onclick = function () { nav('#/tickets'); };
-    /* v8: contacts/watchers picker state + rendering. */
-    var ntContactSel = {};
     var ntWatcherSel = {};
-    function renderNtContacts() {
-      var box = document.getElementById('nt-contacts');
-      if (!box) return;
-      var q = (document.getElementById('nt-contact-q').value || '').trim().toLowerCase();
-      var list = (state.contacts || []).filter(function (c) {
-        if (!q) return true;
-        return (((c.first_name || '') + ' ' + (c.last_name || '') + ' ' +
-          (c.company || '') + ' ' + (c.email || '')).toLowerCase().indexOf(q) !== -1);
-      }).slice(0, 30);
-      box.innerHTML = list.map(function (c) {
-        var nm = ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || '—';
-        return '<label><input type="checkbox" class="nt-contact" value="' + c.id + '"' +
-          (ntContactSel[c.id] ? ' checked' : '') + '> ' + esc(nm) +
-          (c.company ? ' <span class="muted">(' + esc(c.company) + ')</span>' : '') + '</label>';
-      }).join('') || '<span class="muted">' + esc(t('contacts.none')) + '</span>';
-      box.querySelectorAll('.nt-contact').forEach(function (cb) {
-        cb.onchange = function () { ntContactSel[cb.value] = cb.checked; };
-      });
-    }
     if (state.v8tc && !isCustomer) {
-      renderNtContacts();
-      document.getElementById('nt-contact-q').oninput = renderNtContacts;
-      document.getElementById('nt-contact-new').onclick = function () {
-        openQuickContactModal(function (c) {
-          if (c && c.id) { ntContactSel[c.id] = true; renderNtContacts(); }
-        });
-      };
       sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
         .order('display_name').then(function (r) {
           var box = document.getElementById('nt-watchers');
@@ -5099,17 +5061,7 @@
     }
     var ntTracker = document.getElementById('nt-tracker');
     if (ntTracker) ntTracker.onchange = refreshNewCustomFields;
-    var notificationToggle = document.getElementById('nt-use-notification');
-    var notificationInput = document.getElementById('nt-notification');
     var eventInput = document.getElementById('nt-event-start');
-    if (notificationToggle) {
-      notificationToggle.onchange = function () {
-        notificationInput.disabled = !notificationToggle.checked;
-        notificationInput.required = notificationToggle.checked;
-        notificationInput.parentElement.hidden = !notificationToggle.checked;
-        if (notificationToggle.checked) notificationInput.focus();
-      };
-    }
     var teamProfiles = [];
     var teamAssignee = document.getElementById('nt-team-assignee');
     if (teamAssignee) {
@@ -5250,15 +5202,13 @@
         var contract = (siteVal && state.contracts[siteVal]) || null;
         var siteRow = state.sites.find(function (site) { return site.id === siteVal; });
         var zone = ticketTimeZone(siteRow);
-        var notifiedAt = notificationToggle && notificationToggle.checked
-          ? ticketLocalInstant(notificationInput.value, zone) : now;
         var startedAt = eventInput && eventInput.value ? ticketLocalInstant(eventInput.value, zone) : null;
-        if (!notifiedAt || (eventInput && eventInput.value && !startedAt)) {
-          (notifiedAt ? eventInput : notificationInput).focus();
+        if (eventInput && eventInput.value && !startedAt) {
+          eventInput.focus();
           throw new Error(t('new.invalidLocalTime'));
         }
-        if (notifiedAt > now || (startedAt && startedAt > notifiedAt)) {
-          (notifiedAt > now ? notificationInput : eventInput).focus();
+        if (startedAt && startedAt > now) {
+          eventInput.focus();
           throw new Error(t('new.eventTimeOrder'));
         }
         var useContract = !((siteRow || {}).support_type) && L.isContractActive(contract);
@@ -5266,10 +5216,10 @@
         var isLtsa = (siteRow && siteRow.support_type === 'ltsa') || useContract;
         var slaR = null, slaO = null, slaS = null;
         if (useContract) {
-          var ac = L.applyContract(notifiedAt, contract);
+          var ac = L.applyContract(now, contract);
           slaR = ac.sla_response_at; slaO = ac.sla_onsite_at; slaS = ac.sla_resolve_at;
         } else if (!(siteRow || {}).support_type && !(generalIntake && !siteVal)) {
-          var dl = L.computeSlaDeadlines(notifiedAt, priority, state.slaPolicies);
+          var dl = L.computeSlaDeadlines(now, priority, state.slaPolicies);
           slaR = dl.response && dl.response.toISOString();
           slaO = dl.onsite && dl.onsite.toISOString();
           slaS = dl.resolve && dl.resolve.toISOString();
@@ -5297,7 +5247,6 @@
           insData.reported_via = isCustomer ? 'ticket' : get('nt-source');
           if (teamAssignee && teamAssignee.value) insData.assigned_to = teamAssignee.value;
         }
-        if (notificationToggle && notificationToggle.checked) insData.first_notified_at = notifiedAt.toISOString();
         if (startedAt) insData.event_started_at = startedAt.toISOString();
         if (generalIntake && !siteVal) {
           insData.intake_zone_id = zoneField.value;
@@ -5337,15 +5286,12 @@
         var ins = await sb.from('tickets').insert(insData)
           .select(state.v43 ? 'id,ticket_no,assigned_to,assigned_group_id' : 'id,ticket_no').single();
         if (ins.error) throw ins.error;
-        /* v8: persist related contacts + watchers chosen on the form. */
+        /* Persist any extra watchers selected on the form. */
         if (state.v8tc) {
           try {
             var wRows = Object.keys(ntWatcherSel).filter(function (k) { return ntWatcherSel[k]; })
               .map(function (uid) { return { ticket_id: ins.data.id, user_id: uid, added_by: state.profile.id }; });
             if (wRows.length) await sb.from('ticket_watchers').upsert(wRows, { onConflict: 'ticket_id,user_id', ignoreDuplicates: true });
-            var cRows = Object.keys(ntContactSel).filter(function (k) { return ntContactSel[k]; })
-              .map(function (cid) { return { ticket_id: ins.data.id, contact_id: cid, added_by: state.profile.id }; });
-            if (cRows.length) await sb.from('ticket_contacts').upsert(cRows, { onConflict: 'ticket_id,contact_id', ignoreDuplicates: true });
           } catch (e) { /* links are best-effort; the ticket itself is saved */ }
         }
         /* v6.2 item 15: notify creation (creator is excluded by the
@@ -8323,6 +8269,43 @@
     return state.groupMembers.filter(function (member) {
       return member.group_id === groupId && member.member_type === type;
     }).map(function (member) { return member.member_id; });
+  }
+
+  function projectSupportTeamCard(site, staff) {
+    var group = dedicatedProjectGroup(site);
+    var vendor = state.subcontractors.find(function (company) { return company.id === site.subcontractor_id; });
+    var teamMembers = group ? state.groupMembers.filter(function (member) { return member.group_id === group.id; }) : [];
+    var vendorPeople = vendor ? companyPeople(vendor.id, 'subcontractor').filter(function (person) {
+      return person.is_active !== false;
+    }) : [];
+    var shown = new Set(vendorPeople.map(function (person) { return person.id; }));
+    var longiPeople = teamMembers.flatMap(function (member) {
+      if (member.member_type === 'profile') {
+        var user = staff.find(function (profile) { return profile.id === member.member_id && profile.role !== 'customer'; });
+        return user ? [{
+          first_name: user.display_name || user.email,
+          role: staffFunction(member.role || user.staff_function || user.role),
+          email: user.email
+        }] : [];
+      }
+      var person = state.contacts.find(function (contact) { return contact.id === member.member_id; });
+      if (!person || person.is_active === false || shown.has(person.id)) return [];
+      shown.add(person.id);
+      return [Object.assign({}, person, { role: member.role || person.role })];
+    });
+    var otherPeople = state.contactProjects.flatMap(function (link) {
+      if (link.site_id !== site.id || shown.has(link.contact_id)) return [];
+      var person = state.contacts.find(function (contact) { return contact.id === link.contact_id; });
+      return person ? [Object.assign({}, person, { role: link.role || person.role })] : [];
+    });
+    if (!group && !vendor && !otherPeople.length) return '';
+    return '<div class="card"><h2>' + esc(t(group || vendor ? 'groups.dedicatedTeam' : 'sites.team')) + '</h2>' +
+      (group ? '<h3>' + esc(t('contract.longiTeam')) + ' · ' + esc(group.name) + '</h3>' +
+        companyContactList(longiPeople, false) : '') +
+      (vendor ? '<h3>' + esc(t('company.subcontractor')) + ' · ' + esc(vendor.company_name) + '</h3>' +
+        companyContactList(vendorPeople, false) : '') +
+      (otherPeople.length ? (group || vendor ? '<h3>' + esc(t('contacts.title')) + '</h3>' : '') +
+        companyContactList(otherPeople, false) : '') + '</div>';
   }
 
   function subcontractorTechnicians(site) {
@@ -12911,29 +12894,9 @@
           }).join('')
         : '<div class="empty">—</div>') + '</div>';
 
-    /* v6.1: site team roster — contacts linked via contact_projects,
-       showing the per-project role (e.g. Field Service Technician). */
     function teamCard() {
-      if (!state.v6) return '';
-      var links = state.contactProjects.filter(function (r) { return r.site_id === id; });
-      if (!links.length) return '';
-      var rows = links.map(function (r) {
-        var c = state.contacts.filter(function (x) { return x.id === r.contact_id; })[0];
-        if (!c) return '';
-        var nm = ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || '—';
-        var role = (state.v61 && r.role) ? r.role : (c.role || '—');
-        return '<tr><td><b>' + esc(nm) + '</b></td>' +
-          '<td class="muted">' + esc(c.company || '—') + '</td>' +
-          '<td>' + esc(role) + '</td>' +
-          '<td class="muted">' + esc(c.phone || '—') + '</td>' +
-          '<td class="muted">' + esc(c.email || '—') + '</td></tr>';
-      }).join('');
-      return '<div class="card"><h2>' + esc(t('sites.team')) + '</h2>' +
-        '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
-        '<th>' + esc(t('contacts.firstName')) + '</th><th>' + esc(t('contacts.company')) + '</th>' +
-        '<th>' + esc(t('sites.teamRole')) + '</th><th>' + esc(t('contacts.phone')) + '</th>' +
-        '<th>' + esc(t('contacts.email')) + '</th>' +
-        '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+      if (!state.v6 || state.profile.role === 'customer') return '';
+      return projectSupportTeamCard(site, siteUsers);
     }
 
     /* v8 (#6/#8): project members & linked groups. Members are derived
@@ -12943,7 +12906,7 @@
     var siteUsers = [];
     try {
       var sur = await sb.from('profiles')
-        .select('id,display_name,email,role,project_scope').eq('is_active', true);
+        .select('id,display_name,email,role,project_scope' + (state.v26 ? ',staff_function' : '')).eq('is_active', true);
       if (!sur.error) siteUsers = sur.data || [];
     } catch (e) { siteUsers = []; }
     function membersCard() {
