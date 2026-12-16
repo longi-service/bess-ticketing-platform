@@ -437,6 +437,13 @@
       var repositoryProbe = await sb.from('repository_documents').select('id', { head: true });
       state.v37 = !repositoryProbe.error;
     } catch (e) {}
+    state.v43 = false;
+    if (state.v15) {
+      try {
+        var dedicatedTeamProbe = await sb.from('tickets').select('reported_via', { head: true });
+        state.v43 = !dedicatedTeamProbe.error;
+      } catch (e) {}
+    }
     state.v42 = false;
     if (state.v15) {
       try {
@@ -888,7 +895,13 @@
     if (filters.status) q = q.eq('status', filters.status);
     if (filters.tracker) q = q.eq('tracker', filters.tracker);
     if (filters.priority) q = q.eq('priority', filters.priority);
-    if (filters.source) q = q.eq('source', filters.source);
+    if (filters.source) {
+      var channel = state.v43 && TICKET_REPORT_CHANNELS.includes(filters.source);
+      if (channel && ['email', 'phone_call'].includes(filters.source) && state.v15) {
+        q = q.or('reported_via.eq.' + filters.source + ',and(reported_via.is.null,intake_channel.eq.' +
+          (filters.source === 'email' ? 'email' : 'call_center') + ')');
+      } else q = q.eq(channel ? 'reported_via' : 'source', filters.source);
+    }
     /* v9 (#25): project filter can include the whole subtree. */
     if (filters.site) {
       if (filters.subtree) q = q.in('site_id', L.subtreeSiteIds(state.sites, filters.site));
@@ -1463,7 +1476,15 @@
   function customFieldLabel(field) {
     return localizedDefinition(field, 'customField.' + field.key, field.key);
   }
+  var TICKET_REPORT_CHANNELS = ['email', 'phone_call', 'ticket', 'onsite_team', 'scada_control_room'];
+
+  function ticketSourceLabel(ticket) {
+    var channel = ticket.reported_via || ({ email: 'email', call_center: 'phone_call' })[ticket.intake_channel];
+    return sourceLabel(channel || ticket.source);
+  }
+
   function sourceLabel(key) {
+    if (TICKET_REPORT_CHANNELS.includes(key)) return t('source.channel.' + key);
     var it = null;
     (state.sources || []).forEach(function (s) { if (s.key === key) it = s; });
     return dictName(it, 'source.' + key);
@@ -2457,7 +2478,7 @@
           '<select id="f-priority">' + selectOpts(L.PRIORITIES, 'priority.', f.priority) + '</select></div>' +
         '<div class="f"><label>' + esc(t('list.filter.source')) + '</label>' +
           '<select id="f-source">' + '<option value="">' + esc(t('common.all')) + '</option>' +
-          state.sources.map(function (s) {
+          ((state.v43 ? TICKET_REPORT_CHANNELS.map(function (key) { return { key: key }; }) : []).concat((state.sources || []).filter(function (source) { return !state.v43 || !TICKET_REPORT_CHANNELS.includes(source.key); }))).map(function (s) {
             return '<option value="' + esc(s.key) + '"' + (f.source === s.key ? ' selected' : '') + '>' +
               esc(sourceLabel(s.key)) + '</option>';
           }).join('') + '</select></div>' +
@@ -3020,7 +3041,7 @@
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
         (inboxTicket ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
-        badge('status-open', sourceLabel(ticket.source)) +
+        badge('status-open', ticketSourceLabel(ticket)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
@@ -3157,7 +3178,7 @@
       '<div>' + // right column: facts rail
         '<div class="card"><h2>' + esc(t('common.details')) + '</h2>' +
           '<div class="sf-row"><span class="k">' + esc(t('detail.source')) + '</span>' +
-            '<span class="v">' + esc(sourceLabel(ticket.source)) + '</span></div>' +
+            '<span class="v">' + esc(ticketSourceLabel(ticket)) + '</span></div>' +
           '<div class="sf-row"><span class="k">' + esc(t('detail.site')) + '</span>' +
             '<span class="v">' + esc(siteLabel(ticket.site_id)) + '</span></div>' +
           '<div class="sf-row"><span class="k">' + esc(t('detail.createdBy')) + '</span>' +
@@ -3822,10 +3843,17 @@
       await resolveNames(watchers.map(function (w) { return w.user_id; }));
       var linkedW = {};
       watchers.forEach(function (w) { linkedW[w.user_id] = true; });
-      wBox.innerHTML = watchers.map(function (w) {
+      var watcherRows = watchers.map(function (w) {
         return '<div class="related-row">' + esc(displayName(w.user_id)) +
           ' <button class="btn-link danger" data-twdel="' + w.id + '">✕</button></div>';
-      }).join('') || '<div class="empty">—</div>';
+      }).join('');
+      var externalWatchers = links.filter(function (link) { return link.team_watcher; }).map(function (link) {
+        var contact = state.contacts.find(function (person) { return person.id === link.contact_id; });
+        if (!contact) return '';
+        return '<div class="related-row">' + esc([contact.first_name, contact.last_name].filter(Boolean).join(' ')) +
+          ' <span class="muted">· ' + esc(t('groups.type.contact')) + '</span></div>';
+      }).join('');
+      wBox.innerHTML = watcherRows + externalWatchers || '<div class="empty">—</div>';
       var pr = await sb.from('profiles').select('id,display_name,email,role')
         .eq('is_active', true).order('display_name');
       var wSel = document.getElementById('tk-watcher-add');
@@ -3946,7 +3974,11 @@
     /* v4: REAL ranking — region match first, then name (L.rankEngineers). */
     var site = (state.sites || []).filter(function (x) { return x.id === ticket.site_id; })[0] || {};
     var siteRegion = L.regionOfCountry(site.country);
-    var ranked = L.rankEngineers(engs, site.country);
+    var dedicated = dedicatedProjectGroup(site);
+    var teamIds = dedicated ? new Set(teamMemberIds(dedicated.id, 'profile')) : null;
+    var ranked = L.rankEngineers(teamIds ? engs.filter(function (engineer) {
+      return teamIds.has(engineer.id);
+    }) : engs, site.country);
     var subcontractorAssignment = state.v36 && (subcontractorTechnicians(site).length || ticket.assigned_subcontractor_contact_id);
     box.innerHTML =
       '<dl class="kv" style="margin-bottom:12px">' +
@@ -3960,10 +3992,10 @@
       '</dl>' +
       (state.v61
         ? '<div class="field"><label>' + esc(t('detail.assignedGroup')) + '</label>' +
-          '<select id="assign-group"><option value="">' + esc(t('common.none')) + '</option>' +
+          '<select id="assign-group"' + (dedicated ? ' disabled' : '') + '><option value="">' + esc(t('common.none')) + '</option>' +
           state.groups.filter(function (g) { return g.is_active !== false; }).map(function (g) {
             return '<option value="' + g.id + '"' +
-              (ticket.assigned_group_id === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>';
+              ((dedicated ? dedicated.id : ticket.assigned_group_id) === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>';
           }).join('') + '</select></div>'
         : '') +
       '<div class="field"><label>' + esc(t('assign.ranked')) +
@@ -3987,7 +4019,9 @@
       saveTechnician.disabled = true;
       try {
         var id = document.getElementById('assign-subcontractor-tech').value || null;
-        var result = await sb.from('tickets').update({ assigned_subcontractor_contact_id: id })
+        var patch = { assigned_subcontractor_contact_id: id };
+        if (dedicated && id) patch.assigned_to = null;
+        var result = await sb.from('tickets').update(patch)
           .eq('id', ticket.id).select('id').single();
         if (result.error) throw result.error;
         await render();
@@ -4004,7 +4038,10 @@
       var btn = this; btn.disabled = true;
       try {
         var patch = { planned_check_at: planned ? new Date(planned).toISOString() : null };
-        if (engId) patch.assigned_to = engId;
+        if (engId) {
+          patch.assigned_to = engId;
+          if (dedicated) patch.assigned_subcontractor_contact_id = null;
+        }
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
         if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned') &&
@@ -4306,7 +4343,7 @@
         row(t('detail.site'), siteLabel(ticket.site_id)) +
         row(t('common.status'), ticketStatusName(ticket.status, ticket.workflow_key)) +
         row(t('common.priority'), t('priority.' + ticket.priority)) +
-        row(t('detail.source'), sourceLabel(ticket.source)) +
+        row(t('detail.source'), ticketSourceLabel(ticket)) +
         row(t('detail.assignee'), displayName(ticket.assigned_to)) +
         row(t('detail.createdBy'), displayName(ticket.created_by)) +
         row(t('common.createdAt'), fmtDate(ticket.created_at)) +
@@ -4815,7 +4852,7 @@
     /* v8 (#17): sources come from the maintained dictionary. */
     var sources = role === 'customer'
       ? ['customer_feedback']
-      : state.sources.map(function (s) { return s.key; });
+      : state.v43 ? TICKET_REPORT_CHANNELS : state.sources.map(function (s) { return s.key; });
     /* v5 P1: role-differentiated required fields. Customers only need
        title + site + description + a photo/video; the technical fields
        (serial/fw/error/actions) become optional with an "if known" hint. */
@@ -4899,6 +4936,8 @@
               return '<option value="' + g.id + '">' + esc(g.name) + '</option>';
             }).join('') + '</select></div>'
           : '') +
+        (state.v43 && L.can('ticket.assign', role) ? '<div class="field" hidden><label for="nt-team-assignee">' +
+          esc(t('detail.assignee')) + '</label><select id="nt-team-assignee"></select></div>' : '') +
         '<div class="field"><label>' + esc(t('detail.serialNumber')) + star('nt-serial') + '</label>' +
           '<input type="text" id="nt-serial"' + reqAttr('nt-serial') + '>' + ifKnown + '</div>' +
         '<div class="field"><label>' + esc(t('detail.firmwareVersion')) + star('nt-fw') + '</label>' +
@@ -5047,6 +5086,28 @@
         if (notificationToggle.checked) notificationInput.focus();
       };
     }
+    var teamProfiles = [];
+    var teamAssignee = document.getElementById('nt-team-assignee');
+    if (teamAssignee) {
+      sb.from('profiles').select('id,display_name,email').in('role', ['engineer', 'tech_manager'])
+        .eq('is_active', true).order('display_name').then(function (result) {
+          if (!teamAssignee.isConnected || result.error) return;
+          teamProfiles = result.data || [];
+          refreshTeamAssignee(state.sites.find(function (site) { return site.id === siteSel.value; }));
+        });
+    }
+    function refreshTeamAssignee(site) {
+      if (!teamAssignee) return;
+      var group = dedicatedProjectGroup(site);
+      var allowed = group ? new Set(teamMemberIds(group.id, 'profile')) : new Set();
+      var options = { '': t('groups.autoAssign') };
+      teamProfiles.forEach(function (profile) {
+        if (allowed.has(profile.id)) options[profile.id] = profile.display_name || profile.email;
+      });
+      var selected = teamAssignee.value;
+      teamAssignee.innerHTML = selectOptions(options, selected);
+      teamAssignee.closest('.field').hidden = !group || Object.keys(options).length < 2;
+    }
     var manualPriority = 'low';
     priSel.onchange = function () { manualPriority = priSel.value; };
     function refreshContractState() {
@@ -5084,7 +5145,12 @@
       /* v6.1: route to the site's default support group. */
       var gsel = document.getElementById('nt-group');
       var st = state.sites.filter(function (x) { return x.id === siteSel.value; })[0];
-      if (gsel) gsel.value = (st && st.default_group_id) || '';
+      if (gsel) {
+        var dedicated = dedicatedProjectGroup(st);
+        gsel.value = (st && st.default_group_id) || '';
+        gsel.disabled = Boolean(dedicated);
+      }
+      refreshTeamAssignee(st);
       /* v9.1 (#15, R4): show the selected project's business line. */
       var segLine = document.getElementById('nt-segment-line');
       if (segLine) {
@@ -5192,7 +5258,7 @@
           description: get('nt-desc'),
           priority: priority,
           is_ltsa: Boolean(isLtsa),
-          source: document.getElementById('nt-source').value,
+          source: state.v43 && !isCustomer ? 'internal_discovery' : document.getElementById('nt-source').value,
           site_id: siteVal,
           serial_number: get('nt-serial'),
           firmware_version: get('nt-fw'),
@@ -5203,6 +5269,10 @@
           sla_onsite_at: slaO,
           sla_resolve_at: slaS
         };
+        if (state.v43) {
+          insData.reported_via = isCustomer ? 'ticket' : get('nt-source');
+          if (teamAssignee && teamAssignee.value) insData.assigned_to = teamAssignee.value;
+        }
         if (notificationToggle && notificationToggle.checked) insData.first_notified_at = notifiedAt.toISOString();
         if (startedAt) insData.event_started_at = startedAt.toISOString();
         if (generalIntake && !siteVal) {
@@ -5236,28 +5306,32 @@
             : ((siteRow && siteRow.default_group_id) || null);
         }
         var subcontractorTech = document.getElementById('nt-subcontractor-tech');
-        if (subcontractorTech && subcontractorTech.value) insData.assigned_subcontractor_contact_id = subcontractorTech.value;
-        var ins = await sb.from('tickets').insert(insData).select('id,ticket_no').single();
+        if (subcontractorTech && subcontractorTech.value) {
+          insData.assigned_subcontractor_contact_id = subcontractorTech.value;
+          if (state.v43 && dedicatedProjectGroup(siteRow)) delete insData.assigned_to;
+        }
+        var ins = await sb.from('tickets').insert(insData)
+          .select(state.v43 ? 'id,ticket_no,assigned_to,assigned_group_id' : 'id,ticket_no').single();
         if (ins.error) throw ins.error;
         /* v8: persist related contacts + watchers chosen on the form. */
         if (state.v8tc) {
           try {
             var wRows = Object.keys(ntWatcherSel).filter(function (k) { return ntWatcherSel[k]; })
               .map(function (uid) { return { ticket_id: ins.data.id, user_id: uid, added_by: state.profile.id }; });
-            if (wRows.length) await sb.from('ticket_watchers').insert(wRows);
+            if (wRows.length) await sb.from('ticket_watchers').upsert(wRows, { onConflict: 'ticket_id,user_id', ignoreDuplicates: true });
             var cRows = Object.keys(ntContactSel).filter(function (k) { return ntContactSel[k]; })
               .map(function (cid) { return { ticket_id: ins.data.id, contact_id: cid, added_by: state.profile.id }; });
-            if (cRows.length) await sb.from('ticket_contacts').insert(cRows);
+            if (cRows.length) await sb.from('ticket_contacts').upsert(cRows, { onConflict: 'ticket_id,contact_id', ignoreDuplicates: true });
           } catch (e) { /* links are best-effort; the ticket itself is saved */ }
         }
         /* v6.2 item 15: notify creation (creator is excluded by the
            notifier itself — they don't need mail about their own action). */
         notifyTicketEvent('ticket_created',
-          Object.assign({}, insData, { id: ins.data.id, ticket_no: ins.data.ticket_no }), null);
+          Object.assign({}, insData, ins.data), null);
         /* v4: planning workbench prefill — set the assignee and the field
            date right after creation, then consume the prefill. */
         var pf = newTicketPrefill; newTicketPrefill = null;
-        if (pf && pf.engineerId) {
+        if (pf && pf.engineerId && (!dedicatedProjectGroup(siteRow) || teamMemberIds(siteRow.default_group_id, 'profile').includes(pf.engineerId))) {
           try {
             await sb.from('tickets').update({
               assigned_to: pf.engineerId,
@@ -8106,10 +8180,24 @@
     };
   }
 
+  function dedicatedProjectGroup(site) {
+    return state.v43 && site && state.groups.find(function (group) {
+      return group.id === site.default_group_id && group.is_active !== false;
+    });
+  }
+
+  function teamMemberIds(groupId, type) {
+    return state.groupMembers.filter(function (member) {
+      return member.group_id === groupId && member.member_type === type;
+    }).map(function (member) { return member.member_id; });
+  }
+
   function subcontractorTechnicians(site) {
     if (!site || !site.subcontractor_id) return [];
+    var group = dedicatedProjectGroup(site);
+    var eligible = group ? new Set(teamMemberIds(group.id, 'contact')) : null;
     return companyPeople(site.subcontractor_id, 'subcontractor').filter(function (person) {
-      return person.is_active !== false && person.is_subcontractor_technician;
+      return person.is_active !== false && person.is_subcontractor_technician && (!eligible || eligible.has(person.id));
     });
   }
 
@@ -8294,7 +8382,9 @@
     function memberRow(m) {
       return '<div class="li" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">' +
         '<div style="flex:1"><b>' + esc(groupMemberName(m)) + '</b>' +
-        '<div class="muted" style="font-size:12px">' + esc(t('groups.type.' + m.member_type)) +
+        '<div class="muted" style="font-size:12px">' + esc(t(m.member_type === 'contact' && state.contacts.some(function (contact) {
+          return contact.id === m.member_id && contact.subcontractor_id;
+        }) ? 'company.subcontractors' : 'groups.type.' + m.member_type)) +
         (m.role ? ' · ' + esc(m.role) : '') + '</div></div>' +
         '<button class="btn btn-sm btn-danger" data-mdel="' + m.member_type + ':' + m.member_id + '">' +
         esc(t('groups.remove')) + '</button></div>';
@@ -8306,10 +8396,17 @@
       '<div class="form-row" style="margin-top:14px">' +
         '<div class="field"><label>' + esc(t('groups.memberType')) + '</label>' +
           '<select id="gm-type"><option value="profile">' + esc(t('groups.type.profile')) + '</option>' +
-          '<option value="contact">' + esc(t('groups.type.contact')) + '</option></select></div>' +
+          '<option value="contact">' + esc(t('groups.type.contact')) + '</option>' +
+          (state.v34 ? '<option value="subcontractor">' + esc(t('company.subcontractor')) + '</option>' : '') +
+          '</select></div>' +
         '<div class="field"><label>' + esc(t('groups.member')) + '</label>' +
           '<select id="gm-member"></select></div>' +
       '</div>' +
+      (state.v34 ? '<div class="field" id="gm-company-field" hidden><label for="gm-company">' +
+        esc(t('company.subcontractor')) + '</label><select id="gm-company">' +
+        selectOptions(Object.assign({ '': t('ui.select') }, Object.fromEntries(state.subcontractors.map(function (company) {
+          return [company.id, company.company_name];
+        }))), '') + '</select></div>' : '') +
       '<div class="field"><label>' + esc(t('groups.role')) + '</label>' +
         '<input type="text" id="gm-role" placeholder="' + esc(t('groups.rolePh')) + '"></div>';
     var close = openModal(t('groups.members') + ' — ' + group.name, body,
@@ -8318,9 +8415,12 @@
     function fillMembers() {
       var type = document.getElementById('gm-type').value;
       var sel = document.getElementById('gm-member');
+      var company = document.getElementById('gm-company');
+      if (company) company.parentElement.hidden = type !== 'subcontractor';
+      var storedType = type === 'profile' ? 'profile' : 'contact';
       var taken = {};
       state.groupMembers.forEach(function (m) {
-        if (m.group_id === group.id && m.member_type === type) taken[m.member_id] = true;
+        if (m.group_id === group.id && m.member_type === storedType) taken[m.member_id] = true;
       });
       var opts = '';
       if (type === 'profile') {
@@ -8328,7 +8428,10 @@
           return '<option value="' + u.id + '">' + esc((u.display_name || u.email) + ' (' + t('role.' + u.role) + ')') + '</option>';
         }).join('');
       } else {
-        opts = state.contacts.filter(function (c) { return !taken[c.id]; }).map(function (c) {
+        opts = state.contacts.filter(function (c) {
+          return c.is_active !== false && !taken[c.id] &&
+            (type === 'subcontractor' ? Boolean(company.value && c.subcontractor_id === company.value) : !c.subcontractor_id);
+        }).map(function (c) {
           return '<option value="' + c.id + '">' +
             esc(((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || c.id) + '</option>';
         }).join('');
@@ -8336,6 +8439,8 @@
       sel.innerHTML = opts || '<option value="">' + esc(t('common.none')) + '</option>';
     }
     document.getElementById('gm-type').onchange = fillMembers;
+    var companyPicker = document.getElementById('gm-company');
+    if (companyPicker) companyPicker.onchange = fillMembers;
     fillMembers();
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('gm-add').onclick = async function () {
@@ -8345,7 +8450,7 @@
         if (!mid) { toast(t('groups.pickMember'), 'error'); btn.disabled = false; return; }
         var r = await sb.from('group_members').insert({
           group_id: group.id,
-          member_type: document.getElementById('gm-type').value,
+          member_type: document.getElementById('gm-type').value === 'profile' ? 'profile' : 'contact',
           member_id: mid,
           role: document.getElementById('gm-role').value.trim() || null
         });
@@ -9628,7 +9733,7 @@
       /* v6.1: default support group — new tickets for this site are
          auto-routed to it (Massimo's dispatch rule). */
       (state.v61
-        ? '<div class="field"><label>' + esc(t('sites.defaultGroup')) + '</label>' +
+        ? '<div class="field"><label>' + esc(t(state.v43 ? 'groups.dedicatedTeam' : 'sites.defaultGroup')) + '</label>' +
           '<select id="s-group"><option value="">' + esc(t('common.none')) + '</option>' +
           state.groups.filter(function (g) { return g.is_active !== false; }).map(function (g) {
             return '<option value="' + g.id + '"' + (site.default_group_id === g.id ? ' selected' : '') + '>' +
@@ -12501,7 +12606,7 @@
       (state.v61 && site.remote_owner_email
         ? '<dt>' + esc(t('sites.remoteOwnerEmail')) + '</dt><dd>' + esc(site.remote_owner_email) + '</dd>' : '') +
       (state.v61
-        ? '<dt>' + esc(t('sites.defaultGroup')) + '</dt><dd>' +
+        ? '<dt>' + esc(t(state.v43 ? 'groups.dedicatedTeam' : 'sites.defaultGroup')) + '</dt><dd>' +
           esc(site.default_group_id ? groupName(site.default_group_id) : '—') + '</dd>' : '') +
       '</dl>' +
       (canContract
