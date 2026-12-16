@@ -3,6 +3,14 @@
   'use strict';
   var catalogs = {
   "en": {
+    "contract.slaBreached": "SLA breached",
+    "contract.medianResponse": "Median response · 30 days",
+    "contract.medianClosure": "Median closure · 30 days",
+    "contract.maintenance": "Planned maintenance",
+    "contract.maintenanceRatio": "{done}/{due} due completed",
+    "contract.maintenanceNothingDue": "No maintenance due yet",
+    "contract.maintenanceNoPlan": "No maintenance scheduled this year",
+    "contract.metricsUnavailable": "Metrics unavailable",
     "contract.longiTeam": "LONGi Team",
     "contract.roleNotSpecified": "Role not specified",
     "contract.teamLoadError": "The full LONGi team could not be loaded.",
@@ -485,6 +493,14 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "contract.slaBreached": "SLA scaduti",
+    "contract.medianResponse": "Risposta mediana · 30 giorni",
+    "contract.medianClosure": "Chiusura mediana · 30 giorni",
+    "contract.maintenance": "Manutenzione programmata",
+    "contract.maintenanceRatio": "{done}/{due} previsti completati",
+    "contract.maintenanceNothingDue": "Nessuna manutenzione in scadenza",
+    "contract.maintenanceNoPlan": "Nessuna manutenzione programmata quest’anno",
+    "contract.metricsUnavailable": "Indicatori non disponibili",
     "contract.longiTeam": "Team LONGi",
     "contract.roleNotSpecified": "Ruolo non indicato",
     "contract.teamLoadError": "Impossibile caricare tutti i membri del team LONGi.",
@@ -2027,6 +2043,14 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "contract.slaBreached": "SLA dépassés",
+    "contract.medianResponse": "Réponse médiane · 30 jours",
+    "contract.medianClosure": "Clôture médiane · 30 jours",
+    "contract.maintenance": "Maintenance planifiée",
+    "contract.maintenanceRatio": "{done}/{due} prévus réalisés",
+    "contract.maintenanceNothingDue": "Aucune maintenance arrivée à échéance",
+    "contract.maintenanceNoPlan": "Aucune maintenance planifiée cette année",
+    "contract.metricsUnavailable": "Indicateurs indisponibles",
     "contract.longiTeam": "Équipe LONGi",
     "contract.roleNotSpecified": "Fonction non renseignée",
     "contract.teamLoadError": "Impossible de charger toute l’équipe LONGi.",
@@ -3568,6 +3592,14 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "contract.slaBreached": "SLA überschritten",
+    "contract.medianResponse": "Median Antwortzeit · 30 Tage",
+    "contract.medianClosure": "Median Abschlusszeit · 30 Tage",
+    "contract.maintenance": "Geplante Wartung",
+    "contract.maintenanceRatio": "{done}/{due} fällige erledigt",
+    "contract.maintenanceNothingDue": "Noch keine Wartung fällig",
+    "contract.maintenanceNoPlan": "Keine Wartung für dieses Jahr geplant",
+    "contract.metricsUnavailable": "Kennzahlen nicht verfügbar",
     "contract.longiTeam": "LONGi-Team",
     "contract.roleNotSpecified": "Rolle nicht angegeben",
     "contract.teamLoadError": "Das vollständige LONGi-Team konnte nicht geladen werden.",
@@ -5110,6 +5142,14 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "contract.slaBreached": "SLA vencidos",
+    "contract.medianResponse": "Mediana de respuesta · 30 días",
+    "contract.medianClosure": "Mediana de cierre · 30 días",
+    "contract.maintenance": "Mantenimiento programado",
+    "contract.maintenanceRatio": "{done}/{due} previstos completados",
+    "contract.maintenanceNothingDue": "Aún no vence ningún mantenimiento",
+    "contract.maintenanceNoPlan": "Sin mantenimiento programado este año",
+    "contract.metricsUnavailable": "Indicadores no disponibles",
     "contract.longiTeam": "Equipo LONGi",
     "contract.roleNotSpecified": "Función sin especificar",
     "contract.teamLoadError": "No se pudo cargar todo el equipo LONGi.",
@@ -6652,6 +6692,14 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "contract.slaBreached": "SLA ultrapassados",
+    "contract.medianResponse": "Resposta mediana · 30 dias",
+    "contract.medianClosure": "Fecho mediano · 30 dias",
+    "contract.maintenance": "Manutenção programada",
+    "contract.maintenanceRatio": "{done}/{due} previstos concluídos",
+    "contract.maintenanceNothingDue": "Nenhuma manutenção a vencer",
+    "contract.maintenanceNoPlan": "Sem manutenção programada este ano",
+    "contract.metricsUnavailable": "Indicadores indisponíveis",
     "contract.longiTeam": "Equipa LONGi",
     "contract.roleNotSpecified": "Função não especificada",
     "contract.teamLoadError": "Não foi possível carregar toda a equipa LONGi.",
@@ -8194,6 +8242,14 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "contract.slaBreached": "SLA超时",
+    "contract.medianResponse": "响应时间中位数 · 30天",
+    "contract.medianClosure": "关闭时间中位数 · 30天",
+    "contract.maintenance": "计划维护",
+    "contract.maintenanceRatio": "已完成到期项目 {done}/{due}",
+    "contract.maintenanceNothingDue": "暂无到期维护",
+    "contract.maintenanceNoPlan": "本年度暂无计划维护",
+    "contract.metricsUnavailable": "指标暂不可用",
     "contract.longiTeam": "隆基团队",
     "contract.roleNotSpecified": "未指定角色",
     "contract.teamLoadError": "无法加载完整的隆基团队。",

@@ -1342,7 +1342,7 @@
       else if (route.name === 'planning') { if (guard('plan.view')) await viewPlanning(view); }
       else if (route.name === 'calendar') { if (guard('plan.view')) await viewCalendar(view); }
       else if (route.name === 'site') { if (guard('site.view')) await viewSiteDetail(view, route.id); }
-      else if (route.name === 'contracts') { if (guard('site.view')) viewContracts(view); }
+      else if (route.name === 'contracts') { if (guard('site.view')) await viewContracts(view); }
       else if (route.name === 'users') { if (guard('user.manage')) await viewUsers(view); }
       else if (route.name === 'repository') await viewRepository(view);
       else if (route.name === 'sites') { if (guard('site.view')) await viewSites(view); }
@@ -5386,19 +5386,124 @@
   }
 
   /* --------------------------- user management -------------------------- */
-  function viewContracts(view) {
+  async function viewContracts(view) {
     var sites = state.sites.filter(function (site) {
       return !site.is_inbox && (!site.support_type || site.support_type === 'ltsa') &&
         L.isContractActive(state.contracts[site.id]);
     });
-    view.innerHTML = '<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1></div>' +
-      (sites.map(function (site) {
-        var contract = state.contracts[site.id];
-        var details = [contract.contract_reference, contract.contract_counterparty,
-          contract.valid_from, contract.valid_to, contract.coverage].filter(Boolean).join(' · ');
-        return '<section class="card"><h2><a href="#/site/' + esc(site.id) + '">' + esc(site.name) +
-          '</a></h2>' + contractBadgeFor(contract) + (details ? '<p>' + esc(details) + '</p>' : '') + '</section>';
-      }).join('') || '<div class="empty">' + esc(t('plant.noActiveContracts')) + '</div>');
+    var heading = '<div class="page-head"><h1>' + esc(t('ui.ltsa.contracts')) + '</h1></div>';
+    var now = new Date();
+    var cutoff = new Date(now.getTime() - 30 * 86400000).toISOString();
+    var number = new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 1 });
+    var statusList = '(' + L.TERMINAL_STATUSES.join(',') + ')';
+
+    async function readRows(makeQuery) {
+      var rows = [];
+      var size = 200;
+      var total;
+      for (var offset = 0; ; offset += size) {
+        var result = await makeQuery(offset ? undefined : { count: 'exact' })
+          .order('id').range(offset, offset + size - 1);
+        if (result.error) throw result.error;
+        if (offset === 0) total = result.count;
+        var page = result.data || [];
+        rows = rows.concat(page);
+        if (page.length < size || (total != null && rows.length >= total)) return rows;
+      }
+    }
+
+    async function loadMetrics(site) {
+      var projectIds = L.subtreeSiteIds(state.sites, site.id);
+      var today;
+      try {
+        var dateParts = new Intl.DateTimeFormat('en', {
+          timeZone: ticketTimeZone(site), year: 'numeric', month: '2-digit', day: '2-digit'
+        }).formatToParts(now);
+        var parts = Object.fromEntries(dateParts.map(function (part) { return [part.type, part.value]; }));
+        today = [parts.year, parts.month, parts.day].join('-');
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        today = ymd(now);
+      }
+      var year = Number(today.slice(0, 4));
+      var timeColumns = state.v15 ? ',first_notified_at,taken_in_charge_at' : '';
+      var fields = 'id,status,created_at,responded_at,closed_at,visited_at,resolved_at,sla_response_at,sla_onsite_at,sla_resolve_at' + timeColumns;
+      var results = await Promise.allSettled([
+        readRows(function (options) {
+          return baseTicketQuery(fields, options).in('site_id', projectIds)
+            .or('status.not.in.' + statusList + ',updated_at.gte.' + cutoff);
+        }),
+        state.v7 ? readRows(function (options) {
+          return baseTicketQuery('id,status,planned_date', options).in('site_id', projectIds).eq('tracker', 'maintenance')
+            .gte('planned_date', year + '-01-01').lt('planned_date', (year + 1) + '-01-01');
+        }) : Promise.resolve([])
+      ]);
+
+      function medianHours(tickets, endTime) {
+        var times = tickets.flatMap(function (ticket) {
+          var end = Date.parse(endTime(ticket));
+          var start = Date.parse(ticket.first_notified_at || ticket.created_at);
+          return end >= Date.parse(cutoff) && end <= now.getTime() && end >= start ? [(end - start) / 3600000] : [];
+        }).sort(function (a, b) { return a - b; });
+        var middle = Math.floor(times.length / 2);
+        if (!times.length) return '—';
+        var value = times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
+        return number.format(value) + ' h';
+      }
+
+      function metric(label, value, tone) {
+        return '<div class="ltsa-metric' + (tone ? ' ' + tone : '') + '"><dt>' + esc(label) +
+          '</dt><dd>' + esc(value) + '</dd></div>';
+      }
+
+      var ticketMetrics = '<p class="muted">' + esc(t('contract.metricsUnavailable')) + '</p>';
+      if (results[0].status === 'fulfilled') {
+        var tickets = results[0].value;
+        var active = tickets.filter(function (ticket) { return !L.TERMINAL_STATUSES.includes(ticket.status); });
+        var inProgress = active.filter(function (ticket) { return ticket.status === 'in_progress'; }).length;
+        var breached = active.filter(function (ticket) { return L.isSlaBreached(ticket, now); }).length;
+        ticketMetrics = '<dl class="ltsa-metrics">' +
+          metric(t('ui.ticket.aperti'), active.length) +
+          metric(t('status.in_progress'), inProgress) +
+          metric(t('contract.slaBreached'), breached, breached ? 'ltsa-metric-alert' : '') +
+          metric(t('contract.medianResponse'), medianHours(tickets, L.responseStoppedAt)) +
+          metric(t('contract.medianClosure'), medianHours(tickets, function (ticket) { return ticket.closed_at; })) +
+          '</dl>';
+      }
+
+      var maintenanceHtml = '<p class="muted">' + esc(t('contract.metricsUnavailable')) + '</p>';
+      if (results[1].status === 'fulfilled') {
+        var planned = results[1].value;
+        var due = planned.filter(function (ticket) { return ticket.planned_date.slice(0, 10) <= today; });
+        var maintenance = L.maintenanceProgress(due);
+        maintenanceHtml = maintenance.total ?
+          '<div class="ltsa-maint-value' + (maintenance.done < maintenance.total ? ' ltsa-maint-alert' : '') + '">' +
+            '<strong>' + esc(new Intl.NumberFormat(currentLocale(), { style: 'percent' }).format(maintenance.done / maintenance.total)) + '</strong> ' +
+            '<span>' + esc(t('contract.maintenanceRatio', { done: maintenance.done, due: maintenance.total })) + '</span></div>' +
+            '<progress max="' + maintenance.total + '" value="' + maintenance.done + '" aria-label="' +
+              esc(t('contract.maintenance')) + '"></progress>' :
+          '<p class="muted">' + esc(t(planned.length ? 'contract.maintenanceNothingDue' : 'contract.maintenanceNoPlan')) + '</p>';
+      }
+      return ticketMetrics + '<div class="ltsa-maintenance"><h3>' + esc(t('contract.maintenance')) +
+        '</h3>' + maintenanceHtml + '</div>';
+    }
+
+    view.innerHTML = heading + (sites.map(function (site, index) {
+      var contract = state.contracts[site.id];
+      var details = [contract.contract_reference, contract.contract_counterparty,
+        contract.valid_from, contract.valid_to, contract.coverage].filter(Boolean).join(' · ');
+      return '<section class="card ltsa-summary"><div class="ltsa-summary-info"><h2><a href="#/site/' +
+        esc(site.id) + '">' + esc(site.name) + '</a></h2>' + contractBadgeFor(contract) +
+        (details ? '<p class="muted">' + esc(details) + '</p>' : '') + '</div>' +
+        '<div class="ltsa-summary-metrics" data-ltsa-kpis="' + index + '" aria-busy="true">' +
+        '<p class="muted">' + esc(t('common.loading')) + '</p></div></section>';
+    }).join('') || '<div class="empty">' + esc(t('plant.noActiveContracts')) + '</div>');
+
+    await Promise.all(sites.map(async function (site, index) {
+      var panel = view.querySelector('[data-ltsa-kpis="' + index + '"]');
+      panel.innerHTML = await loadMetrics(site);
+      panel.setAttribute('aria-busy', 'false');
+    }));
   }
 
   async function openOperationsAssignments(user) {
