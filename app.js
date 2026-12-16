@@ -1341,15 +1341,16 @@
         { id: 'sites',     href: '#/sites',     label: t('nav.sites'),     perm: 'site.view' },
         { id: 'contracts', href: '#/contracts', label: t('ui.ltsa.contracts'), perm: 'site.view' },
         { id: 'contacts',  href: '#/contacts',  label: t('nav.contacts'),  perm: 'contact.manage' },
-        /* v6.1: support groups (dispatch rules per Massimo) */
-        { id: 'groups',    href: '#/groups',    label: t('ui.engineers.teams'), perm: 'group.manage' },
         /* v6.2: email notifications admin (item 15) */
         { id: 'email',     href: '#/email',     label: t('nav.email'),     perm: 'email.manage' },
         { id: 'workflow',  href: '#/workflow',  label: t('nav.workflow'),  perm: 'workflow.manage' },
         { id: 'fields',    href: '#/fields',    label: t('nav.fields'),    perm: 'field.manage' },
         /* v8: dictionaries + tracker registry (governed settings) */
-        { id: 'settings',  href: '#/settings',  label: t('nav.settings'),  perm: 'settings.manage' },
-        { id: 'users',     href: '#/users',     label: t('nav.users'),     perm: 'user.manage' }
+        { id: 'settings',  href: '#/settings',  label: t('nav.settings'),  perm: 'settings.manage' }
+      ] },
+      { title: t('nav.group.members'), links: [
+        { id: 'users',     href: '#/users',     label: t('nav.users'),     perm: 'user.manage' },
+        { id: 'groups',    href: '#/groups',    label: t('ui.engineers.teams'), perm: 'group.manage' }
       ] }
     ];
     var navHtml = groups.map(function (g) {
@@ -5830,9 +5831,26 @@
       if (result.error) throw result.error;
       if (result.data) bcc = result.data.recipients;
     }
-    var options = { '': t('ui.select.contact') };
-    state.contacts.filter(function (c) { return c.email && c.is_active !== false; }).forEach(function (c) {
-      options[c.email] = [c.first_name, c.last_name, c.email].filter(Boolean).join(' ');
+    var options = Object.create(null);
+    options[''] = t('ui.select.contact');
+    var knownAddresses = new Set();
+    function addAddress(email, label) {
+      var address = (email || '').trim();
+      if (!address || knownAddresses.has(address.toLowerCase())) return;
+      knownAddresses.add(address.toLowerCase());
+      options[address] = label + ' · ' + address;
+    }
+    state.contacts.filter(function (contact) { return contact.email && contact.is_active !== false; }).forEach(function (contact) {
+      var company = state.customers.find(function (entry) { return entry.id === contact.customer_id; }) ||
+        state.subcontractors.find(function (entry) { return entry.id === contact.subcontractor_id; });
+      addAddress(contact.email, [[contact.first_name, contact.last_name].filter(Boolean).join(' '),
+        company ? company.company_name : contact.company].filter(Boolean).join(' · '));
+    });
+    var directoryAddresses = new Set(state.contacts.map(function (contact) { return (contact.email || '').trim().toLowerCase(); }));
+    state.customers.forEach(function (customer) {
+      if (!directoryAddresses.has((customer.contact_email || '').trim().toLowerCase())) {
+        addAddress(customer.contact_email, [customer.contact_name, customer.company_name].filter(Boolean).join(' · '));
+      }
     });
     var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
     var noticeBody = notice ? t('mail.linkNotice', { number: L.formatTicketNo(ticket.ticket_no) }) : '';
@@ -7182,6 +7200,57 @@
         esc(t('common.migrationRequired').replace('{v}', 'v6')) + '</div></div>';
       return;
     }
+    var tabs = { people: t('contacts.people') };
+    if (state.v3) tabs.customer = t('customers.title');
+    if (state.v34) tabs.subcontractor = t('company.subcontractors');
+    var tab = Object.prototype.hasOwnProperty.call(tabs, viewContacts._tab) ? viewContacts._tab : 'people';
+    var header = '<div class="page-head"><h1>' + esc(t('contacts.title')) + '</h1>' +
+      (tab === 'people' ? '<button class="btn btn-primary" id="contact-new">+ ' + esc(t('contacts.new')) + '</button>' : '') +
+      '</div><div class="tabs" style="margin-bottom:14px">' + Object.keys(tabs).map(function (key) {
+        return '<button data-contact-tab="' + key + '"' + (key === tab ? ' class="active" aria-current="true"' : '') +
+          '>' + esc(tabs[key]) + '</button>';
+      }).join('') + '</div>';
+    function bindTabs() {
+      view.querySelectorAll('[data-contact-tab]').forEach(function (button) {
+        button.onclick = function () {
+          viewContacts._tab = button.dataset.contactTab;
+          viewContacts(view);
+          view.querySelector('[data-contact-tab="' + button.dataset.contactTab + '"]').focus();
+        };
+      });
+    }
+    function refresh() {
+      var open = Array.from(view.querySelectorAll('details[data-company-id][open]'), function (row) { return row.dataset.companyId; });
+      loadReferenceData().then(function () {
+        if (!view.isConnected) return;
+        viewContacts(view);
+        view.querySelectorAll('details[data-company-id]').forEach(function (row) {
+          row.open = open.includes(row.dataset.companyId);
+        });
+      }).catch(apiError);
+    }
+    if (tab !== 'people') {
+      view.innerHTML = header + companyDirectory(tab, tab === 'customer' ? state.customers : state.subcontractors);
+      bindTabs();
+      var create = view.querySelector('[data-company-new]');
+      if (create) create.onclick = function () { openCustomerModal(null, refresh, null, tab); };
+      view.querySelectorAll('[data-company-id]').forEach(function (row) {
+        var company = (tab === 'customer' ? state.customers : state.subcontractors).find(function (entry) {
+          return entry.id === row.dataset.companyId;
+        });
+        var edit = row.querySelector('[data-company-edit]');
+        if (edit) edit.onclick = function () { openCustomerModal(company, refresh, null, tab); };
+        var add = row.querySelector('[data-company-add-person]');
+        if (add) add.onclick = function () { openContactModal(null, refresh, { kind: tab, company: company }); };
+        row.querySelectorAll('[data-company-person]').forEach(function (button) {
+          button.onclick = function () {
+            openContactModal(state.contacts.find(function (person) { return person.id === button.dataset.companyPerson; }),
+              refresh, { kind: tab, company: company });
+          };
+        });
+      });
+      return;
+    }
     var q = (viewContacts._q || '').trim().toLowerCase();
     var list = state.contacts.filter(function (c) {
       if (!q) return true;
@@ -7209,10 +7278,7 @@
         '<td><button class="btn btn-sm" data-cedit="' + c.id + '">' + esc(t('common.edit')) + '</button> ' +
         '<button class="btn btn-sm btn-danger" data-cdel="' + c.id + '">' + esc(t('common.delete')) + '</button></td></tr>';
     }).join('');
-    view.innerHTML =
-      '<div class="page-head"><h1>' + esc(t('contacts.title')) + '</h1>' +
-      '<button class="btn btn-primary" id="contact-new">+ ' + esc(t('contacts.new')) + '</button></div>' +
-      '<p class="muted">' + esc(t('contacts.sub')) + '</p>' +
+    view.innerHTML = header +
       '<div class="card"><div style="margin-bottom:10px">' +
       '<input type="text" id="contact-q" class="input" style="max-width:320px" placeholder="' +
         esc(t('contacts.searchPh')) + '" value="' + esc(viewContacts._q || '') + '"></div>' +
@@ -7224,6 +7290,7 @@
       '</tr></thead><tbody>' +
       (rows || '<tr><td colspan="8"><div class="empty">' + esc(t('contacts.none')) + '</div></td></tr>') +
       '</tbody></table></div></div>';
+    bindTabs();
     document.getElementById('contact-q').oninput = function (e) {
       viewContacts._q = e.target.value;
       var pos = e.target.selectionStart;
@@ -7301,9 +7368,11 @@
 
   function companyDirectory(kind, companies) {
     var label = kind === 'customer' ? 'customers.title' : 'company.subcontractors';
+    var canManageCompany = L.can('site.manage', state.profile.role);
+    var canManagePeople = state.v34 && L.can('contact.manage', state.profile.role);
     return '<section class="card"><div class="page-head"><h2>' + esc(t(label)) + '</h2>' +
-      '<button class="btn btn-sm" data-company-new="' + kind + '">+ ' +
-      esc(t(kind === 'customer' ? 'customers.new' : 'company.newSubcontractor')) + '</button></div>' +
+      (canManageCompany ? '<button class="btn btn-sm" data-company-new="' + kind + '">+ ' +
+        esc(t(kind === 'customer' ? 'customers.new' : 'company.newSubcontractor')) + '</button>' : '') + '</div>' +
       (companies.map(function (company) {
         var people = companyPeople(company.id, kind);
         return '<details class="company-entry" data-company-kind="' + kind + '" data-company-id="' + esc(company.id) + '">' +
@@ -7317,9 +7386,11 @@
               (site.subcontractor_contract_reference ? ' · ' + esc(site.subcontractor_contract_reference) : '') + '</p>';
           }).join('') : '') +
           (company.note ? '<p>' + esc(company.note) + '</p>' : '') +
-          '<div class="form-actions"><button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) +
-          '</button> <button class="btn btn-sm" data-company-add-person>+ ' + esc(t('contacts.new')) + '</button></div>' +
-          companyReferenceContact(company, people) + companyContactList(people, true) + '</details>';
+          ((canManageCompany || canManagePeople) ? '<div class="form-actions">' +
+            (canManageCompany ? '<button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) + '</button> ' : '') +
+            (canManagePeople ? '<button class="btn btn-sm" data-company-add-person>+ ' + esc(t('contacts.new')) + '</button>' : '') +
+            '</div>' : '') +
+          companyReferenceContact(company, people) + companyContactList(people, canManagePeople) + '</details>';
       }).join('') || '<p class="muted">' + esc(t('common.none')) + '</p>') + '</section>';
   }
 
@@ -7460,21 +7531,8 @@
         }).join('') + ('<p><a href="#/planning">' + esc(t('ui.planning')) + '</a></p></section>'));
     }
     if (!view.isConnected) return;
-    if (state.v34) {
-      view.insertAdjacentHTML('beforeend', companyDirectory('customer', state.customers) +
-        companyDirectory('subcontractor', state.subcontractors));
-    }
     function refresh() {
-      var open = Array.from(view.querySelectorAll('details[data-company-id][open]')).map(function (row) {
-        return row.dataset.companyKind + ':' + row.dataset.companyId;
-      });
-      loadReferenceData().then(async function () {
-        if (!view.isConnected) return;
-        await viewGroups(view);
-        view.querySelectorAll('details[data-company-id]').forEach(function (row) {
-          row.open = open.includes(row.dataset.companyKind + ':' + row.dataset.companyId);
-        });
-      });
+      loadReferenceData().then(function () { if (view.isConnected) viewGroups(view); }).catch(apiError);
     }
     view.querySelectorAll('[data-edit-longi-engineer]').forEach(function (button) {
       button.onclick = function () {
@@ -7482,25 +7540,6 @@
           return engineer.id === button.dataset.editLongiEngineer;
         }), refresh);
       };
-    });
-    view.querySelectorAll('[data-company-new]').forEach(function (button) {
-      button.onclick = function () { openCustomerModal(null, refresh, null, button.dataset.companyNew); };
-    });
-    view.querySelectorAll('[data-company-id]').forEach(function (row) {
-      var kind = row.dataset.companyKind;
-      var company = (kind === 'customer' ? state.customers : state.subcontractors).find(function (entry) {
-        return entry.id === row.dataset.companyId;
-      });
-      row.querySelector('[data-company-edit]').onclick = function () { openCustomerModal(company, refresh, null, kind); };
-      row.querySelector('[data-company-add-person]').onclick = function () {
-        openContactModal(null, refresh, { kind: kind, company: company });
-      };
-      row.querySelectorAll('[data-company-person]').forEach(function (button) {
-        button.onclick = function () {
-          openContactModal(state.contacts.find(function (person) { return person.id === button.dataset.companyPerson; }),
-            refresh, { kind: kind, company: company });
-        };
-      });
     });
     document.getElementById('group-new').onclick = function () {
       openGroupModal(null, refresh);
