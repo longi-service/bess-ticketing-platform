@@ -12470,6 +12470,65 @@
     toolbar.querySelector('[data-layout-reset]').onclick = function () { persist(true); };
   }
 
+  async function ltsaContactSummary(site, contract) {
+    var team = state.groups.find(function (group) {
+      return group.id === site.default_group_id && group.is_active !== false && !group.coverage_only;
+    });
+    var members = team ? state.groupMembers.filter(function (member) { return member.group_id === team.id; }) : [];
+    var internal = new Map(members.filter(function (member) { return member.member_type === 'profile'; })
+      .map(function (member) { return [member.member_id, member.role]; }));
+    var loadError = false;
+    if (state.v24) {
+      var assignments = await sb.from('ltsa_profile_assignments').select('profile_id').eq('site_id', site.id);
+      loadError = Boolean(assignments.error);
+      (assignments.data || []).forEach(function (assignment) {
+        if (!internal.has(assignment.profile_id)) internal.set(assignment.profile_id, null);
+      });
+    }
+    var staff = [];
+    if (internal.size) {
+      var profiles = await sb.from('profiles')
+        .select('id,display_name,email,phone,role' + (state.v26 ? ',staff_function' : ''))
+        .in('id', Array.from(internal.keys())).neq('role', 'customer').eq('is_active', true).order('display_name');
+      loadError = loadError || Boolean(profiles.error);
+      staff = (profiles.data || []).map(function (profile) {
+        return {
+          first_name: profile.display_name || profile.email,
+          role: staffFunction(internal.get(profile.id) || profile.staff_function || profile.role),
+          email: profile.email,
+          phone: profile.phone
+        };
+      });
+    }
+    var linked = new Set((state.contractContacts || {})[contract.id] || []);
+    members.forEach(function (member) {
+      if (member.member_type === 'contact') linked.add(member.member_id);
+    });
+    var people = state.contacts.filter(function (person) {
+      return person.is_active !== false && (linked.has(person.id) ||
+        (site.customer_id && person.customer_id === site.customer_id) ||
+        (site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
+    }).map(function (person) {
+      var companies = person.subcontractor_id ? state.subcontractors : state.customers;
+      var companyId = person.subcontractor_id || person.customer_id;
+      var company = (companies || []).find(function (entry) { return entry.id === companyId; });
+      var organization = company ? company.company_name : person.company;
+      return Object.assign({}, person, {
+        role: [person.role || t('contract.roleNotSpecified'), organization].filter(Boolean).join(' · ')
+      });
+    });
+    return '<div class="ltsa-contact-summary"><h3>' + esc(t('contract.contacts')) + '</h3>' +
+      [
+        ['contract.longiTeam', staff, loadError],
+        ['company.subcontractors', people.filter(function (person) { return person.subcontractor_id; })],
+        ['contacts.title', people.filter(function (person) { return !person.subcontractor_id; })]
+      ].map(function (category) {
+        return '<h4>' + esc(t(category[0])) + '</h4>' +
+          (category[2] ? '<p class="muted">' + esc(t('contract.teamLoadError')) + '</p>' : '') +
+          (category[1].length || !category[2] ? companyContactList(category[1], false) : '');
+      }).join('') + '</div>';
+  }
+
   async function viewSiteDetail(view, id) {
     var site = state.sites.find(function (s) { return s.id === id; });
     if (!site) {
@@ -12656,18 +12715,11 @@
         '<dt>' + esc(t('contract.penaltyResolve')) + '</dt><dd>' + esc(contract.penalty_resolve || t('contract.penaltyNotSpecified')) + '</dd>' +
         '</dl>'
       : '<div class="empty">' + esc(t('sites.contract.none')) + '</div>';
-    var contractPeople = [];
-    if (state.v34 && contract && state.profile.role !== 'customer') {
-      var existingLinks = (state.contractContacts || {})[contract.id] || [];
-      contractPeople = state.contacts.filter(function (person) {
-        return person.is_active !== false && (existingLinks.includes(person.id) ||
-          (site.customer_id && person.customer_id === site.customer_id) ||
-          (site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
-      });
-    }
+    var contractContactsHtml = contract && tab === 'overview' && state.profile.role !== 'customer'
+      ? await ltsaContactSummary(site, contract) : '';
     var ccard =
       '<div class="card"><h2>' + esc(t('sites.contractInfo')) + '</h2>' + csum +
-      (contractPeople.length ? '<h3>' + esc(t('contract.contacts')) + '</h3>' + companyContactList(contractPeople, false) : '') +
+      contractContactsHtml +
       contractOpenTicketsTable() +
       '</div>';
 

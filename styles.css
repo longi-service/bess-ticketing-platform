@@ -1378,3 +1378,6 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .users-table-scroll { overflow-x: auto; }
 .users-table th, .users-table td { white-space: nowrap; padding-block: 6px; }
 .users-table .users-summary { max-width: 13rem; overflow: hidden; text-overflow: ellipsis; }
+
+.ltsa-contact-summary h4 { margin: 12px 0 5px; font-size: 13px; }
+.ltsa-contact-summary .company-people, .ltsa-contact-summary p { margin-block: 4px 8px; }

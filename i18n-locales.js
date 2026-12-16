@@ -3,6 +3,9 @@
   'use strict';
   var catalogs = {
   "en": {
+    "contract.longiTeam": "LONGi Team",
+    "contract.roleNotSpecified": "Role not specified",
+    "contract.teamLoadError": "The full LONGi team could not be loaded.",
     "users.zones": "Zones",
     "users.directZones": "Direct zone memberships",
     "users.inactive": "Inactive",
@@ -482,6 +485,9 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "contract.longiTeam": "Team LONGi",
+    "contract.roleNotSpecified": "Ruolo non indicato",
+    "contract.teamLoadError": "Impossibile caricare tutti i membri del team LONGi.",
     "users.zones": "Zone",
     "users.directZones": "Zone assegnate direttamente",
     "users.inactive": "Inattivo",
@@ -2021,6 +2027,9 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "contract.longiTeam": "Équipe LONGi",
+    "contract.roleNotSpecified": "Fonction non renseignée",
+    "contract.teamLoadError": "Impossible de charger toute l’équipe LONGi.",
     "users.zones": "Zones",
     "users.directZones": "Zones affectées directement",
     "users.inactive": "Inactif",
@@ -3559,6 +3568,9 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "contract.longiTeam": "LONGi-Team",
+    "contract.roleNotSpecified": "Rolle nicht angegeben",
+    "contract.teamLoadError": "Das vollständige LONGi-Team konnte nicht geladen werden.",
     "users.zones": "Zonen",
     "users.directZones": "Direkt zugewiesene Zonen",
     "users.inactive": "Inaktiv",
@@ -5098,6 +5110,9 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "contract.longiTeam": "Equipo LONGi",
+    "contract.roleNotSpecified": "Función sin especificar",
+    "contract.teamLoadError": "No se pudo cargar todo el equipo LONGi.",
     "users.zones": "Zonas",
     "users.directZones": "Zonas asignadas directamente",
     "users.inactive": "Inactivo",
@@ -6637,6 +6652,9 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "contract.longiTeam": "Equipa LONGi",
+    "contract.roleNotSpecified": "Função não especificada",
+    "contract.teamLoadError": "Não foi possível carregar toda a equipa LONGi.",
     "users.zones": "Zonas",
     "users.directZones": "Zonas atribuídas diretamente",
     "users.inactive": "Inativo",
@@ -8176,6 +8194,9 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "contract.longiTeam": "隆基团队",
+    "contract.roleNotSpecified": "未指定角色",
+    "contract.teamLoadError": "无法加载完整的隆基团队。",
     "users.zones": "区域",
     "users.directZones": "直接分配的区域",
     "users.inactive": "未启用",
