@@ -6187,7 +6187,8 @@
       ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : replyRecipients.to.join(', ')) +
       ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : replyRecipients.cc.join(', ')) +
       ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
-      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') + (history || ''),
+      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') +
+      '<div class="inline-err" id="mail-error" role="alert" hidden></div>' + (history || ''),
       ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +
       ('<button class="btn btn-primary" id="mail-send">' + esc(t('ui.send.email')) + '</button>'), true);
     function field(key) { return document.getElementById('mail-' + key); }
@@ -6206,11 +6207,13 @@
     var activeDraft = draft && draft.id;
     async function save(send) {
       var buttons = [field('draft'), field('send')];
+      var errorBox = field('error');
+      errorBox.hidden = true;
+      var canEdit = true;
       buttons.forEach(function (b) { b.disabled = true; });
       try {
         if (!addresses('to').length || !field('subject').value.trim() || !field('body').value.trim()) {
-          toast(t('ui.enter.a.to.address.subject.and.message'), 'error');
-          return;
+          throw new Error(t('ui.enter.a.to.address.subject.and.message'));
         }
         var saved = await sb.rpc('save_ticket_mail_draft', {
           p_ticket: ticket.id, p_draft: activeDraft || null, p_to: addresses('to'), p_cc: addresses('cc'),
@@ -6218,6 +6221,7 @@
           p_reply: (draft && draft.reply_to_message_id) || (reply && reply.id) || null
         });
         if (saved.error) throw saved.error;
+        if (typeof saved.data !== 'string' || !saved.data) throw new Error(t('mail.draftIdMissing'));
         activeDraft = saved.data;
         if (send) {
           var sent = await sb.functions.invoke('send-email', { body: { ticket_mail_id: activeDraft } });
@@ -6226,17 +6230,32 @@
             if (!detail && sent.error && sent.error.context) {
               try { detail = (await sent.error.context.json()).error; } catch (e) {}
             }
-            close();
-            await renderTicketMail(ticket);
-            toast(detail ? translateRpcError(detail) : t('ui.could.not.confirm.sending.check.the.email.status'), 'error');
-            return;
+            var message = /^['"]?to['"]? is required[.]?$/i.test(detail || '')
+              ? t('mail.senderNeedsUpdate')
+              : detail || t('ui.could.not.confirm.sending.check.the.email.status');
+            throw new Error(message);
           }
           toast(sent.data.simulated ? t('ui.demo.email.simulated') : t('ui.email.accepted.by.the.mail.server'), 'ok');
         }
         close();
         await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
-      } catch (e) { apiError(e); }
-      finally { buttons.forEach(function (b) { b.disabled = false; }); }
+      } catch (error) {
+        errorBox.textContent = translateRpcError(error.message || t('common.error'));
+        errorBox.hidden = false;
+        if (send && activeDraft) {
+          try {
+            var current = await sb.from('ticket_mail_messages').select('status').eq('id', activeDraft).maybeSingle();
+            if (current.data && current.data.status !== 'draft') {
+              canEdit = false;
+              await renderTicketMail(ticket);
+            }
+          } catch (statusError) {
+            // Keep the original error visible when status lookup fails.
+          }
+        }
+      } finally {
+        if (canEdit) buttons.forEach(function (b) { b.disabled = false; });
+      }
     }
     field('draft').onclick = function () { save(false); };
     field('send').onclick = function () { save(true); };

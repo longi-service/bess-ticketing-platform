@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "mail.senderNeedsUpdate": "The mail service needs an update to send ticket drafts. The recipient is already in the draft.",
+    "mail.draftIdMissing": "The server did not return a draft ID. No email was submitted.",
     "contract.slaBreached": "SLA breached",
     "contract.medianResponse": "Median response · 30 days",
     "contract.medianClosure": "Median closure · 30 days",
@@ -493,6 +495,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "mail.senderNeedsUpdate": "Il servizio email va aggiornato per inviare le bozze dei ticket. Il destinatario è già nella bozza.",
+    "mail.draftIdMissing": "Il server non ha restituito l’identificativo della bozza. Nessuna email è stata inoltrata al servizio di invio.",
     "contract.slaBreached": "SLA scaduti",
     "contract.medianResponse": "Risposta mediana · 30 giorni",
     "contract.medianClosure": "Chiusura mediana · 30 giorni",
@@ -2043,6 +2047,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "mail.senderNeedsUpdate": "Le service de messagerie doit être mis à jour pour envoyer les brouillons des tickets. Le destinataire figure déjà dans le brouillon.",
+    "mail.draftIdMissing": "Le serveur n’a pas renvoyé l’identifiant du brouillon. Aucun e-mail n’a été soumis.",
     "contract.slaBreached": "SLA dépassés",
     "contract.medianResponse": "Réponse médiane · 30 jours",
     "contract.medianClosure": "Clôture médiane · 30 jours",
@@ -3592,6 +3598,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "mail.senderNeedsUpdate": "Der Maildienst muss aktualisiert werden, um Ticketentwürfe zu senden. Der Empfänger steht bereits im Entwurf.",
+    "mail.draftIdMissing": "Der Server hat keine Entwurfs-ID zurückgegeben. Es wurde keine E-Mail übermittelt.",
     "contract.slaBreached": "SLA überschritten",
     "contract.medianResponse": "Median Antwortzeit · 30 Tage",
     "contract.medianClosure": "Median Abschlusszeit · 30 Tage",
@@ -5142,6 +5150,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "mail.senderNeedsUpdate": "El servicio de correo debe actualizarse para enviar borradores de tickets. El destinatario ya está en el borrador.",
+    "mail.draftIdMissing": "El servidor no devolvió el identificador del borrador. No se envió ningún correo al servicio de envío.",
     "contract.slaBreached": "SLA vencidos",
     "contract.medianResponse": "Mediana de respuesta · 30 días",
     "contract.medianClosure": "Mediana de cierre · 30 días",
@@ -6692,6 +6702,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "mail.senderNeedsUpdate": "O serviço de e-mail precisa de ser atualizado para enviar rascunhos de tickets. O destinatário já está no rascunho.",
+    "mail.draftIdMissing": "O servidor não devolveu o identificador do rascunho. Nenhum e-mail foi enviado ao serviço de envio.",
     "contract.slaBreached": "SLA ultrapassados",
     "contract.medianResponse": "Resposta mediana · 30 dias",
     "contract.medianClosure": "Fecho mediano · 30 dias",
@@ -8242,6 +8254,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "mail.senderNeedsUpdate": "邮件服务需要更新才能发送工单草稿。草稿中已填写收件人。",
+    "mail.draftIdMissing": "服务器未返回草稿编号，邮件未提交发送。",
     "contract.slaBreached": "SLA超时",
     "contract.medianResponse": "响应时间中位数 · 30天",
     "contract.medianClosure": "关闭时间中位数 · 30天",
