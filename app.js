@@ -432,6 +432,11 @@
         }
       } catch (e) {}
     }
+    state.v37 = false;
+    try {
+      var repositoryProbe = await sb.from('repository_documents').select('id', { head: true });
+      state.v37 = !repositoryProbe.error;
+    } catch (e) {}
     state.v36 = false;
     if (state.v34) {
       try {
@@ -1131,7 +1136,7 @@
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings', 'repository'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
@@ -1296,6 +1301,7 @@
       else if (route.name === 'site') { if (guard('site.view')) await viewSiteDetail(view, route.id); }
       else if (route.name === 'contracts') { if (guard('site.view')) viewContracts(view); }
       else if (route.name === 'users') { if (guard('user.manage')) await viewUsers(view); }
+      else if (route.name === 'repository') await viewRepository(view);
       else if (route.name === 'sites') { if (guard('site.view')) await viewSites(view); }
       else if (route.name === 'contacts') { if (guard('contact.manage')) await viewContacts(view); }
       /* v6.1: support groups management */
@@ -1340,6 +1346,7 @@
       { title: t('nav.group.manage'), links: [
         { id: 'sites',     href: '#/sites',     label: t('nav.sites'),     perm: 'site.view' },
         { id: 'contracts', href: '#/contracts', label: t('ui.ltsa.contracts'), perm: 'site.view' },
+        ...(p.role !== 'customer' ? [{ id: 'repository', href: '#/repository', label: t('repository.title'), perm: null }] : []),
         { id: 'contacts',  href: '#/contacts',  label: t('nav.contacts'),  perm: 'contact.manage' },
         /* v6.2: email notifications admin (item 15) */
         { id: 'email',     href: '#/email',     label: t('nav.email'),     perm: 'email.manage' },
@@ -3059,6 +3066,7 @@
           (canFieldReport ? '<div style="margin-top:10px"><button class="btn btn-sm" id="fieldreport-btn">' +
             esc(t('common.edit')) + '</button></div>' : '') +
         '</div>' +
+        (state.v37 ? '<section class="card" id="ticket-repository"></section>' : '') +
         /* v7.11: service reports (mandatory before close, with signature). */
         (!isCustomer && state.v7
           ? '<div class="card"><h2>' + esc(t('ticket.serviceReport')) + '</h2>' +
@@ -3182,6 +3190,7 @@
       '</div></div>';
 
     view.innerHTML = html;
+    renderTicketRepository(view.querySelector('#ticket-repository'), ticket).catch(apiError);
     var resolutionSelect = document.getElementById('ticket-resolution-type');
     if (resolutionSelect && canSetResolution) resolutionSelect.onchange = async function () {
       resolutionSelect.disabled = true;
@@ -6971,6 +6980,336 @@
     return { support_type: type, plant_sla: sla, service_scope: serviceScope };
   }
 
+  var REPOSITORY_SHARED_ID = '00000000-0000-0000-0000-000000000000';
+  var REPOSITORY_BUCKET = 'project-repository';
+  var REPOSITORY_FORMATS = {
+    pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+    webp: 'image/webp', gif: 'image/gif', txt: 'text/plain', csv: 'text/csv',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    doc: 'application/msword', xls: 'application/vnd.ms-excel', ppt: 'application/vnd.ms-powerpoint'
+  };
+
+  function repositoryLink(scope, id) {
+    return '#/repository?' + new URLSearchParams({ scope: scope, owner: id });
+  }
+
+  function repositorySiteTree() {
+    var zones = state.zones || [];
+    var sites = state.sites.filter(function (site) { return !site.is_inbox; });
+    var nodes = zones.map(function (zone) {
+      return { key: 'zone:' + zone.id, label: zone.name, parent: zone.parent_id ? 'zone:' + zone.parent_id : '' };
+    }).concat(sites.map(function (site) {
+      var parentSite = sites.some(function (parent) { return parent.id === site.parent_site_id; });
+      var inZone = zones.some(function (zone) { return zone.id === site.zone_id; });
+      return { key: 'site:' + site.id, label: site.name, href: repositoryLink('site', site.id),
+        parent: inZone ? 'zone:' + site.zone_id : parentSite ? 'site:' + site.parent_site_id : '' };
+    }));
+    var grouped = new Map();
+    nodes.forEach(function (node) {
+      if (!grouped.has(node.parent)) grouped.set(node.parent, []);
+      grouped.get(node.parent).push(node);
+    });
+    function tree(parent) {
+      return (grouped.get(parent) || []).slice().sort(function (a, b) { return a.label.localeCompare(b.label); })
+        .map(function (node) {
+          var title = node.href ? '<a href="' + node.href + '">' + esc(node.label) + '</a>' : esc(node.label);
+          var children = list(node.key);
+          return '<li>' + title + children + '</li>';
+        }).join('');
+    }
+    function list(parent) {
+      var content = tree(parent);
+      return content ? '<ul>' + content + '</ul>' : '';
+    }
+    return list('');
+  }
+
+  async function previewModernOffice(url, mime) {
+    var response = await fetch(url);
+    if (!response.ok) throw new Error(t('common.error'));
+    var buffer = await response.arrayBuffer();
+    var zip = new DataView(buffer);
+    var decoder = new TextDecoder();
+    var directory = zip.byteLength - 22;
+    var limit = Math.max(0, directory - 65535);
+    while (directory >= limit && zip.getUint32(directory, true) !== 0x06054b50) directory--;
+    if (directory < limit || directory < 0) throw new Error(t('repository.officePreview'));
+    var count = zip.getUint16(directory + 10, true);
+    var offset = zip.getUint32(directory + 16, true);
+    var entries = new Map();
+    for (var i = 0; i < count; i++) {
+      if (zip.getUint32(offset, true) !== 0x02014b50) throw new Error(t('repository.officePreview'));
+      var nameSize = zip.getUint16(offset + 28, true);
+      var name = decoder.decode(new Uint8Array(buffer, offset + 46, nameSize));
+      entries.set(name, { method: zip.getUint16(offset + 10, true), size: zip.getUint32(offset + 20, true),
+        expanded: zip.getUint32(offset + 24, true), start: zip.getUint32(offset + 42, true) });
+      offset += 46 + nameSize + zip.getUint16(offset + 30, true) + zip.getUint16(offset + 32, true);
+    }
+    var xmlSizeLimit = 12 * 1024 * 1024;
+    async function readXml(name) {
+      var entry = entries.get(name);
+      if (!entry || entry.expanded > xmlSizeLimit || ![0, 8].includes(entry.method)) return null;
+      var start = entry.start + 30 + zip.getUint16(entry.start + 26, true) + zip.getUint16(entry.start + 28, true);
+      var data = new Uint8Array(buffer, start, entry.size);
+      var contents;
+      if (entry.method === 0) {
+        contents = decoder.decode(data);
+      } else {
+        var reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        var textDecoder = new TextDecoder();
+        var size = 0;
+        contents = '';
+        while (true) {
+          var chunk = await reader.read();
+          if (chunk.done) break;
+          size += chunk.value.byteLength;
+          if (size > xmlSizeLimit) { await reader.cancel(); return null; }
+          contents += textDecoder.decode(chunk.value, { stream: true });
+        }
+        contents += textDecoder.decode();
+      }
+      return new DOMParser().parseFromString(contents, 'application/xml');
+    }
+    function elements(node, name) { return node ? Array.from(node.getElementsByTagNameNS('*', name)) : []; }
+    function textRuns(node) { return elements(node, 't').map(function (item) { return item.textContent; }).join(''); }
+    function paragraphs(doc) {
+      return elements(doc, 'p').map(textRuns).filter(Boolean).map(function (line) { return '<p>' + esc(line) + '</p>'; }).join('');
+    }
+    if (mime === REPOSITORY_FORMATS.docx) return paragraphs(await readXml('word/document.xml'));
+    var slides = mime === REPOSITORY_FORMATS.pptx;
+    var path = slides ? /^ppt\/slides\/slide([0-9]+)\.xml$/ : /^xl\/worksheets\/sheet([0-9]+)\.xml$/;
+    var sections = Array.from(entries.keys()).filter(function (name) { return path.test(name); }).sort(function (a, b) {
+      return Number(a.match(path)[1]) - Number(b.match(path)[1]);
+    });
+    var strings = slides ? [] : elements(await readXml('xl/sharedStrings.xml'), 'si').map(textRuns);
+    var output = [];
+    for (var section of sections.slice(0, 20)) {
+      var xml = await readXml(section);
+      output.push('<h3>' + esc(t(slides ? 'repository.slide' : 'repository.sheet')) + ' ' + esc(section.match(path)[1]) + '</h3>');
+      output.push(slides ? paragraphs(xml) : '<div class="table-wrap"><table class="tbl"><tbody>' +
+        elements(xml, 'row').slice(0, 200).map(function (row) {
+          var column = 0;
+          return '<tr>' + elements(row, 'c').slice(0, 40).map(function (cell) {
+            var match = (cell.getAttribute('r') || '').match(/^[A-Z]+/);
+            var position = match ? Array.from(match[0]).reduce(function (n, letter) {
+              return n * 26 + letter.charCodeAt(0) - 64;
+            }, 0) - 1 : column;
+            if (position >= 40) return '';
+            var empty = '<td></td>'.repeat(Math.max(0, position - column));
+            column = position + 1;
+            var raw = elements(cell, 'v')[0];
+            var kind = cell.getAttribute('t');
+            var display = kind === 's' && raw ? strings[Number(raw.textContent)] :
+              kind === 'inlineStr' ? textRuns(cell) : raw && raw.textContent;
+            return empty + '<td>' + esc(display || '') + '</td>';
+          }).join('') + '</tr>';
+        }).join('') + '</tbody></table></div>');
+    }
+    return output.join('');
+  }
+
+  async function previewRepositoryDocument(doc) {
+    var close = openModal(doc.alias, '<div id="repository-preview" class="repository-preview">' +
+      esc(t('common.loading')) + '</div>', '', true);
+    var preview = document.getElementById('repository-preview');
+    try {
+      var result = await sb.storage.from(REPOSITORY_BUCKET).createSignedUrl(doc.id, 600);
+      if (result.error) throw result.error;
+      if (!preview.isConnected) return;
+      var url = result.data.signedUrl;
+      if (doc.mime_type.startsWith('image/')) {
+        preview.innerHTML = '<img alt="' + esc(doc.alias) + '" src="' + esc(url) + '">';
+      } else if (['text/plain', 'text/csv'].includes(doc.mime_type)) {
+        var response = await fetch(url);
+        if (!response.ok) throw new Error(t('common.error'));
+        var text = await response.text();
+        if (preview.isConnected) preview.innerHTML = '<pre>' + esc(text) + '</pre>';
+      } else if (doc.mime_type === 'application/pdf') {
+        preview.innerHTML = '<iframe title="' + esc(doc.alias) + '" src="' + esc(url) + '"></iframe>';
+      } else if ([REPOSITORY_FORMATS.docx, REPOSITORY_FORMATS.xlsx, REPOSITORY_FORMATS.pptx].includes(doc.mime_type)) {
+        var content = '';
+        try { content = await previewModernOffice(url, doc.mime_type); } catch (error) {}
+        if (!preview.isConnected) return;
+        preview.innerHTML = content ? '<p class="muted">' + esc(t('repository.simplified')) + '</p>' + content :
+          '<p>' + esc(t('repository.officePreview')) + '</p>';
+      } else {
+        preview.innerHTML = '<p>' + esc(t('repository.officePreview')) + '</p>';
+      }
+      preview.insertAdjacentHTML('beforeend', '<p><a href="' + esc(url) + '" target="_blank" rel="noopener">' +
+        esc(t('repository.openFile')) + '</a></p>');
+    } catch (error) {
+      if (preview.isConnected) { close(); apiError(error); }
+    }
+  }
+
+  function repositoryFormDialog(title, body, save) {
+    var close = openModal(title, body,
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-save').onclick = async function () {
+      var button = this;
+      var invalid = document.querySelector('#modal-root input:invalid');
+      if (invalid) { invalid.reportValidity(); return; }
+      button.disabled = true;
+      try { await save(); close(); await render(); }
+      catch (error) { apiError(error); button.disabled = false; }
+    };
+  }
+
+  async function viewRepository(view) {
+    if (state.profile.role === 'customer') {
+      view.innerHTML = '<p>' + esc(t('common.noPermissionView')) + '</p>';
+      return;
+    }
+    var params = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    var scope = params.get('scope') || 'shared';
+    var ownerId = scope === 'shared' ? REPOSITORY_SHARED_ID : params.get('owner');
+    var owner = (scope === 'site' ? state.sites : scope === 'subcontractor' ? state.subcontractors : [])
+      .find(function (entry) { return entry.id === ownerId; });
+    if (scope !== 'shared' && (!owner || owner.is_inbox)) {
+      view.innerHTML = '<a href="#/repository">' + esc(t('repository.title')) + '</a>';
+      return;
+    }
+    var results = await Promise.all([
+      sb.from('repository_folders').select('*').eq('scope', scope).eq('owner_id', ownerId),
+      sb.from('repository_documents').select('*').eq('scope', scope).eq('owner_id', ownerId).eq('ready', true).order('alias')
+    ]);
+    if (!view.isConnected) return;
+    var error = results.find(function (result) { return result.error; });
+    if (error) {
+      if (['42P01', 'PGRST205'].includes(error.error.code)) {
+        view.innerHTML = '<div class="inline-err">' + esc(t('common.migrationRequired').replace('{v}', 'v37')) + '</div>';
+        return;
+      }
+      throw error.error;
+    }
+    var folders = results[0].data || [];
+    var documents = results[1].data || [];
+    var folder = folders.find(function (row) { return row.id === params.get('folder'); }) || null;
+    var path = folder ? folder.path : [];
+    var root = repositoryLink(scope, ownerId);
+    function folderHref(row) { return root + '&folder=' + row.id; }
+    function samePath(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+    var parent = folders.find(function (row) { return samePath(row.path, path.slice(0, -1)); });
+    var children = folders.filter(function (row) { return samePath(row.path.slice(0, -1), path); })
+      .sort(function (a, b) { return a.path.at(-1).localeCompare(b.path.at(-1)); });
+    var visibleFiles = documents.filter(function (doc) { return doc.folder_id === (folder ? folder.id : null); });
+    var title = owner ? owner.name || owner.company_name : t('repository.shared');
+    view.innerHTML = '<div class="page-head"><h1>' + esc(t('repository.title')) + '</h1></div>' +
+      '<div class="repository-layout"><section class="card repository-tree">' +
+      '<p><a href="#/repository">' + esc(t('repository.shared')) + '</a></p><h2>' + esc(t('nav.sites')) + '</h2>' +
+      repositorySiteTree() + '<h2>' + esc(t('company.subcontractors')) + '</h2><ul>' +
+      state.subcontractors.map(function (entry) { return '<li><a href="' +
+        repositoryLink('subcontractor', entry.id) + '">' + esc(entry.company_name) + '</a></li>'; }).join('') +
+      '</ul></section><section class="card"><h2>' + esc([title].concat(path).join(' / ')) + '</h2>' +
+      '<p class="muted">' + esc(t(scope === 'shared' ? 'repository.attachable' : 'repository.protected')) + '</p>' +
+      (folder ? '<a href="' + (parent ? folderHref(parent) : root) + '">← ' + esc(t('repository.up')) + '</a>' : '') +
+      '<div class="form-actions"><button class="btn" id="repository-new-folder">' + esc(t('repository.newFolder')) +
+      '</button> <button class="btn btn-primary" id="repository-upload">' + esc(t('repository.upload')) + '</button></div>' +
+      '<ul class="repository-items">' + children.map(function (row) {
+        return '<li>📁 <a href="' + folderHref(row) + '">' + esc(row.path.at(-1)) + '</a></li>';
+      }).join('') + visibleFiles.map(function (doc) {
+        return '<li><button class="btn-link" data-repository-file="' + esc(doc.id) + '">' + esc(doc.alias) +
+          '</button> <span class="muted">' + esc(doc.file_name) + '</span></li>';
+      }).join('') + '</ul>' + (!children.length && !visibleFiles.length ? '<p>' + esc(t('common.none')) + '</p>' : '') +
+      '</section></div>';
+    view.querySelectorAll('[data-repository-file]').forEach(function (button) {
+      button.onclick = function () { previewRepositoryDocument(visibleFiles.find(function (doc) { return doc.id === button.dataset.repositoryFile; })); };
+    });
+    view.querySelector('#repository-new-folder').onclick = function () {
+      repositoryFormDialog(t('repository.newFolder'), '<div class="field"><label for="repository-folder-name">' +
+        esc(t('repository.folderName')) + '</label><input id="repository-folder-name" maxlength="100" required></div>', async function () {
+        var name = document.getElementById('repository-folder-name').value.trim();
+        if (!name || name.includes('/') || path.length >= 12) throw new Error(t('repository.folderInvalid'));
+        var result = await sb.from('repository_folders').insert({ scope: scope, owner_id: ownerId, path: path.concat(name) });
+        if (result.error) throw result.error;
+      });
+    };
+    view.querySelector('#repository-upload').onclick = function () {
+      repositoryFormDialog(t('repository.upload'), '<div class="field"><label for="repository-alias">' + esc(t('repository.alias')) +
+        '</label><input id="repository-alias" maxlength="180" required></div><div class="field"><input type="file" id="repository-file" required accept="' +
+        Object.keys(REPOSITORY_FORMATS).map(function (ext) { return '.' + ext; }).join(',') + '"></div>', async function () {
+        var file = document.getElementById('repository-file').files[0];
+        var alias = document.getElementById('repository-alias').value.trim();
+        var mime = file && REPOSITORY_FORMATS[file.name.split('.').pop().toLowerCase()];
+        if (!alias || !file || !mime || file.size > 52428800) throw new Error(t('repository.fileInvalid'));
+        var id = crypto.randomUUID();
+        var reserved = await sb.from('repository_documents').insert({ id: id, scope: scope, owner_id: ownerId,
+          folder_id: folder ? folder.id : null, alias: alias, file_name: file.name, mime_type: mime });
+        if (reserved.error) throw reserved.error;
+        var bucket = sb.storage.from(REPOSITORY_BUCKET);
+        try {
+          var upload = await bucket.upload(id, file, { contentType: mime, upsert: false });
+          if (upload.error) throw upload.error;
+          var ready = await sb.from('repository_documents').update({ ready: true }).eq('id', id).select('id').single();
+          if (ready.error) throw ready.error;
+        } catch (uploadError) {
+          var removed = await bucket.remove([id]);
+          if (!removed.error) await sb.from('repository_documents').delete().eq('id', id).eq('ready', false);
+          throw uploadError;
+        }
+      });
+    };
+  }
+
+  async function renderTicketRepository(container, ticket) {
+    if (!container) return;
+    var result = await sb.from('ticket_repository_documents')
+      .select('document_id, repository_documents(id,alias,file_name,mime_type)').eq('ticket_id', ticket.id);
+    if (!container.isConnected) return;
+    if (result.error) { container.textContent = translateRpcError(result.error.message); return; }
+    var docs = (result.data || []).map(function (row) { return row.repository_documents; }).filter(Boolean);
+    var staff = state.profile.role !== 'customer';
+    container.innerHTML = '<h2>' + esc(t('repository.title')) + '</h2>' +
+      (docs.map(function (doc) {
+        return '<p><button class="btn-link" data-ticket-repository-file="' + esc(doc.id) + '">' + esc(doc.alias) + '</button>' +
+          (staff ? ' <button class="btn btn-sm" data-ticket-repository-remove="' + esc(doc.id) + '">' + esc(t('common.remove')) + '</button>' : '') + '</p>';
+      }).join('') || '<p class="muted">' + esc(t('common.none')) + '</p>') +
+      (staff ? '<button class="btn btn-sm" id="ticket-repository-add">' + esc(t('repository.attach')) + '</button>' : '');
+    container.querySelectorAll('[data-ticket-repository-file]').forEach(function (button) {
+      button.onclick = function () { previewRepositoryDocument(docs.find(function (doc) { return doc.id === button.dataset.ticketRepositoryFile; })); };
+    });
+    container.querySelectorAll('[data-ticket-repository-remove]').forEach(function (button) {
+      button.onclick = async function () {
+        button.disabled = true;
+        var removed = await sb.from('ticket_repository_documents').delete().eq('ticket_id', ticket.id)
+          .eq('document_id', button.dataset.ticketRepositoryRemove);
+        if (removed.error) { apiError(removed.error); button.disabled = false; return; }
+        renderTicketRepository(container, ticket);
+      };
+    });
+    var add = container.querySelector('#ticket-repository-add');
+    if (!add) return;
+    add.onclick = async function () {
+      add.disabled = true;
+      try {
+        var shared = await sb.from('repository_documents').select('id,alias').eq('scope', 'shared').eq('ready', true).order('alias');
+        if (shared.error) throw shared.error;
+        if (!container.isConnected) return;
+        var options = { '': t('ui.select') };
+        (shared.data || []).forEach(function (doc) {
+          if (!docs.some(function (attached) { return attached.id === doc.id; })) options[doc.id] = doc.alias;
+        });
+        var close = openModal(t('repository.attach'), '<div class="field"><label for="ticket-repository-select">' +
+          esc(t('repository.shared')) + '</label><select required id="ticket-repository-select">' +
+          selectOptions(options, '') + '</select></div>',
+          '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+        document.getElementById('m-save').onclick = async function () {
+          var select = document.getElementById('ticket-repository-select');
+          if (!select.reportValidity()) return;
+          var inserted = await sb.from('ticket_repository_documents').insert({ ticket_id: ticket.id, document_id: select.value });
+          if (inserted.error && inserted.error.code !== '23505') { apiError(inserted.error); return; }
+          close();
+          renderTicketRepository(container, ticket);
+        };
+      } catch (error) { apiError(error); }
+      finally { add.disabled = false; }
+    };
+  }
+
   async function viewSites(view) {
     var q = (state.siteSearch || '').trim().toLowerCase();
     var children = {};
@@ -7385,6 +7724,8 @@
             return '<p><a href="#/site/' + esc(site.id) + '">' + esc(site.name) + '</a>' +
               (site.subcontractor_contract_reference ? ' · ' + esc(site.subcontractor_contract_reference) : '') + '</p>';
           }).join('') : '') +
+          (state.v37 && kind === 'subcontractor' ? '<p><a href="' + repositoryLink('subcontractor', company.id) +
+            '">' + esc(t('repository.documents')) + '</a></p>' : '') +
           (company.note ? '<p>' + esc(company.note) + '</p>' : '') +
           ((canManageCompany || canManagePeople) ? '<div class="form-actions">' +
             (canManageCompany ? '<button class="btn btn-sm" data-company-edit>' + esc(t('common.edit')) + '</button> ' : '') +
@@ -12111,6 +12452,8 @@
         contractBadgeFor(contract) +
         '<span class="badge status-open">' + openCount + ' ' + esc(t('sites.openTickets')) + '</span></div>' +
       '<h1 class="detail-title">' + esc(site.name) + '</h1>' +
+      (state.v37 && state.profile.role !== 'customer' ? '<p><a class="btn" href="' + repositoryLink('site', site.id) +
+        '">' + esc(t('repository.documents')) + '</a></p>' : '') +
       '<div class="tabs" id="site-tabs" style="margin-bottom:14px">' + siteTabBtns + '</div>' +
       tabBody;
     if (layoutAvailable) bindProjectLayout(view, panels, layout);

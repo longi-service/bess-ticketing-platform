@@ -1364,3 +1364,11 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   .project-layout-positioned [data-layout-earlier],
   .project-layout-positioned [data-layout-later] { display: none; }
 }
+
+.repository-layout { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 3fr); gap: 16px; }
+.repository-tree ul, .repository-items { padding-inline-start: 20px; overflow-wrap: anywhere; }
+.repository-tree li, .repository-items li { margin-block: 6px; }
+.repository-preview iframe { width: 100%; height: 65vh; border: 0; }
+.repository-preview img { display: block; max-width: 100%; max-height: 65vh; margin-inline: auto; }
+.repository-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .repository-layout { grid-template-columns: minmax(0, 1fr); } }
