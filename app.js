@@ -7238,6 +7238,9 @@
     var children = folders.filter(function (row) { return samePath(row.path.slice(0, -1), path); })
       .sort(function (a, b) { return a.path.at(-1).localeCompare(b.path.at(-1)); });
     var visibleFiles = documents.filter(function (doc) { return doc.folder_id === (folder ? folder.id : null); });
+    var destinations = { '': t('repository.rootFolder') };
+    folders.slice().sort(function (a, b) { return a.path.join(' / ').localeCompare(b.path.join(' / ')); })
+      .forEach(function (row) { destinations[row.id] = row.path.join(' / '); });
     var title = owner ? owner.name || owner.company_name : t('repository.shared');
     view.innerHTML = '<div class="page-head"><h1>' + esc(t('repository.title')) + '</h1></div>' +
       '<div class="repository-layout"><section class="card repository-tree">' +
@@ -7254,11 +7257,32 @@
         return '<li>📁 <a href="' + folderHref(row) + '">' + esc(row.path.at(-1)) + '</a></li>';
       }).join('') + visibleFiles.map(function (doc) {
         return '<li><button class="btn-link" data-repository-file="' + esc(doc.id) + '">' + esc(doc.alias) +
-          '</button> <span class="muted">' + esc(doc.file_name) + '</span></li>';
+          '</button> <span class="muted">' + esc(doc.file_name) + '</span> ' +
+          '<button class="btn btn-sm" data-repository-move="' + esc(doc.id) + '">' +
+          esc(t('repository.move')) + '</button></li>';
       }).join('') + '</ul>' + (!children.length && !visibleFiles.length ? '<p>' + esc(t('common.none')) + '</p>' : '') +
       '</section></div>';
     view.querySelectorAll('[data-repository-file]').forEach(function (button) {
       button.onclick = function () { previewRepositoryDocument(visibleFiles.find(function (doc) { return doc.id === button.dataset.repositoryFile; })); };
+    });
+    view.querySelectorAll('[data-repository-move]').forEach(function (button) {
+      button.onclick = function () {
+        var doc = visibleFiles.find(function (item) { return item.id === button.dataset.repositoryMove; });
+        repositoryFormDialog(t('repository.move') + ' · ' + doc.alias,
+          '<div class="field"><label for="repository-destination">' + esc(t('repository.destination')) +
+          '</label><select id="repository-destination">' + selectOptions(destinations, doc.folder_id || '') +
+          '</select></div>', async function () {
+            var destination = document.getElementById('repository-destination').value || null;
+            if (destination === doc.folder_id) return;
+            var moved = await sb.rpc('move_repository_document', { p_document: doc.id, p_folder: destination });
+            if (moved.error) {
+              if (moved.error.code === 'PGRST202') throw new Error(t('common.migrationRequired').replace('{v}', 'v40'));
+              throw moved.error;
+            }
+            if (!moved.data) throw new Error(t('repository.moveUnavailable'));
+            toast(t('common.saved'), 'ok');
+          });
+      };
     });
     view.querySelector('#repository-new-folder').onclick = function () {
       repositoryFormDialog(t('repository.newFolder'), '<div class="field"><label for="repository-folder-name">' +
