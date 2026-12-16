@@ -1185,7 +1185,7 @@
 
   function requireAuth(route) {
     if (!state.profile) {
-      if (route.item) state.ticketDetailAfterLogin = window.location.hash;
+      if (route.name === 'detail') state.ticketDetailAfterLogin = window.location.hash;
       nav('#/login'); return false;
     }
     return true;
@@ -6171,7 +6171,7 @@
         addAddress(customer.contact_email, [customer.contact_name, customer.company_name].filter(Boolean).join(' · '));
       }
     });
-    var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : '';
+    var subject = draft ? draft.subject : reply ? (/^re:/i.test(reply.subject) ? reply.subject : 'Re: ' + reply.subject) : ticket.title || '';
     var noticeBody = notice ? t('mail.linkNotice', { number: L.formatTicketNo(ticket.ticket_no) }) : '';
     var ownAddresses = (Array.isArray(cfg.TICKET_MAILBOX_ADDRESSES) ? cfg.TICKET_MAILBOX_ADDRESSES : [])
       .concat(mailboxAddresses || [], [state.profile.email]);

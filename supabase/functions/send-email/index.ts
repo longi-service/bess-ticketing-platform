@@ -81,6 +81,66 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
+const TICKETING_URL = "https://longi-service.github.io/bess-ticketing-platform/";
+const TICKET_MAIL_FIELDS = "id,ticket_no,title,serial_number,created_at";
+
+type MailTicket = {
+  id: string;
+  ticket_no: number;
+  title: string;
+  serial_number: string | null;
+  created_at: string;
+};
+
+function ticketMailContent(ticket: MailTicket, subject: string, html: string) {
+  const clean = (text: string) => text.replace(/\s+/g, " ").trim();
+  const number = "T-" + String(ticket.ticket_no).padStart(4, "0");
+  const title = clean(ticket.title);
+  const base = `[${number}] ${title}`;
+  const requested = clean(subject);
+  const reply = /^re:\s*/i.test(requested);
+  const detail = requested.replace(/^re:\s*/i, "");
+  const hasTicketSubject = detail === base || detail.startsWith(base + " — ");
+  const fullSubject = (reply ? "Re: " : "") + (hasTicketSubject ? detail :
+    base + (detail && detail !== title ? " — " + detail : ""));
+  const created = new Date(ticket.created_at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const url = TICKETING_URL + "#/ticket/" + encodeURIComponent(ticket.id);
+  const rows = [
+    ["Ticket number", number],
+    ["Serial number", ticket.serial_number || "—"],
+    ["Created", created],
+  ].map(([label, value]) => `<tr><th scope="row" style="text-align:left;padding:4px 12px 4px 0;color:#475569">${escapeHtml(label)}</th>` +
+    `<td style="padding:4px 0">${escapeHtml(value)}</td></tr>`).join("");
+
+  const footer = '<div style="margin-top:24px;padding:14px 16px;border:1px solid #cbd5e1;background:#f8fafc;color:#17233b">' +
+    '<strong>Ticket details</strong>' +
+    '<table style="margin:6px 0 10px;border-collapse:collapse;font-size:14px">' + rows + '</table>' +
+    `<a href="${escapeHtml(url)}" style="color:#1448ac">Open ticket ${escapeHtml(number)}</a></div>`;
+  const closingBody = /<\/body\s*>/i;
+  const body = closingBody.test(html) ? html.replace(closingBody, (tag) => footer + tag) : html + footer;
+  return { subject: fullSubject, html: body };
+}
+
+function encodeSubject(subject: string): string {
+  if (/^[\x20-\x7E]{0,69}$/.test(subject)) return subject;
+  const encoder = new TextEncoder();
+  const chunks: string[] = [];
+  let chunk = "";
+  let bytes = 0;
+  for (const character of subject) {
+    const length = encoder.encode(character).length;
+    if (bytes + length > 42) {
+      chunks.push(chunk);
+      chunk = "";
+      bytes = 0;
+    }
+    chunk += character;
+    bytes += length;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks.map((part) => `=?UTF-8?B?${b64(part)}?=`).join("\r\n ");
+}
+
 function renderTpl(text: string, vars: Record<string, unknown>, escape: boolean): string {
   return text.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, k) => {
     const v = vars[k];
@@ -148,7 +208,7 @@ class Smtp {
     await this.cmd("DATA", [354]);
     const date = new Date().toUTCString();
     const msgId = options.messageId || `<${crypto.randomUUID()}@${SMTP_HOST}>`;
-    const subj = /[^\x00-\x7F]/.test(subject) ? `=?UTF-8?B?${b64(subject)}?=` : subject;
+    const subj = encodeSubject(subject);
     // Dot-stuffing: a body line starting with '.' would terminate DATA early.
     const stuffed = html.replace(/\r\n|\r|\n/g, "\r\n").replace(/(^|\r\n)\./g, "$1..");
     const msg =
@@ -199,7 +259,13 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
   const smtp = new Smtp();
   let accepted = false;
   let blocked = false;
+  let outboundSubject = message.subject;
   try {
+    const ticket = await caller.from("tickets").select(TICKET_MAIL_FIELDS).eq("id", message.ticket_id).single();
+    if (ticket.error || !ticket.data) throw new Error("Ticket details are unavailable");
+    const content = ticketMailContent(ticket.data, message.subject,
+      `<div style="white-space:pre-wrap">${escapeHtml(message.body)}</div>`);
+    outboundSubject = content.subject;
     const blind = await caller.from("ticket_mail_bcc").select("recipients").eq("message_id", id).single();
     if (blind.error) throw blind.error;
     blocked = !recipientsAllowed([...message.recipients_to, ...message.recipients_cc, ...blind.data.recipients]);
@@ -212,8 +278,7 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
     }
     await smtp.connect();
     await smtp.login();
-    await smtp.sendMail(SMTP_FROM, message.recipients_to, message.subject,
-      `<div style="white-space:pre-wrap">${escapeHtml(message.body)}</div>`,
+    await smtp.sendMail(SMTP_FROM, message.recipients_to, outboundSubject, content.html,
       { cc: message.recipients_cc, bcc: blind.data.recipients, messageId, replyId });
     accepted = true;
   } catch {
@@ -221,7 +286,7 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
   } finally { await smtp.quit(); }
 
   const saved = await service.from("ticket_mail_messages").update(accepted
-    ? { status: "sent", sender_email: SMTP_FROM, sent_at: new Date().toISOString(), rfc_message_id: messageId }
+    ? { status: "sent", subject: outboundSubject, sender_email: SMTP_FROM, sent_at: new Date().toISOString(), rfc_message_id: messageId }
     : { status: "failed" }).eq("id", id).eq("status", "sending");
   if (saved.error) return json(500, { ok: false, error: "Could not update the delivery status" });
   if (blocked) return json(403, { ok: false, error: "Recipient outside the test allowlist" });
@@ -277,6 +342,14 @@ Deno.serve(async (req: Request) => {
     html = renderTpl(data.body_html, vars, true);
   }
   if (!subject || !html) return json(400, { ok: false, error: "'subject' and 'html' (or a template) are required" });
+
+  if (body.ticket_id) {
+    const ticketClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
+      { global: { headers: { Authorization: req.headers.get("Authorization") || "" } } });
+    const ticket = await ticketClient.from("tickets").select(TICKET_MAIL_FIELDS).eq("id", body.ticket_id).maybeSingle();
+    if (ticket.error || !ticket.data) return json(403, { ok: false, error: "Ticket details are unavailable" });
+    ({ subject, html } = ticketMailContent(ticket.data, subject, html));
+  }
 
   // One SMTP session, one DATA block, multiple RCPTs.
   const smtp = new Smtp();
