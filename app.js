@@ -444,6 +444,15 @@
         state.v43 = !dedicatedTeamProbe.error;
       } catch (e) {}
     }
+    state.zoneMembers = [];
+    state.v44 = false;
+    if (state.v43 && state.profile.role !== 'customer') {
+      try {
+        var zoneMembers = await sb.from('zone_members').select('zone_id,profile_id');
+        state.v44 = !zoneMembers.error;
+        state.zoneMembers = zoneMembers.data || [];
+      } catch (e) {}
+    }
     state.v42 = false;
     if (state.v15) {
       try {
@@ -3976,9 +3985,18 @@
     var siteRegion = L.regionOfCountry(site.country);
     var dedicated = dedicatedProjectGroup(site);
     var teamIds = dedicated ? new Set(teamMemberIds(dedicated.id, 'profile')) : null;
-    var ranked = L.rankEngineers(teamIds ? engs.filter(function (engineer) {
-      return teamIds.has(engineer.id);
-    }) : engs, site.country);
+    if (state.v44) {
+      var candidates = await sb.rpc('ticket_assignment_candidates', { p_ticket: ticket.id });
+      if (candidates.error) {
+        box.innerHTML = '<div class="inline-err">' + esc(candidates.error.message) + '</div>';
+        return;
+      }
+      var allowed = new Set(candidates.data.map(function (candidate) { return candidate.id; }));
+      engs = engs.filter(function (engineer) { return allowed.has(engineer.id); });
+    } else if (teamIds) {
+      engs = engs.filter(function (engineer) { return teamIds.has(engineer.id); });
+    }
+    var ranked = L.rankEngineers(engs, site.country);
     var subcontractorAssignment = state.v36 && (subcontractorTechnicians(site).length || ticket.assigned_subcontractor_contact_id);
     box.innerHTML =
       '<dl class="kv" style="margin-bottom:12px">' +
@@ -6611,8 +6629,19 @@
     return selectOptions(options, selected || '');
   }
 
-  function openZoneModal(zone, done) {
+  async function openZoneModal(zone, done) {
     var current = zone || {};
+    var savedZoneId = current.id;
+    var zoneTechnicians = [];
+    if (state.v44) {
+      var technicians = await sb.from('profiles').select('id,display_name,email')
+        .in('role', ['engineer', 'tech_manager']).eq('is_active', true).order('display_name');
+      if (technicians.error) { apiError(technicians.error); return; }
+      zoneTechnicians = technicians.data || [];
+    }
+    var selectedMembers = new Set(state.zoneMembers.filter(function (member) {
+      return member.zone_id === current.id;
+    }).map(function (member) { return member.profile_id; }));
     function isDescendant(candidate) {
       var seen = new Set();
       while (candidate && !seen.has(candidate.id)) {
@@ -6628,6 +6657,12 @@
         esc(current.name || '') + '"></div>' +
       ('<div class="field"><label for="zone-parent">' + esc(t('ui.parent.zone')) + '</label><select id="zone-parent">') +
         zoneOptions(current.parent_id, t('ui.root'), zone ? isDescendant : null) + '</select></div>' +
+      (state.v44 ? '<fieldset class="field"><legend>' + esc(t('zones.technicians')) + '</legend><div class="check-list" id="zone-members">' +
+        zoneTechnicians.map(function (technician) {
+          return '<label><input type="checkbox" value="' + technician.id + '"' +
+            (selectedMembers.has(technician.id) ? ' checked' : '') + '> ' +
+            esc(technician.display_name || technician.email) + '</label>';
+        }).join('') + '</div></fieldset>' : '') +
       (state.v19 ? warehouseReferenceField('zone', current.warehouse_ref_id) +
         '<div class="field"><label><input id="zone-create-warehouse" type="checkbox"' +
           (current.create_warehouse ? ' checked' : '') + ('> ' + esc(t('ui.create.a.longi.warehouse.for.this.zone')) + '</label></div>') : ''),
@@ -6648,10 +6683,19 @@
           parameters.p_warehouse_ref_id = fields.warehouse_ref_id;
           parameters.p_create_warehouse = fields.create_warehouse;
         }
-        var result = zone
+        parameters.p_zone_id = savedZoneId;
+        var result = savedZoneId
           ? await sb.rpc('edit_project_zone', parameters)
-          : await sb.from('project_zones').insert(fields);
+          : await sb.from('project_zones').insert(fields).select('id').single();
         if (result.error) throw result.error;
+        if (!savedZoneId) savedZoneId = result.data.id;
+        if (state.v44) {
+          var members = Array.from(document.querySelectorAll('#zone-members input:checked'), function (input) {
+            return input.value;
+          });
+          var membership = await sb.rpc('set_zone_members', { p_zone: savedZoneId, p_members: members });
+          if (membership.error) throw membership.error;
+        }
         await loadReferenceData();
         close();
         done();
@@ -8182,7 +8226,7 @@
 
   function dedicatedProjectGroup(site) {
     return state.v43 && site && state.groups.find(function (group) {
-      return group.id === site.default_group_id && group.is_active !== false;
+      return group.id === site.default_group_id && group.is_active !== false && !group.coverage_only;
     });
   }
 
@@ -8323,6 +8367,8 @@
         '<textarea id="g-desc" style="height:52px">' + esc(group.description || '') + '</textarea></div>' +
       (state.v24 ? ('<div class="field"><label for="g-zone">' + esc(t('ui.coverage.zone')) + '</label><select id="g-zone">') +
         zoneOptions(group.zone_id, t('ui.no.zone.assigned')) + '</select></div>' : '') +
+      (state.v44 ? '<div class="field"><label><input type="checkbox" id="g-coverage-only"' +
+        (group.coverage_only ? ' checked' : '') + '> ' + esc(t('groups.coverageOnly')) + '</label></div>' : '') +
       (state.v8
         ? '<div class="field"><label>' + esc(t('groups.projects')) + '</label>' +
           '<div class="check-list">' +
@@ -8336,6 +8382,15 @@
     var close = openModal(group.id ? t('groups.edit') : t('groups.new'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
+    if (state.v44 && !group.id) {
+      var zonePicker = document.getElementById('g-zone');
+      var coverageOption = document.getElementById('g-coverage-only');
+      zonePicker.onchange = function () {
+        coverageOption.checked = state.zones.some(function (zone) {
+          return zone.id === zonePicker.value && !zone.parent_id;
+        });
+      };
+    }
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -8346,6 +8401,7 @@
           is_active: document.getElementById('g-active').checked
         };
         if (state.v24) row.zone_id = document.getElementById('g-zone').value || null;
+        if (state.v44) row.coverage_only = document.getElementById('g-coverage-only').checked;
         if (!row.name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
         var gid = group.id;
         if (gid) {
@@ -8400,7 +8456,7 @@
           (state.v34 ? '<option value="subcontractor">' + esc(t('company.subcontractor')) + '</option>' : '') +
           '</select></div>' +
         '<div class="field"><label>' + esc(t('groups.member')) + '</label>' +
-          '<select id="gm-member"></select></div>' +
+          '<div id="gm-member" class="check-list"></div></div>' +
       '</div>' +
       (state.v34 ? '<div class="field" id="gm-company-field" hidden><label for="gm-company">' +
         esc(t('company.subcontractor')) + '</label><select id="gm-company">' +
@@ -8411,7 +8467,7 @@
         '<input type="text" id="gm-role" placeholder="' + esc(t('groups.rolePh')) + '"></div>';
     var close = openModal(t('groups.members') + ' — ' + group.name, body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
-      '<button class="btn btn-primary" id="gm-add">' + esc(t('groups.addMember')) + '</button>');
+      '<button class="btn btn-primary" id="gm-add">' + esc(t('groups.addMembers')) + '</button>');
     function fillMembers() {
       var type = document.getElementById('gm-type').value;
       var sel = document.getElementById('gm-member');
@@ -8425,18 +8481,19 @@
       var opts = '';
       if (type === 'profile') {
         opts = profiles.filter(function (u) { return !taken[u.id]; }).map(function (u) {
-          return '<option value="' + u.id + '">' + esc((u.display_name || u.email) + ' (' + t('role.' + u.role) + ')') + '</option>';
+          return '<label><input type="checkbox" value="' + u.id + '"> ' +
+            esc((u.display_name || u.email) + ' (' + t('role.' + u.role) + ')') + '</label>';
         }).join('');
       } else {
         opts = state.contacts.filter(function (c) {
           return c.is_active !== false && !taken[c.id] &&
             (type === 'subcontractor' ? Boolean(company.value && c.subcontractor_id === company.value) : !c.subcontractor_id);
         }).map(function (c) {
-          return '<option value="' + c.id + '">' +
-            esc(((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || c.id) + '</option>';
+          return '<label><input type="checkbox" value="' + c.id + '"> ' +
+            esc(((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || c.id) + '</label>';
         }).join('');
       }
-      sel.innerHTML = opts || '<option value="">' + esc(t('common.none')) + '</option>';
+      sel.innerHTML = opts || '<div class="muted">' + esc(t('common.none')) + '</div>';
     }
     document.getElementById('gm-type').onchange = fillMembers;
     var companyPicker = document.getElementById('gm-company');
@@ -8446,14 +8503,13 @@
     document.getElementById('gm-add').onclick = async function () {
       var btn = this; btn.disabled = true;
       try {
-        var mid = document.getElementById('gm-member').value;
-        if (!mid) { toast(t('groups.pickMember'), 'error'); btn.disabled = false; return; }
-        var r = await sb.from('group_members').insert({
-          group_id: group.id,
-          member_type: document.getElementById('gm-type').value === 'profile' ? 'profile' : 'contact',
-          member_id: mid,
-          role: document.getElementById('gm-role').value.trim() || null
-        });
+        var selected = Array.from(document.querySelectorAll('#gm-member input:checked'));
+        if (!selected.length) { toast(t('groups.pickMember'), 'error'); btn.disabled = false; return; }
+        var type = document.getElementById('gm-type').value === 'profile' ? 'profile' : 'contact';
+        var memberRole = document.getElementById('gm-role').value.trim() || null;
+        var r = await sb.from('group_members').insert(selected.map(function (input) {
+          return { group_id: group.id, member_type: type, member_id: input.value, role: memberRole };
+        }));
         if (r.error) throw r.error;
         toast(t('groups.saved'), 'ok');
         close(); done();
@@ -9735,7 +9791,9 @@
       (state.v61
         ? '<div class="field"><label>' + esc(t(state.v43 ? 'groups.dedicatedTeam' : 'sites.defaultGroup')) + '</label>' +
           '<select id="s-group"><option value="">' + esc(t('common.none')) + '</option>' +
-          state.groups.filter(function (g) { return g.is_active !== false; }).map(function (g) {
+          state.groups.filter(function (g) {
+            return g.is_active !== false && (!g.coverage_only || g.id === site.default_group_id);
+          }).map(function (g) {
             return '<option value="' + g.id + '"' + (site.default_group_id === g.id ? ' selected' : '') + '>' +
               esc(g.name) + '</option>';
           }).join('') + '</select></div>'

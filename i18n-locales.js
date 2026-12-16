@@ -3,6 +3,9 @@
   'use strict';
   var catalogs = {
   "en": {
+    "groups.coverageOnly": "Coverage for viewing only",
+    "zones.technicians": "Technicians assigned to this zone",
+    "groups.addMembers": "Add members",
     "ui.warehouses": "Warehouses",
     "ui.ltsa.contracts": "LTSA Contracts",
     "ui.engineers.teams": "Engineers & Teams",
@@ -471,6 +474,9 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "groups.coverageOnly": "Copertura per sola consultazione",
+    "zones.technicians": "Tecnici assegnati alla zona",
+    "groups.addMembers": "Aggiungi membri",
     "ui.warehouses": "Magazzini",
     "ui.ltsa.contracts": "Contratti LTSA",
     "ui.engineers.teams": "Tecnici e team",
@@ -1999,6 +2005,9 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "groups.coverageOnly": "Couverture en consultation uniquement",
+    "zones.technicians": "Techniciens affectés à cette zone",
+    "groups.addMembers": "Ajouter des membres",
     "ui.warehouses": "Entrepôts",
     "ui.ltsa.contracts": "Contrats LTSA",
     "ui.engineers.teams": "Ingénieurs & Equipes",
@@ -3526,6 +3535,9 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "groups.coverageOnly": "Abdeckung nur zur Einsicht",
+    "zones.technicians": "Techniker dieser Zone",
+    "groups.addMembers": "Mitglieder hinzufügen",
     "ui.warehouses": "Lagerhäuser",
     "ui.ltsa.contracts": "LTSA-Verträge",
     "ui.engineers.teams": "Ingenieure und Teams",
@@ -5054,6 +5066,9 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "groups.coverageOnly": "Cobertura solo para consulta",
+    "zones.technicians": "Técnicos asignados a esta zona",
+    "groups.addMembers": "Agregar miembros",
     "ui.warehouses": "Almacenes",
     "ui.ltsa.contracts": "Contratos LTSA",
     "ui.engineers.teams": "Ingenieros y equipos",
@@ -6582,6 +6597,9 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "groups.coverageOnly": "Cobertura apenas para consulta",
+    "zones.technicians": "Técnicos atribuídos a esta zona",
+    "groups.addMembers": "Adicionar membros",
     "ui.warehouses": "Armazéns",
     "ui.ltsa.contracts": "Contratos LTSA",
     "ui.engineers.teams": "Engenheiros e Equipas",
@@ -8110,6 +8128,9 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "groups.coverageOnly": "覆盖范围仅用于查看",
+    "zones.technicians": "分配到此区域的技术人员",
+    "groups.addMembers": "添加成员",
     "ui.warehouses": "仓库",
     "ui.ltsa.contracts": "LTSA 合同",
     "ui.engineers.teams": "工程师和团队",
