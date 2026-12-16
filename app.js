@@ -437,6 +437,13 @@
       var repositoryProbe = await sb.from('repository_documents').select('id', { head: true });
       state.v37 = !repositoryProbe.error;
     } catch (e) {}
+    state.v38 = false;
+    if (state.v37 && state.v34) {
+      try {
+        var trainingProbe = await sb.from('contacts').select('training_completed_on,training_certificate_id', { head: true });
+        state.v38 = !trainingProbe.error;
+      } catch (e) {}
+    }
     state.v36 = false;
     if (state.v34) {
       try {
@@ -7159,6 +7166,40 @@
     };
   }
 
+  async function uploadRepositoryFile(file, alias, scope, ownerId, folderId, documentId) {
+    var mime = file && REPOSITORY_FORMATS[file.name.split('.').pop().toLowerCase()];
+    if (!alias || !file || !mime || file.size > 52428800) throw new Error(t('repository.fileInvalid'));
+    var id = documentId || crypto.randomUUID();
+    var reserved = await sb.from('repository_documents').insert({ id: id, scope: scope, owner_id: ownerId,
+      folder_id: folderId, alias: alias, file_name: file.name, mime_type: mime });
+    if (reserved.error) throw reserved.error;
+    var bucket = sb.storage.from(REPOSITORY_BUCKET);
+    try {
+      var upload = await bucket.upload(id, file, { contentType: mime, upsert: false });
+      if (upload.error) throw upload.error;
+      var ready = await sb.from('repository_documents').update({ ready: true }).eq('id', id).select('id').single();
+      if (ready.error) throw ready.error;
+    } catch (uploadError) {
+      var removed = await bucket.remove([id]);
+      if (!removed.error) await sb.from('repository_documents').delete().eq('id', id).eq('ready', false);
+      throw uploadError;
+    }
+    return id;
+  }
+
+  document.addEventListener('click', async function (event) {
+    var button = event.target.closest('[data-training-certificate]');
+    if (!button) return;
+    button.disabled = true;
+    try {
+      var result = await sb.from('repository_documents').select('id,alias,mime_type')
+        .eq('id', button.dataset.trainingCertificate).eq('ready', true).single();
+      if (result.error) throw result.error;
+      if (button.isConnected) await previewRepositoryDocument(result.data);
+    } catch (error) { apiError(error); }
+    finally { button.disabled = false; }
+  });
+
   async function viewRepository(view) {
     if (state.profile.role === 'customer') {
       view.innerHTML = '<p>' + esc(t('common.noPermissionView')) + '</p>';
@@ -7234,23 +7275,7 @@
         Object.keys(REPOSITORY_FORMATS).map(function (ext) { return '.' + ext; }).join(',') + '"></div>', async function () {
         var file = document.getElementById('repository-file').files[0];
         var alias = document.getElementById('repository-alias').value.trim();
-        var mime = file && REPOSITORY_FORMATS[file.name.split('.').pop().toLowerCase()];
-        if (!alias || !file || !mime || file.size > 52428800) throw new Error(t('repository.fileInvalid'));
-        var id = crypto.randomUUID();
-        var reserved = await sb.from('repository_documents').insert({ id: id, scope: scope, owner_id: ownerId,
-          folder_id: folder ? folder.id : null, alias: alias, file_name: file.name, mime_type: mime });
-        if (reserved.error) throw reserved.error;
-        var bucket = sb.storage.from(REPOSITORY_BUCKET);
-        try {
-          var upload = await bucket.upload(id, file, { contentType: mime, upsert: false });
-          if (upload.error) throw upload.error;
-          var ready = await sb.from('repository_documents').update({ ready: true }).eq('id', id).select('id').single();
-          if (ready.error) throw ready.error;
-        } catch (uploadError) {
-          var removed = await bucket.remove([id]);
-          if (!removed.error) await sb.from('repository_documents').delete().eq('id', id).eq('ready', false);
-          throw uploadError;
-        }
+        await uploadRepositoryFile(file, alias, scope, ownerId, folder ? folder.id : null);
       });
     };
   }
@@ -7684,10 +7709,18 @@
     if (!people.length) return '<p class="muted">' + esc(t('common.none')) + '</p>';
     return '<ul class="company-people">' + people.map(function (person) {
       var details = [person.role, person.email, person.phone].filter(Boolean).join(' · ');
+      var training = '';
+      if (state.v38 && person.subcontractor_id && state.profile.role !== 'customer') {
+        training = '<div class="muted">' + (person.training_completed_on ?
+          esc(t('company.trainingDone')) + ' · <time datetime="' + esc(person.training_completed_on) + '">' +
+          esc(person.training_completed_on) + '</time>' : esc(t('company.trainingNotRecorded'))) +
+          (person.training_certificate_id ? ' <button class="btn-link" data-training-certificate="' +
+            esc(person.training_certificate_id) + '">' + esc(t('company.trainingCertificate')) + '</button>' : '') + '</div>';
+      }
       return '<li><b>' + esc([person.first_name, person.last_name].filter(Boolean).join(' ')) + '</b>' +
         (details ? ' · ' + esc(details) : '') +
         (editable ? ' <button class="btn btn-sm" data-company-person="' + esc(person.id) + '">' +
-          esc(t('common.edit')) + '</button>' : '') + '</li>';
+          esc(t('common.edit')) + '</button>' : '') + training + '</li>';
     }).join('') + '</ul>';
   }
 
@@ -8980,6 +9013,16 @@
       companyPicker = '<div class="field"><label for="ct-company-link">' + esc(t('company.directoryLink')) +
         '</label><select id="ct-company-link">' + selectOptions(opts, selected) + '</select></div>';
     }
+    var showTraining = state.v38 && (!directory || directory.kind === 'subcontractor');
+    var trainingFields = showTraining ? '<fieldset class="field" id="ct-training"><legend>' +
+      esc(t('company.training')) + '</legend><label><input id="ct-training-done" type="checkbox"' +
+      (contact.training_completed_on ? ' checked' : '') + '> ' + esc(t('company.trainingDone')) +
+      '</label><div id="ct-training-details"><div class="field"><label for="ct-training-date">' +
+      esc(t('company.trainingDate')) + '</label><input id="ct-training-date" type="date" value="' +
+      esc(contact.training_completed_on || '') + '"></div><div class="field"><label for="ct-training-file">' +
+      esc(t('company.trainingCertificate')) + ' (PDF, JPG, PNG, WebP)</label><input id="ct-training-file" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp"></div>' +
+      (contact.training_certificate_id ? '<label><input id="ct-training-unlink" type="checkbox"> ' +
+        esc(t('company.trainingUnlink')) + '</label>' : '') + '</div></fieldset>' : '';
     var body =
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('contacts.firstName')) + '<span class="req">*</span></label>' +
@@ -9000,7 +9043,7 @@
       companyPicker + (state.v36 && (!directory || directory.kind === 'subcontractor') ?
         '<div class="field" id="ct-technician-field"><label><input type="checkbox" id="ct-technician"' +
         (contact.is_subcontractor_technician ? ' checked' : '') +
-        '> ' + esc(t('company.technician')) + '</label></div>' : '') + '<div class="form-row">' +
+        '> ' + esc(t('company.technician')) + '</label></div>' : '') + trainingFields + '<div class="form-row">' +
         fld('ct-phone', t('contacts.phone'), contact.phone) +
         fld('ct-email', t('contacts.email'), contact.email) +
       '</div>' +
@@ -9016,10 +9059,23 @@
       '<button class="btn btn-primary" id="m-save">' + esc(t('common.save')) + '</button>');
     var picker = document.getElementById('ct-company-link');
     var technicianField = document.getElementById('ct-technician-field');
-    if (picker && technicianField) {
-      picker.onchange = function () { technicianField.hidden = !picker.value.startsWith('subcontractor:'); };
-      picker.onchange();
+    var training = document.getElementById('ct-training');
+    var trainingDone = document.getElementById('ct-training-done');
+    var trainingDate = document.getElementById('ct-training-date');
+    var trainingFile = document.getElementById('ct-training-file');
+    var trainingUpload = null;
+    function refreshContactFields() {
+      var subcontractor = directory ? directory.kind === 'subcontractor' : picker && picker.value.startsWith('subcontractor:');
+      if (technicianField) technicianField.hidden = !subcontractor;
+      if (training) {
+        training.hidden = !subcontractor;
+        document.getElementById('ct-training-details').hidden = !trainingDone.checked;
+        trainingDate.required = Boolean(subcontractor && trainingDone.checked);
+      }
     }
+    if (picker) picker.onchange = refreshContactFields;
+    if (trainingDone) trainingDone.onchange = refreshContactFields;
+    refreshContactFields();
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
@@ -9051,6 +9107,29 @@
         if (errs.length) {
           toast(t(errs[0] === 'contact.email' ? 'contacts.badEmail' : 'new.fillRequired'), 'error');
           btn.disabled = false; return;
+        }
+        if (state.v38) {
+          var completed = row.subcontractor_id && trainingDone && trainingDone.checked;
+          row.training_completed_on = completed ? trainingDate.value : null;
+          var unlink = document.getElementById('ct-training-unlink');
+          row.training_certificate_id = completed && row.subcontractor_id === contact.subcontractor_id &&
+            !(unlink && unlink.checked) ? contact.training_certificate_id || null : null;
+          if (completed) {
+            if (!trainingDate.reportValidity()) { btn.disabled = false; return; }
+            var file = trainingFile.files[0];
+            if (file) {
+              var extension = file.name.split('.').pop().toLowerCase();
+              if (!['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(extension)) throw new Error(t('repository.fileInvalid'));
+              if (!trainingUpload || trainingUpload.file !== file || trainingUpload.company !== row.subcontractor_id) {
+                var documentId = crypto.randomUUID();
+                var alias = [t('company.trainingCertificate'), row.first_name, row.last_name, row.training_completed_on]
+                  .filter(Boolean).join(' · ').slice(0, 160) + ' · ' + documentId.slice(0, 8);
+                var uploaded = await uploadRepositoryFile(file, alias, 'subcontractor', row.subcontractor_id, null, documentId);
+                trainingUpload = { file: file, company: row.subcontractor_id, id: uploaded };
+              }
+              row.training_certificate_id = trainingUpload.id;
+            }
+          }
         }
         var saved;
         if (contact.id) {
