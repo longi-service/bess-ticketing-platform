@@ -1372,3 +1372,12 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .repository-preview img { display: block; max-width: 100%; max-height: 65vh; margin-inline: auto; }
 .repository-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .repository-layout { grid-template-columns: minmax(0, 1fr); } }
+
+.repository-items { list-style: none; }
+.repository-items details > summary { cursor: pointer; font-weight: 600; }
+.repository-folder-content {
+  margin: 6px 0 8px 7px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--border);
+}
+.repository-folder-content > .repository-items { padding-inline-start: 8px; }

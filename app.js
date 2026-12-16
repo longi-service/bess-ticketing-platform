@@ -7200,6 +7200,42 @@
     finally { button.disabled = false; }
   });
 
+  var repositoryExpandedFolders = new Set();
+
+  function repositoryFolderContents(path, folderId, folders, documents, folderHref) {
+    var foldersByParent = new Map();
+    var documentsByFolder = new Map();
+    folders.forEach(function (folder) {
+      var key = JSON.stringify(folder.path.slice(0, -1));
+      if (!foldersByParent.has(key)) foldersByParent.set(key, []);
+      foldersByParent.get(key).push(folder);
+    });
+    documents.forEach(function (doc) {
+      if (!documentsByFolder.has(doc.folder_id)) documentsByFolder.set(doc.folder_id, []);
+      documentsByFolder.get(doc.folder_id).push(doc);
+    });
+    function contents(currentPath, currentId) {
+      var children = foldersByParent.get(JSON.stringify(currentPath)) || [];
+      var files = documentsByFolder.get(currentId) || [];
+      if (!children.length && !files.length) return '<p class="muted">' + esc(t('common.none')) + '</p>';
+      return '<ul class="repository-items">' + children.sort(function (a, b) {
+        return a.path.at(-1).localeCompare(b.path.at(-1));
+      }).map(function (folder) {
+        return '<li><details data-repository-folder="' + esc(folder.id) + '"' +
+          (repositoryExpandedFolders.has(folder.id) ? ' open' : '') + '><summary>' +
+          esc(folder.path.at(-1)) + '</summary><div class="repository-folder-content">' +
+          '<a href="' + folderHref(folder) + '">' + esc(t('repository.openFolder')) + '</a>' +
+          contents(folder.path, folder.id) + '</div></details></li>';
+      }).join('') + files.map(function (doc) {
+        return '<li><button class="btn-link" data-repository-file="' + esc(doc.id) + '">' + esc(doc.alias) +
+          '</button> <span class="muted">' + esc(doc.file_name) + '</span> ' +
+          '<button class="btn btn-sm" data-repository-move="' + esc(doc.id) + '">' +
+          esc(t('repository.move')) + '</button></li>';
+      }).join('') + '</ul>';
+    }
+    return contents(path, folderId);
+  }
+
   async function viewRepository(view) {
     if (state.profile.role === 'customer') {
       view.innerHTML = '<p>' + esc(t('common.noPermissionView')) + '</p>';
@@ -7235,9 +7271,6 @@
     function folderHref(row) { return root + '&folder=' + row.id; }
     function samePath(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
     var parent = folders.find(function (row) { return samePath(row.path, path.slice(0, -1)); });
-    var children = folders.filter(function (row) { return samePath(row.path.slice(0, -1), path); })
-      .sort(function (a, b) { return a.path.at(-1).localeCompare(b.path.at(-1)); });
-    var visibleFiles = documents.filter(function (doc) { return doc.folder_id === (folder ? folder.id : null); });
     var destinations = { '': t('repository.rootFolder') };
     folders.slice().sort(function (a, b) { return a.path.join(' / ').localeCompare(b.path.join(' / ')); })
       .forEach(function (row) { destinations[row.id] = row.path.join(' / '); });
@@ -7253,21 +7286,20 @@
       (folder ? '<a href="' + (parent ? folderHref(parent) : root) + '">← ' + esc(t('repository.up')) + '</a>' : '') +
       '<div class="form-actions"><button class="btn" id="repository-new-folder">' + esc(t('repository.newFolder')) +
       '</button> <button class="btn btn-primary" id="repository-upload">' + esc(t('repository.upload')) + '</button></div>' +
-      '<ul class="repository-items">' + children.map(function (row) {
-        return '<li>📁 <a href="' + folderHref(row) + '">' + esc(row.path.at(-1)) + '</a></li>';
-      }).join('') + visibleFiles.map(function (doc) {
-        return '<li><button class="btn-link" data-repository-file="' + esc(doc.id) + '">' + esc(doc.alias) +
-          '</button> <span class="muted">' + esc(doc.file_name) + '</span> ' +
-          '<button class="btn btn-sm" data-repository-move="' + esc(doc.id) + '">' +
-          esc(t('repository.move')) + '</button></li>';
-      }).join('') + '</ul>' + (!children.length && !visibleFiles.length ? '<p>' + esc(t('common.none')) + '</p>' : '') +
+      repositoryFolderContents(path, folder ? folder.id : null, folders, documents, folderHref) +
       '</section></div>';
+    view.querySelectorAll('[data-repository-folder]').forEach(function (details) {
+      details.ontoggle = function () {
+        if (details.open) repositoryExpandedFolders.add(details.dataset.repositoryFolder);
+        else repositoryExpandedFolders.delete(details.dataset.repositoryFolder);
+      };
+    });
     view.querySelectorAll('[data-repository-file]').forEach(function (button) {
-      button.onclick = function () { previewRepositoryDocument(visibleFiles.find(function (doc) { return doc.id === button.dataset.repositoryFile; })); };
+      button.onclick = function () { previewRepositoryDocument(documents.find(function (doc) { return doc.id === button.dataset.repositoryFile; })); };
     });
     view.querySelectorAll('[data-repository-move]').forEach(function (button) {
       button.onclick = function () {
-        var doc = visibleFiles.find(function (item) { return item.id === button.dataset.repositoryMove; });
+        var doc = documents.find(function (item) { return item.id === button.dataset.repositoryMove; });
         repositoryFormDialog(t('repository.move') + ' · ' + doc.alias,
           '<div class="field"><label for="repository-destination">' + esc(t('repository.destination')) +
           '</label><select id="repository-destination">' + selectOptions(destinations, doc.folder_id || '') +
@@ -7280,6 +7312,12 @@
               throw moved.error;
             }
             if (!moved.data) throw new Error(t('repository.moveUnavailable'));
+            var movedTo = folders.find(function (row) { return row.id === destination; });
+            if (movedTo) {
+              folders.forEach(function (row) {
+                if (samePath(row.path, movedTo.path.slice(0, row.path.length))) repositoryExpandedFolders.add(row.id);
+              });
+            }
             toast(t('common.saved'), 'ok');
           });
       };
