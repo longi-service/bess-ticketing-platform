@@ -1,0 +1,140 @@
+import { createClient } from "npm:@supabase/supabase-js@2.49.4";
+import { ImapFlow } from "npm:imapflow@2.15.0";
+import PostalMime, { type Address, type Email } from "npm:postal-mime@4.2.1";
+import { convert } from "npm:html-to-text@9.0.5";
+
+const MAILBOX = "longi_service@163.com";
+const STATE_TABLE = "ticket_mail_sync_state";
+const BATCH_SIZE = 15;
+const ADDRESS = /^[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+$/;
+
+function response(status: number, body: Record<string, unknown>) {
+  return Response.json(body, { status });
+}
+
+async function authorized(actual: string, expected: string) {
+  const digest = async (value: string) =>
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  const [a, b] = await Promise.all([digest(actual), digest(expected)]);
+  return a.reduce((difference, value, index) => difference | (value ^ b[index]), 0) === 0;
+}
+
+function addresses(entries: Address[] = []): string[] {
+  return entries.flatMap((entry) => "group" in entry && entry.group
+    ? addresses(entry.group)
+    : "address" in entry && entry.address ? [entry.address] : []);
+}
+
+function messageIds(value?: string) {
+  return (value || "").match(/<[^<>\s\x00-\x1f]+>/g)?.filter((id) => id.length <= 500) || [];
+}
+
+function inboundFields(mail: Email, actor: string, uidValidity: string, uid: number) {
+  const sender = mail.from && "address" in mail.from ? mail.from.address : "";
+  if (!sender || !ADDRESS.test(sender)) return null;
+
+  const senderName = mail.from?.name || "";
+  const references = [
+    ...messageIds(mail.inReplyTo),
+    ...messageIds(mail.references).reverse(),
+  ];
+  return {
+    p_actor: actor,
+    p_message_id: messageIds(mail.messageId)[0] || `<imap-${uidValidity}-${uid}.longi_service@163.com>`,
+    p_references: [...new Set(references)],
+    p_sender: sender,
+    p_sender_name: senderName,
+    p_to: addresses(mail.to),
+    p_cc: addresses(mail.cc),
+    p_subject: mail.subject || "",
+    p_body: mail.text?.trim() || (mail.html ? convert(mail.html, { wordwrap: false }) : ""),
+  };
+}
+
+Deno.serve(async (request) => {
+  if (request.method !== "POST") return response(405, { error: "POST required" });
+
+  const secret = Deno.env.get("INBOUND_SYNC_SECRET") || "";
+  const url = Deno.env.get("SUPABASE_URL") || "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const password = Deno.env.get("IMAP_PASS") ||
+    (Deno.env.get("SMTP_USER")?.trim().toLowerCase() === MAILBOX ? Deno.env.get("SMTP_PASS") : "");
+  const actor = Deno.env.get("INBOUND_ACTOR_ID") || "";
+  const start = Deno.env.get("IMAP_IMPORT_FROM") || "";
+  const since = new Date(start + "T00:00:00.000Z");
+  if (secret.length < 32) return response(503, { error: "Mailbox sync configuration is incomplete" });
+  if (!await authorized(request.headers.get("x-inbound-sync-secret") || "", secret)) {
+    return response(401, { error: "Unauthorized mailbox sync" });
+  }
+  if (!url || !serviceKey || !password ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(actor) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(start) || !Number.isFinite(since.getTime()) || since.toISOString().slice(0, 10) !== start) {
+    return response(503, { error: "Mailbox sync configuration is incomplete" });
+  }
+  const database = createClient(url, serviceKey);
+  const imap = new ImapFlow({
+    host: "imap.163.com", port: 993, secure: true,
+    auth: { user: MAILBOX, pass: password }, logger: false,
+    connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000,
+  });
+  imap.on("error", () => {});
+  let stage = "actor";
+  let processed = 0;
+  let skipped = 0;
+  let lock;
+  try {
+    const profile = await database.from("profiles").select("id")
+      .eq("id", actor).eq("is_active", true).neq("role", "customer").maybeSingle();
+    if (profile.error || !profile.data) return response(503, { error: "An active staff account is required for mailbox intake" });
+
+    stage = "connect";
+    await imap.connect();
+    stage = "select-inbox";
+    lock = await imap.getMailboxLock("INBOX", { readOnly: true });
+    const mailbox = imap.mailbox;
+    if (!mailbox || !mailbox.uidValidity) throw new Error("Missing mailbox UID validity");
+    const uidValidity = String(mailbox.uidValidity);
+
+    stage = "checkpoint";
+    const seed = await database.from(STATE_TABLE).upsert({ mailbox: MAILBOX, uid_validity: uidValidity },
+      { onConflict: "mailbox", ignoreDuplicates: true });
+    if (seed.error) throw seed.error;
+    const current = await database.from(STATE_TABLE).select("uid_validity,last_uid").eq("mailbox", MAILBOX).single();
+    if (current.error) throw current.error;
+    if (current.data.uid_validity !== uidValidity) {
+      return response(409, { error: "Mailbox UID validity changed; review its checkpoint before resuming" });
+    }
+    const last = Number(current.data.last_uid);
+    stage = "search";
+    const found = await imap.search(last ? { uid: `${last + 1}:*` } : { since }, { uid: true });
+    const pending = (found || []).filter((uid) => uid > last).sort((a, b) => a - b);
+    for (const uid of pending.slice(0, BATCH_SIZE)) {
+      stage = "read-message";
+      const message = await imap.fetchOne(String(uid), { source: true }, { uid: true });
+      if (message && !message.source) throw new Error("Message source missing");
+      if (message && message.source) {
+        const parsed = await PostalMime.parse(message.source);
+        const fields = inboundFields(parsed, actor, uidValidity, uid);
+        if (fields) {
+          stage = "ingest";
+          const imported = await database.rpc("ingest_ticket_email", fields);
+          if (imported.error) throw imported.error;
+          processed++;
+        } else skipped++;
+      } else skipped++;
+
+      stage = "save-checkpoint";
+      const saved = await database.from(STATE_TABLE).update({ last_uid: uid, updated_at: new Date().toISOString() })
+        .eq("mailbox", MAILBOX).eq("uid_validity", uidValidity).lt("last_uid", uid);
+      if (saved.error) throw saved.error;
+    }
+    return response(200, { ok: true, processed, skipped, pending: Math.max(0, pending.length - BATCH_SIZE) });
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    console.error("Inbound mailbox sync failed", { stage, code });
+    return response(502, { error: "Mailbox sync failed", stage, processed, skipped });
+  } finally {
+    lock?.release();
+    imap.close();
+  }
+});
