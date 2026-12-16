@@ -437,6 +437,13 @@
       var repositoryProbe = await sb.from('repository_documents').select('id', { head: true });
       state.v37 = !repositoryProbe.error;
     } catch (e) {}
+    state.v41 = false;
+    if (state.v15) {
+      try {
+        var ticketZoneProbe = await sb.from('tickets').select('intake_zone_id,intake_segment', { head: true });
+        state.v41 = !ticketZoneProbe.error;
+      } catch (e) {}
+    }
     state.v38 = false;
     if (state.v37 && state.v34) {
       try {
@@ -3011,6 +3018,9 @@
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      (!ticket.site_id && ticket.intake_zone_id ? '<p class="muted">' +
+        esc([zonePath(state.zones.find(function (zone) { return zone.id === ticket.intake_zone_id; })),
+          ticket.intake_segment ? segmentLabel(ticket.intake_segment) : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
       (externalTechnician ? '<p>' + esc(t('company.technician')) + ' · <strong>' +
         esc([externalTechnician.first_name, externalTechnician.last_name].filter(Boolean).join(' ')) + '</strong></p>' : '') +
       (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
@@ -4716,6 +4726,46 @@
   }
 
   /* ------------------------------ new ticket ---------------------------- */
+  function newTicketProjectSla(site) {
+    if (!site || site.support_type === 'std_no_sla') return '';
+    var sla = site.plant_sla || {};
+    var contract = state.contracts[site.id];
+    var rows = [];
+    function add(label, text) {
+      if (text) rows.push('<dt>' + esc(label) + '</dt><dd>' + esc(text) + '</dd>');
+    }
+    function bandText(bands) {
+      return (bands || []).filter(function (band) { return band.enabled; }).map(function (band) {
+        return band.start + '–' + band.end + ' · ' + formatHours(band.minutes / 60);
+      }).join(' / ');
+    }
+    function formatHours(amount) {
+      return new Intl.NumberFormat(lang, { maximumFractionDigits: 3 }).format(amount) + ' ' + t('ui.hours');
+    }
+    function termText(term) {
+      if (!term || !term.enabled) return '';
+      return term.value + ' ' + t({ hours: 'ui.hours', working_hours: 'plant.workingHours',
+        working_days: 'ui.working.days', calendar_days: 'ui.calendar.days' }[term.unit] || 'ui.time');
+    }
+    if (site.support_type) {
+      add(t('ui.plant.time.zone'), sla.timezone);
+      add(t('ui.first.response'), bandText(sla.bands) || (sla.response_minutes > 0 ? formatHours(sla.response_minutes / 60) : ''));
+      add(t('ui.boot.on.site'), Array.isArray(sla.onsite_bands) ? bandText(sla.onsite_bands) : termText(sla.onsite));
+      if (sla.working_schedule) add(t('plant.workingSchedule'), sla.working_schedule.start + '–' + sla.working_schedule.end);
+      if (sla.availability) add(t('ui.availability.guarantee'), sla.availability_pct + '%');
+      Object.entries(resolutionTypes()).forEach(function (entry) {
+        var term = (sla.resolution_types || {})[entry[0]];
+        if (term) add(entry[1], termText(Object.assign({ enabled: true }, term)));
+      });
+      if (!Object.keys(sla.resolution_types || {}).length) add(t('ui.resolution.time'), termText(sla.resolution));
+    } else if (L.isContractActive(contract)) {
+      add(t('ui.first.response'), contract.response_hours != null ? formatHours(contract.response_hours) : '');
+      add(t('ui.boot.on.site'), contract.onsite_hours != null ? formatHours(contract.onsite_hours) : '');
+      add(t('ui.resolution.time'), contract.resolve_hours != null ? formatHours(contract.resolve_hours) : '');
+    }
+    return rows.length ? '<h3>' + esc(t('ui.support.and.sla')) + '</h3><dl class="kv">' + rows.join('') + '</dl>' : '';
+  }
+
   function viewNewTicket(view) {
     if (!L.can('ticket.create', state.profile.role)) {
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
@@ -4730,8 +4780,10 @@
        title + site + description + a photo/video; the technical fields
        (serial/fw/error/actions) become optional with an "if known" hint. */
     var isCustomer = (role === 'customer');
+    var generalIntake = state.v15 && state.v41 && !isCustomer;
+    var selectedProjectId = new URLSearchParams(window.location.hash.split('?')[1] || '').get('project');
     var reqIds = L.requiredNewTicketFields(role);
-    if (state.v15 && state.sites.some(function (site) { return !site.is_inbox; })) {
+    if (state.v15 && !generalIntake && state.sites.some(function (site) { return !site.is_inbox; })) {
       if (reqIds.indexOf('nt-site') === -1) reqIds.push('nt-site');
     } else if (isCustomer && !state.sites.length) {
       /* Edge: a customer with no sites in scope must not be dead-ended. */
@@ -4747,8 +4799,7 @@
           state.sites.filter(function (site) { return !site.is_inbox; }).map(function (s) {
             return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
           }).join('') + '</select>' +
-          '<div class="inline-err" id="nt-contract-notice" style="display:none;margin-top:8px;margin-bottom:0">' +
-            esc(t('new.contractNotice')) + '</div>' +
+          '<div class="hint" id="nt-contract-notice" hidden></div>' +
           /* v9.1 (#15, R4): the selected project's business line, read-only. */
           '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>';
     view.innerHTML =
@@ -4762,7 +4813,10 @@
         : '') +
       '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
-        (state.v15 ? projectPickerHtml('nt-route') + projectField : '') +
+        (state.v15 ? projectPickerHtml('nt-route', projectField) : '') +
+        '<section class="span2" id="nt-project-sla" hidden></section>' +
+        (state.v33 && !isCustomer ? '<div class="field" hidden><label for="nt-resolution-type">' +
+          esc(t('plant.resolutionType')) + '</label><select id="nt-resolution-type"></select></div>' : '') +
         (state.v36 && L.can('ticket.assign', state.profile.role) ?
           '<div class="field" hidden><label for="nt-subcontractor-tech">' + esc(t('company.technician')) +
           '</label><select id="nt-subcontractor-tech"></select></div>' : '') +
@@ -4770,7 +4824,7 @@
           '<input type="text" id="nt-title"' + reqAttr('nt-title') + '></div>' +
         '<div class="field"><label>' + esc(t('new.field.priority')) + '</label>' +
           '<select id="nt-priority">' + L.PRIORITIES.map(function (pr) {
-            return '<option value="' + pr + '"' + (pr === 'medium' ? ' selected' : '') + '>' +
+            return '<option value="' + pr + '"' + (pr === 'low' ? ' selected' : '') + '>' +
               esc(t('priority.' + pr)) + '</option>';
           }).join('') + '</select></div>' +
         '<div class="field"><label>' + esc(t('new.field.source')) + '<span class="req">*</span></label>' +
@@ -4889,8 +4943,8 @@
     var siteSel = document.getElementById('nt-site');
     var priSel = document.getElementById('nt-priority');
     /* v4: apply the planning workbench prefill (site). */
-    if (newTicketPrefill && newTicketPrefill.siteId) {
-      siteSel.value = newTicketPrefill.siteId;
+    if (selectedProjectId || (newTicketPrefill && newTicketPrefill.siteId)) {
+      siteSel.value = selectedProjectId || newTicketPrefill.siteId;
     }
     /* v7.10: sub-ticket prefill (parent + tracker + title). */
     if (newTicketPrefill && newTicketPrefill.parentTicketId) {
@@ -4923,7 +4977,7 @@
       var trackerSelect = document.getElementById('nt-tracker');
       var tracker = trackerSelect ? trackerSelect.value : 'support';
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
-      var workflow = L.resolveWorkflowKey(trackerByKey(tracker), selectedSite && selectedSite.segment, state.segments);
+      var workflow = L.resolveWorkflowKey(trackerByKey(tracker), selectedSite ? selectedSite.segment : document.getElementById('nt-route-segment')?.value, state.segments);
       var previous = container.dataset.tracker === tracker && newFieldReader ? newFieldReader() : {};
       container.dataset.tracker = tracker;
       newFields = fieldsForTicketState({ tracker: tracker, workflow_key: workflow }, 'open');
@@ -4934,6 +4988,8 @@
     }
     var ntTracker = document.getElementById('nt-tracker');
     if (ntTracker) ntTracker.onchange = refreshNewCustomFields;
+    var manualPriority = 'low';
+    priSel.onchange = function () { manualPriority = priSel.value; };
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
@@ -4948,11 +5004,21 @@
       var active = selectedSite && selectedSite.support_type
         ? selectedSite.support_type === 'ltsa' : c && L.isContractActive(c);
       var notice = document.getElementById('nt-contract-notice');
-      if (active) {
-        priSel.value = 'urgent'; priSel.disabled = true;
-        notice.style.display = 'block';
-      } else {
-        priSel.disabled = false; notice.style.display = 'none';
+      priSel.value = active ? (state.v41 ? 'high' : 'urgent') : manualPriority;
+      priSel.disabled = Boolean(active);
+      notice.hidden = !active;
+      notice.textContent = t(state.v41 ? 'new.ltsaHigh' : 'new.contractNotice');
+      var summary = document.getElementById('nt-project-sla');
+      summary.innerHTML = newTicketProjectSla(selectedSite);
+      summary.hidden = !summary.innerHTML;
+      var resolutionSelect = document.getElementById('nt-resolution-type');
+      if (resolutionSelect) {
+        var types = ((selectedSite || {}).plant_sla || {}).resolution_types || {};
+        var available = Object.entries(resolutionTypes()).filter(function (entry) { return types[entry[0]]; });
+        var previousResolution = resolutionSelect.value;
+        resolutionSelect.innerHTML = selectOptions(Object.assign({ '': t('ui.select') },
+          Object.fromEntries(available)), previousResolution);
+        resolutionSelect.closest('.field').hidden = !available.length;
       }
       /* v6.1: route to the site's default support group. */
       var gsel = document.getElementById('nt-group');
@@ -4969,7 +5035,7 @@
     }
     if (state.v15) {
       var initialSite = state.sites.find(function (site) { return site.id === siteSel.value; });
-      bindProjectPicker('nt-route', siteSel, initialSite, refreshContractState, true);
+      bindProjectPicker('nt-route', siteSel, initialSite, refreshContractState, true, true);
     } else {
       siteSel.onchange = refreshContractState;
       refreshContractState();
@@ -5003,6 +5069,13 @@
     document.getElementById('new-form').onsubmit = async function (e) {
       e.preventDefault();
       var get = function (id) { return document.getElementById(id).value.trim(); };
+      var zoneField = document.getElementById('nt-route-zone');
+      var categoryField = document.getElementById('nt-route-segment');
+      if (generalIntake && !siteSel.value && (!zoneField.value || zoneField.value === 'legacy' || !categoryField.value)) {
+        toast(t('new.zoneCategoryRequired'), 'error');
+        (zoneField.value && zoneField.value !== 'legacy' ? categoryField : zoneField).focus();
+        return;
+      }
       /* v5 P1: required set depends on the role. */
       var missing = reqIds.some(function (id) { return !get(id); });
       if (missing) { toast(t('new.fillRequired'), 'error'); return; }
@@ -5024,15 +5097,16 @@
         var now = new Date();
         var siteVal = siteSel.value || null;
         var contract = (siteVal && state.contracts[siteVal]) || null;
-        var useContract = contract && L.isContractActive(contract);
-        var priority, isLtsa = false, slaR, slaO, slaS;
+        var siteRow = state.sites.find(function (site) { return site.id === siteVal; });
+        var useContract = !((siteRow || {}).support_type) && L.isContractActive(contract);
+        var priority = priSel.value;
+        var isLtsa = (siteRow && siteRow.support_type === 'ltsa') || useContract;
+        var slaR = null, slaO = null, slaS = null;
         if (useContract) {
           var ac = L.applyContract(now, contract);
-          priority = 'urgent'; isLtsa = true;
           slaR = ac.sla_response_at; slaO = ac.sla_onsite_at; slaS = ac.sla_resolve_at;
-        } else {
-          var dl = L.computeSlaDeadlines(now, get('nt-priority') || 'medium', state.slaPolicies);
-          priority = priSel.value;
+        } else if (!(siteRow || {}).support_type && !(generalIntake && !siteVal)) {
+          var dl = L.computeSlaDeadlines(now, priority, state.slaPolicies);
           slaR = dl.response && dl.response.toISOString();
           slaO = dl.onsite && dl.onsite.toISOString();
           slaS = dl.resolve && dl.resolve.toISOString();
@@ -5040,12 +5114,11 @@
         /* v7.7/7.8: tracker + workflow key (from site segment), parent for sub-tickets. */
         var trackerEl = document.getElementById('nt-tracker');
         var trackerVal = trackerEl ? trackerEl.value : 'support';
-        var siteRow = siteVal ? state.sites.filter(function (s) { return s.id === siteVal; })[0] : null;
         var insData = {
           title: get('nt-title'),
           description: get('nt-desc'),
           priority: priority,
-          is_ltsa: isLtsa,
+          is_ltsa: Boolean(isLtsa),
           source: document.getElementById('nt-source').value,
           site_id: siteVal,
           serial_number: get('nt-serial'),
@@ -5057,11 +5130,17 @@
           sla_onsite_at: slaO,
           sla_resolve_at: slaS
         };
+        if (generalIntake && !siteVal) {
+          insData.intake_zone_id = zoneField.value;
+          insData.intake_segment = categoryField.value;
+        }
+        var resolution = document.getElementById('nt-resolution-type');
+        if (resolution && resolution.value) insData.sla_resolution_type = resolution.value;
         if (state.v7) {
           insData.tracker = trackerVal;
           /* v8 (#22): tracker binding wins, then segment binding. */
           insData.workflow_key = L.resolveWorkflowKey(
-            trackerByKey(trackerVal), siteRow && siteRow.segment, state.segments);
+            trackerByKey(trackerVal), siteRow ? siteRow.segment : insData.intake_segment, state.segments);
           if (newFieldReader && newFields.length) {
             var values = newFieldReader();
             if (L.validateCustomValues(newFields, values, 'open').length) throw new Error(t('cf.invalid'));
@@ -6533,8 +6612,8 @@
     };
   }
 
-  function projectPickerHtml(prefix) {
-    return '<div class="field"><label for="' + prefix + ('-zone">' + esc(t('ui.zone')) + '</label><select id="') + prefix + '-zone"></select></div>' +
+  function projectPickerHtml(prefix, projectField) {
+    return '<div class="field"><label for="' + prefix + ('-zone">' + esc(t('ui.zone')) + '</label><select id="') + prefix + '-zone"></select></div>' + (projectField || '') +
       '<div class="field"><label for="' + prefix + ('-segment">' + esc(t('ui.category')) + '</label><select id="') + prefix + '-segment">' +
       selectOptions({ '': t('ui.select.category'), ci: 'C&I (AIO)', utility: t('ui.utility') }, '') + '</select></div>';
   }
@@ -6647,7 +6726,7 @@
     };
   }
 
-  function bindProjectPicker(prefix, projectSelect, initial, changed, allowLegacy) {
+  function bindProjectPicker(prefix, projectSelect, initial, changed, allowLegacy, projectFirst) {
     var zoneSelect = document.getElementById(prefix + '-zone');
     var segmentSelect = document.getElementById(prefix + '-segment');
     var projects = state.sites.filter(function (site) {
@@ -6662,12 +6741,13 @@
       zoneSelect.value = initial.zone_id || 'legacy';
       segmentSelect.value = initial.segment || 'ci';
     }
+    var inferredSegment = Boolean(initial && projectFirst);
     function refresh(selected) {
       segmentSelect.disabled = !zoneSelect.value;
       var matches = projects.filter(function (site) {
-        return zoneSelect.value && segmentSelect.value &&
-          (site.zone_id || 'legacy') === zoneSelect.value &&
-          (site.segment || 'ci') === segmentSelect.value;
+        return zoneSelect.value && (site.zone_id || 'legacy') === zoneSelect.value &&
+          ((projectFirst && (inferredSegment || !segmentSelect.value)) ||
+            (site.segment || 'ci') === segmentSelect.value);
       });
       var groups = Object.assign({}, SUPPORT_TYPES, { legacy: t('ui.projects.awaiting.sla.configuration') });
       projectSelect.innerHTML = ('<option value="">' + esc(t('ui.select.project')) + '</option>') +
@@ -6684,9 +6764,26 @@
       projectSelect.disabled = !matches.length;
       if (changed) changed();
     }
-    zoneSelect.onchange = function () { segmentSelect.value = ''; refresh(''); };
-    segmentSelect.onchange = function () { refresh(''); };
-    projectSelect.onchange = changed || null;
+    zoneSelect.onchange = function () { inferredSegment = false; segmentSelect.value = ''; refresh(''); };
+    segmentSelect.onchange = function () {
+      inferredSegment = false;
+      var selected = projects.find(function (site) { return site.id === projectSelect.value; });
+      refresh(projectFirst && selected && (!segmentSelect.value || selected.segment === segmentSelect.value) ? selected.id : '');
+    };
+    projectSelect.onchange = function () {
+      if (projectFirst) {
+        var selected = projects.find(function (site) { return site.id === projectSelect.value; });
+        if (selected) {
+          inferredSegment = true;
+          segmentSelect.value = selected.segment || 'ci';
+          refresh(selected.id);
+          return;
+        }
+        if (inferredSegment) segmentSelect.value = '';
+        inferredSegment = false;
+      }
+      if (changed) changed();
+    };
     refresh(initial && initial.id);
   }
 
@@ -12593,6 +12690,9 @@
         contractBadgeFor(contract) +
         '<span class="badge status-open">' + openCount + ' ' + esc(t('sites.openTickets')) + '</span></div>' +
       '<h1 class="detail-title">' + esc(site.name) + '</h1>' +
+      (L.can('ticket.create', state.profile.role) && (!site.status || site.status === 'active') ?
+        '<p><a class="btn btn-primary" href="#/new?project=' + encodeURIComponent(site.id) + '">' +
+        esc(t('nav.newTicket')) + '</a></p>' : '') +
       (state.v37 && state.profile.role !== 'customer' ? '<p><a class="btn" href="' + repositoryLink('site', site.id) +
         '">' + esc(t('repository.documents')) + '</a></p>' : '') +
       '<div class="tabs" id="site-tabs" style="margin-bottom:14px">' + siteTabBtns + '</div>' +
