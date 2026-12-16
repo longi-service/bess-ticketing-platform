@@ -2243,7 +2243,7 @@
   }
 
   /* v3 D7: single row HTML — "Load more" appends rows built by this. */
-  function ticketRowHtml(x) {
+  function ticketRowHtml(x, showSlaClocks) {
       var sla = L.ticketSla(x);
       var states = ['response', 'onsite', 'resolution'].map(function (k) { return sla[k].state; });
       /* v3 U4: worst-clock badge — breached > warning > ok */
@@ -2251,6 +2251,12 @@
                  states.indexOf('warning') !== -1 ? 'sla-warning' : 'sla-ok';
       var bLbl = bCls === 'sla-breached' ? t('detail.sla.breached') :
                  bCls === 'sla-warning' ? t('detail.sla.warning') : t('detail.sla.ok');
+      var slaDetails = showSlaClocks ? ['response', 'onsite', 'resolution'].map(function (clock) {
+        var clockState = sla[clock].state;
+        var label = sla[clock].remainingMs === null ? '—' :
+          t('detail.sla.' + (clockState === 'ok' ? 'ok' : clockState));
+        return '<div>' + esc(t('detail.sla.' + clock)) + ' · ' + badge('sla-' + clockState, label) + '</div>';
+      }).join('') : badge(bCls, bLbl);
       /* v3 U3: unassigned open rows glow orange so stalled tickets can't be missed */
       var isOpen = L.TERMINAL_STATUSES.indexOf(x.status) === -1;
       var unassignedOpen = isOpen && !x.assigned_to;
@@ -2270,7 +2276,7 @@
           (state.v61 && x.assigned_group_id
             ? ' <span class="badge status-assigned">' + esc(groupName(x.assigned_group_id)) + '</span>' : '') +
         '</td>' +
-        '<td class="ticket-row-sla">' + badge(bCls, bLbl) +
+        '<td class="ticket-row-sla">' + slaDetails +
              (x.escalated ? ' ' + badge('escalated', t('detail.escalated')) : '') + '</td>' +
         '<td class="muted ticket-row-updated">' + esc(fmtDate(x.updated_at)) + '</td>' +
       '</tr>';
@@ -2292,9 +2298,9 @@
     return '<th class="sortable" data-sort="' + key + '" style="cursor:pointer;white-space:nowrap">' +
       esc(t(SORTABLE_COLS[key])) + arrow + '</th>';
   }
-  function ticketTable(tickets, sort, compact) {
+  function ticketTable(tickets, sort, compact, showSlaClocks) {
     if (!tickets.length) return '<div class="empty">' + esc(t('list.noResults')) + '</div>';
-    var rows = tickets.map(ticketRowHtml).join('');
+    var rows = tickets.map(function (ticket) { return ticketRowHtml(ticket, showSlaClocks); }).join('');
     return '<div class="ticket-table-wrap' + (compact ? ' ticket-table-compact' : '') +
       '"><table class="tbl" role="table"><thead><tr>' +
       sortTh('ticket_no', sort) +
@@ -12552,7 +12558,7 @@
     var children = state.sites.filter(function (s) { return s.parent_site_id === id; });
 
     /* v9 (#25): detail tabs. Subtree roll-up counts are exact head
-       counts per site; the tickets tab lists the subtree's latest 50;
+       counts per site; the tickets tab pages through the subtree;
        the calendar tab shows this project's roster for 14 days
        (shifts already carry site_id / covered_site_ids). */
     var tab = (siteTabState.id === id) ? siteTabState.tab : 'overview';
@@ -12572,10 +12578,28 @@
       }
     }
     var subtreeTickets = [];
+    var ticketPager;
+    var ticketListError;
     if (tab === 'tickets') {
-      var strq = await baseTicketQuery().in('site_id', subtreeIds)
-        .order('updated_at', { ascending: false }).limit(50);
-      if (!strq.error) subtreeTickets = strq.data || [];
+      var page = siteTabState.ticketPage || 0;
+      function fetchProjectTicketPage(offset) {
+        return baseTicketQuery('*', { count: 'exact' }).in('site_id', subtreeIds)
+          .order('updated_at', { ascending: false }).order('id')
+          .range(offset, offset + LIST_PAGE_SIZE - 1);
+      }
+      var result = await fetchProjectTicketPage(page * LIST_PAGE_SIZE);
+      if (!result.error && result.status !== 416) {
+        ticketPager = L.paginate(result.count, page, LIST_PAGE_SIZE);
+      } else if (result.status === 416) {
+        var count = await baseTicketQuery('id', { count: 'exact', head: true }).in('site_id', subtreeIds);
+        if (!count.error) ticketPager = L.paginate(count.count, page, LIST_PAGE_SIZE);
+      }
+      if (ticketPager && ticketPager.page !== page) {
+        siteTabState.ticketPage = ticketPager.page;
+        result = await fetchProjectTicketPage(ticketPager.offset);
+      }
+      ticketListError = result.error;
+      subtreeTickets = result.data || [];
     }
     var calShifts = [];
     if (tab === 'calendar') {
@@ -12591,14 +12615,6 @@
     var wr = await sb.from('warehouses').select('*').eq('site_id', id).order('code');
     var warehouses = wr.error ? [] : (wr.data || []);
     if (wr.error) apiError(wr.error);
-    var tr = await baseTicketQuery().eq('site_id', id).order('updated_at', { ascending: false }).limit(8);
-    var tickets = tr.error ? [] : (tr.data || []);
-    if (tr.error) apiError(tr.error);
-    /* v3 I4: this site's open tickets (for the contract SLA table). */
-    var openTr = await baseTicketQuery().eq('site_id', id).not('status', 'in', '(resolved,closed)')
-      .order('updated_at', { ascending: false });
-    var openTickets = openTr.error ? [] : (openTr.data || []);
-    if (openTr.error) apiError(openTr.error);
     var openCount = 0;
     try {
       var cc = await baseTicketQuery('id', { count: 'exact', head: true })
@@ -12658,7 +12674,7 @@
           : '') +
       '</div>';
     }
-    await resolveNames([site.remote_owner_id].concat(collectIds(tickets)));
+    await resolveNames([site.remote_owner_id].concat(collectIds(subtreeTickets)));
     if (state.v7) await loadMaintTickets();
 
     var ident =
@@ -12720,40 +12736,7 @@
     var ccard =
       '<div class="card"><h2>' + esc(t('sites.contractInfo')) + '</h2>' + csum +
       contractContactsHtml +
-      contractOpenTicketsTable() +
       '</div>';
-
-    /* v3 I4: this site's open tickets with the 3 SLA clock badges, reusing
-       the badge() helper and L.ticketSla() (no v3 migration needed). */
-    function slaBadgeCell(clockState) {
-      var cls = clockState === 'breached' ? 'sla-breached' :
-                clockState === 'warning' ? 'sla-warning' : 'sla-ok';
-      var lbl = clockState === 'breached' ? t('detail.sla.breached') :
-                clockState === 'warning' ? t('detail.sla.warning') : t('detail.sla.ok');
-      return badge(cls, lbl);
-    }
-    function contractOpenTicketsTable() {
-      var rows = openTickets.map(function (x) {
-        var sla = L.ticketSla(x);
-        return '<tr class="clickable" data-id="' + x.id + '">' +
-          '<td class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</td>' +
-          '<td>' + esc(x.title) + '</td>' +
-          '<td>' + slaBadgeCell(sla.response.state) + '</td>' +
-          '<td>' + slaBadgeCell(sla.onsite.state) + '</td>' +
-          '<td>' + slaBadgeCell(sla.resolution.state) + '</td></tr>';
-      }).join('');
-      return '<h3 class="section-title" style="margin-top:14px">' +
-        esc(t('sites.contractOpenTickets')) + '</h3>' +
-        (rows
-          ? '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
-            '<th>' + esc(t('list.columns.ticket')) + '</th>' +
-            '<th>' + esc(t('list.columns.title')) + '</th>' +
-            '<th>' + esc(t('detail.sla.response')) + '</th>' +
-            '<th>' + esc(t('detail.sla.onsite')) + '</th>' +
-            '<th>' + esc(t('detail.sla.resolution')) + '</th>' +
-            '</tr></thead><tbody>' + rows + '</tbody></table></div>'
-          : '<div class="empty">' + esc(t('sites.contractOpenTickets.none')) + '</div>');
-    }
 
     var whRows = warehouses.map(function (w) {
       var pw = w.parent_warehouse_id && warehouses.find(function (x) { return x.id === w.parent_warehouse_id; });
@@ -12777,8 +12760,6 @@
         '<button class="btn btn-sm" id="wh-link">' + esc(t('parts.linkWarehouse')) + '</button></div>' : '') +
       '</div>';
 
-    var tcard = '<div class="card"><h2>' + esc(t('sites.recentTickets')) + '</h2>' +
-      ticketTable(tickets) + '</div>';
     var chcard = '<div class="card"><h2>' + esc(t('sites.childSites')) + '</h2>' +
       (children.length
         ? children.map(function (c) {
@@ -12884,20 +12865,15 @@
           esc(t('list.columns.ticket')) + '</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
     }
     function subtreeTicketsCard() {
-      var rows = subtreeTickets.map(function (x) {
-        var s = state.sites.filter(function (y) { return y.id === x.site_id; })[0];
-        return '<tr class="clickable" data-id="' + x.id + '"><td class="tnum">' +
-          esc(L.formatTicketNo(x.ticket_no)) + '</td><td>' + esc(x.title) + '</td><td>' +
-          esc(s ? s.code : '—') + '</td><td>' + statusBadge(x.status) + '</td><td>' +
-          esc(trackerName(x.tracker)) + '</td></tr>';
-      }).join('');
-      return '<div class="card"><h2>' + esc(t('sites.subtreeTickets')) + '</h2>' +
-        (rows
-          ? '<table class="tbl"><thead><tr><th>' + esc(t('list.columns.ticket')) + '</th><th>' +
-            esc(t('list.columns.title')) + '</th><th>' + esc(t('sites.code')) + '</th><th>' +
-            esc(t('common.status')) + '</th><th>' + esc(t('tickets.tracker')) + '</th></tr></thead>' +
-            '<tbody>' + rows + '</tbody></table>'
-          : '<div class="empty">—</div>') + '</div>';
+      var list = ticketListError ? '<div class="inline-err">' + esc(ticketListError.message) + '</div>' :
+        ticketTable(subtreeTickets, null, false, true);
+      var pager = ticketPager && !ticketListError && ticketPager.pages > 1 ?
+        '<div class="form-actions"><button class="btn btn-sm" data-project-ticket-page="' +
+          (ticketPager.page - 1) + '"' + (ticketPager.hasPrev ? '' : ' disabled') + '>' + esc(t('list.pagePrev')) +
+          '</button> <span class="muted">' + esc(t('list.pageOf', { p: ticketPager.page + 1, n: ticketPager.pages })) +
+          '</span> <button class="btn btn-sm" data-project-ticket-page="' + (ticketPager.page + 1) + '"' +
+          (ticketPager.hasNext ? '' : ' disabled') + '>' + esc(t('list.pageNext')) + '</button></div>' : '';
+      return '<div class="card"><h2>' + esc(t('sites.tabTickets')) + '</h2>' + list + pager + '</div>';
     }
     function calendarCard() {
       var byDay = {};
@@ -12956,7 +12932,7 @@
       panels = [
         ['services', 100, (site.support_type === 'ltsa' || contract) ? plantServiceCard(site) : ''],
         ['identity', 50, ident], ['customer', 50, companyCards[0]], ['subcontractor', 50, companyCards[1]],
-        ['contract', 50, ccard], ['warehouses', 50, whcard], ['tickets', 50, tcard],
+        ['contract', 50, ccard], ['warehouses', 50, whcard],
         ['team', 50, teamCard()], ['maintenance', 50, maintCard()],
         ['children', 50, chcard], ['rollup', 50, rollupCard()]
       ];
@@ -12989,7 +12965,14 @@
     if (layoutAvailable) bindProjectLayout(view, panels, layout);
     view.querySelectorAll('[data-stab]').forEach(function (b) {
       b.onclick = function () {
-        siteTabState.id = id; siteTabState.tab = b.getAttribute('data-stab'); render();
+        siteTabState = { id: id, tab: b.getAttribute('data-stab'), ticketPage: 0 };
+        render();
+      };
+    });
+    view.querySelectorAll('[data-project-ticket-page]').forEach(function (button) {
+      button.onclick = function () {
+        siteTabState.ticketPage = Number(button.getAttribute('data-project-ticket-page'));
+        render();
       };
     });
     document.getElementById('back-btn').onclick = function () { nav('#/sites'); };
