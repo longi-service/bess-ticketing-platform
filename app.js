@@ -6218,117 +6218,80 @@
       view.innerHTML = '<div class="inline-err">' + esc(res.error.message) + '</div>';
       return;
     }
-    var users = res.data || [];
-    users.forEach(function (u) { state.nameCache[u.id] = u.display_name || u.email; });
-    /* v4: EU country options for the engineer country_code picker. */
-    var EU_COUNTRIES = ['DE', 'IT', 'ES', 'FR', 'NL', 'PL', 'GR', 'RO', 'AT', 'CH', 'BE', 'PT', 'CZ', 'HU', 'SE'];
-    var rows = users.map(function (u) {
-      var scope = (u.project_scope && u.project_scope.length)
-        ? u.project_scope.map(siteShort).join(', ') : t('users.projectScopeAll');
-      /* v8 (#7): the user's support groups, from group_members. */
-      var ugroups = (state.groupMembers || [])
-        .filter(function (m) { return m.member_type === 'profile' && m.member_id === u.id; })
-        .map(function (m) { return groupName(m.group_id); }).filter(Boolean).join(', ') || '—';
-      var main = '<tr>' +
-        '<td><b>' + esc(u.display_name || '—') + '</b><br><span class="muted">' + esc(u.email || '') + '</span></td>' +
-        '<td>' + esc(t('role.' + u.role)) + '</td>' +
-        '<td>' + certBadge(u.cert_level) + '</td>' +
-        '<td class="muted">' + esc(u.country || '—') + '</td>' +
-        '<td class="muted">' + esc(scope) + '</td>' +
-        '<td class="muted">' + esc(ugroups) + '</td>' +
-        '<td>' + (u.is_active
-            ? badge('sla-ok', t('users.active'))
-            : badge('status-closed', t('users.deactivate'))) + '</td>' +
-        '<td><button class="btn btn-sm" data-edit="' + u.id + '">' + esc(t('common.edit')) + '</button> ' +
-        (u.is_active
-          ? '<button class="btn btn-sm btn-danger" data-deact="' + u.id + '">' + esc(t('users.deactivate')) + '</button>'
-          : '<button class="btn btn-sm" data-react="' + u.id + '">' + esc(t('users.active')) + '</button>') +
-        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + u.id + ('">' + esc(t('ui.teams.ltsa.117')) + '</button>') : '') +
-        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + u.id + ('">' + esc(t('ui.notifications')) + '</button>') : '') +
+    if (!view.isConnected) return;
+    var users = (res.data || []).filter(function (user) { return !user.deleted_at; });
+    var canDeleteUser = state.v44 && (res.data || []).some(function (user) {
+      return Object.prototype.hasOwnProperty.call(user, 'deleted_at');
+    });
+    users.forEach(function (user) { state.nameCache[user.id] = user.display_name || user.email; });
+    var rows = users.map(function (user) {
+      var teamIds = state.groupMembers.filter(function (member) {
+        return member.member_type === 'profile' && member.member_id === user.id;
+      }).map(function (member) { return member.group_id; });
+      var teams = state.groups.filter(function (group) { return teamIds.includes(group.id); });
+      var zones = userZoneIds(user.id);
+      teams.forEach(function (team) {
+        if (team.is_active !== false && team.zone_id && !zones.includes(team.zone_id)) zones.push(team.zone_id);
+      });
+      var zoneNames = state.zones.filter(function (zone) { return zones.includes(zone.id); }).map(zonePath).sort().join(', ');
+      var teamNames = teams.map(function (team) { return team.name; }).join(', ');
+      return '<tr>' +
+        '<td><b>' + esc(user.display_name || user.email || '—') + '</b></td>' +
+        '<td>' + esc(user.email || '—') + '</td>' +
+        '<td>' + esc(t('role.' + user.role)) + '</td>' +
+        '<td class="users-summary" title="' + esc(zoneNames) + '">' + esc(zoneNames || '—') + '</td>' +
+        '<td class="users-summary" title="' + esc(teamNames) + '">' + esc(teamNames || '—') + '</td>' +
+        '<td>' + (user.is_active ? badge('sla-ok', t('users.active')) : badge('status-closed', t('users.inactive'))) + '</td>' +
+        '<td><button class="btn btn-sm" data-edit="' + user.id + '">' + esc(t('common.edit')) + '</button> ' +
+        (user.id === state.profile.id ? '' : user.is_active
+          ? '<button class="btn btn-sm" data-deact="' + user.id + '">' + esc(t('users.deactivate')) + '</button>'
+          : '<button class="btn btn-sm" data-react="' + user.id + '">' + esc(t('users.reactivate')) + '</button>') +
+        (state.v24 ? ' <button class="btn btn-sm" data-assign="' + user.id + '">' + esc(t('ui.teams.ltsa.117')) + '</button>' : '') +
+        (state.v24 && state.v62 ? ' <button class="btn btn-sm" data-user-notify="' + user.id + '">' + esc(t('ui.notifications')) + '</button>' : '') +
+        (canDeleteUser && user.id !== state.profile.id ? ' <button class="btn btn-sm btn-danger" data-delete-user="' +
+          user.id + '">' + esc(t('common.delete')) + '</button>' : '') +
         '</td></tr>';
-      /* v4: inline-editable scheduling master data for engineers —
-         country_code, remote_capable, skills, regions. Hidden when !v4
-         (columns don't exist on older backends). */
-      var extra = '';
-      if (state.v4 && (u.role === 'engineer' || u.role === 'tech_manager')) {
-        var ccVal = ((u.country_code || u.country) || '').toUpperCase();
-        extra = '<tr class="eng-extra" data-engrow="' + u.id + '"><td colspan="8">' +
-          '<div class="micro-label" style="margin-bottom:8px">' + esc(t('users.scheduling')) + '</div>' +
-          '<div class="ee-grid">' +
-            '<div class="field"><label>' + esc(t('users.countryCode')) + '</label>' +
-              '<select data-f="country_code"><option value="">' + esc(t('common.none')) + '</option>' +
-              EU_COUNTRIES.map(function (c) {
-                return '<option value="' + c + '"' + (ccVal === c ? ' selected' : '') + '>' + c + '</option>';
-              }).join('') + '</select></div>' +
-            '<div class="field"><label>' + esc(t('users.remoteCapable')) + '</label>' +
-              '<input type="checkbox" data-f="remote_capable" style="width:auto"' +
-              (u.remote_capable !== false ? ' checked' : '') + '></div>' +
-            '<div class="field wide"><label>' + esc(t('users.skills')) + '</label>' +
-              '<input type="text" data-f="skills" value="' + esc(u.skills || '') +
-              '" placeholder="' + esc(t('users.skillsPh')) + '"></div>' +
-            '<div class="field"><label>' + esc(t('users.regions')) + '</label>' +
-              '<div class="regions-cbs">' + L.REGION_SET.map(function (r) {
-                return '<label><input type="checkbox" data-region="' + esc(r) + '"' +
-                  ((u.regions || []).indexOf(r) !== -1 ? ' checked' : '') + '> ' +
-                  esc(regionName(r)) + '</label>';
-              }).join('') + '</div></div>' +
-            ('<div class="field"><label>&nbsp;</label>') +
-              '<button class="btn btn-sm btn-primary" data-schedsave="' + u.id + '">' +
-              esc(t('common.save')) + '</button></div>' +
-          '</div></td></tr>';
-      }
-      return main + extra;
     }).join('');
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('users.title')) + '</h1>' +
       '<button class="btn btn-primary" id="user-new">+ ' + esc(t('users.new')) + '</button></div>' +
-      '<div class="card"><h2 class="section-title">' + esc(t('users.listTitle')) + '</h2>' +
-      '<div style="overflow-x:auto"><table class="tbl"><thead><tr>' +
-      '<th>' + esc(t('users.displayName')) + '</th><th>' + esc(t('common.role')) + '</th>' +
-      '<th>' + esc(t('users.certLevel')) + '</th>' +
-      '<th>' + esc(t('common.country')) + '</th><th>' + esc(t('users.projectScope')) + '</th>' +
-      /* v8 (#7): group memberships visible next to the project scope */
-      '<th>' + esc(t('nav.groups')) + '</th>' +
+      '<div class="card"><div class="users-table-scroll"><table class="tbl users-table"><thead><tr>' +
+      '<th>' + esc(t('users.displayName')) + '</th><th>' + esc(t('users.email')) + '</th><th>' + esc(t('common.role')) + '</th>' +
+      '<th>' + esc(t('users.zones')) + '</th><th>' + esc(t('ui.teams')) + '</th>' +
       '<th>' + esc(t('common.status')) + '</th><th>' + esc(t('common.actions')) + '</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
-    document.getElementById('user-new').onclick = function () { openUserModal(null, users, function () { render(); }); };
+    document.getElementById('user-new').onclick = function () { openUserModal(null, users, render, canDeleteUser); };
     view.querySelectorAll('[data-assign]').forEach(function (b) {
       b.onclick = function () { openOperationsAssignments(users.find(function (u) { return u.id === b.dataset.assign; })); };
     });
     view.querySelectorAll('[data-user-notify]').forEach(function (b) {
       b.onclick = function () { openMyNotificationsModal(b.dataset.userNotify); };
     });
-    /* v4: save inline scheduling master data (engineer rows). */
-    view.querySelectorAll('[data-schedsave]').forEach(function (b) {
-      b.onclick = async function () {
-        var id = b.getAttribute('data-schedsave');
-        var row = view.querySelector('tr[data-engrow="' + id + '"]');
-        if (!row) return;
-        function fval(f) {
-          var el = row.querySelector('[data-f="' + f + '"]');
-          return el ? el.value : '';
-        }
-        var payload = {
-          country_code: (fval('country_code') || '').toUpperCase() || null,
-          remote_capable: !!row.querySelector('[data-f="remote_capable"]').checked,
-          skills: fval('skills').trim() || null,
-          regions: Array.prototype.map.call(
-            row.querySelectorAll('[data-region]:checked'),
-            function (c) { return c.getAttribute('data-region'); })
+    view.querySelectorAll('[data-delete-user]').forEach(function (b) {
+      b.onclick = function () {
+        var user = users.find(function (item) { return item.id === b.dataset.deleteUser; });
+        var close = openModal(t('users.deleteTitle'),
+          '<p>' + esc(t('users.deleteConfirm', { name: user.display_name || user.email })) + '</p>',
+          '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+          '<button class="btn btn-danger" id="m-delete-user">' + esc(t('common.delete')) + '</button>');
+        document.getElementById('m-cancel').onclick = close;
+        document.getElementById('m-delete-user').onclick = async function () {
+          this.disabled = true;
+          try {
+            var result = await sb.rpc('delete_ticketing_user', { p_profile: user.id });
+            if (result.error) throw result.error;
+            close();
+            toast(t('users.deleted'), 'ok');
+            await loadReferenceData();
+            await render();
+          } catch (error) { apiError(error); this.disabled = false; }
         };
-        b.disabled = true;
-        try {
-          var r = await sb.from('profiles').update(payload).eq('id', id);
-          if (r.error) throw r.error;
-          toast(t('users.schedSaved'), 'ok');
-        } catch (e) { apiError(e); }
-        b.disabled = false;
       };
     });
     view.querySelectorAll('[data-edit]').forEach(function (b) {
       b.onclick = function () {
         var u = users.find(function (x) { return x.id === b.getAttribute('data-edit'); });
-        openUserModal(u, users, function () { render(); });
+        openUserModal(u, users, render, canDeleteUser);
       };
     });
     view.querySelectorAll('[data-react]').forEach(function (b) {
@@ -6349,19 +6312,18 @@
     });
   }
 
-  function scopeChecklist(selected) {
-    selected = selected || [];
-    return '<div class="checklist">' + state.sites.map(function (s) {
-      var on = selected.indexOf(s.id) !== -1;
-      return '<label><input type="checkbox" class="scope-cb" value="' + s.id + '"' +
-        (on ? ' checked' : '') + '> ' + esc(s.code + ' — ' + s.name) + '</label>';
-    }).join('') + '</div>' +
-    '<div class="hint">' + esc(t('users.projectScopeHint')) + '</div>';
+  function userZoneIds(id) {
+    return (state.zoneMembers || []).filter(function (member) { return member.profile_id === id; })
+      .map(function (member) { return member.zone_id; });
   }
 
-  function openUserModal(user, users, done) {
+  function openUserModal(user, users, done, canEditZones) {
     var isNew = !user;
     user = user || {};
+    var createdUserId;
+    var selectedZones = userZoneIds(user.id);
+    var zones = state.zones.map(function (zone) { return { id: zone.id, label: zonePath(zone) }; })
+      .sort(function (a, b) { return a.label.localeCompare(b.label); });
     var body =
       '<div class="form-row">' +
         '<div class="field"><label>' + esc(t('users.displayName')) + '<span class="req">*</span></label>' +
@@ -6406,18 +6368,29 @@
           esc(t('users.cert.associate')) + '</option>' +
         '<option value="professional"' + (user.cert_level === 'professional' ? ' selected' : '') + '>' +
           esc(t('users.cert.professional')) + '</option></select></div>' +
-      '<div class="field"><label>' + esc(t('users.projectScope')) + '</label>' +
-        scopeChecklist(user.project_scope) + '</div>';
+      (state.v4 ? '<div class="field"><label><input id="u-remote" type="checkbox"' +
+        (user.remote_capable !== false ? ' checked' : '') + '> ' + esc(t('users.remoteCapable')) + '</label></div>' : '') +
+      (canEditZones ? '<fieldset class="field" id="u-zones"><legend>' + esc(t('users.directZones')) + '</legend>' +
+        '<div class="check-list">' + zones.map(function (zone) {
+          return '<label><input type="checkbox" value="' + zone.id + '"' +
+            (selectedZones.includes(zone.id) ? ' checked' : '') + '> ' + esc(zone.label) + '</label>';
+        }).join('') + '</div></fieldset>' : '');
     var close = openModal(isNew ? t('users.new') : t('users.edit'), body,
       '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
       '<button class="btn btn-primary" id="m-save">' +
         esc(isNew ? t('common.create') : t('common.save')) + '</button>', true);
+    if (canEditZones) {
+      var role = document.getElementById('u-role');
+      role.onchange = function () { document.getElementById('u-zones').hidden = role.value === 'customer'; };
+      role.onchange();
+    }
     document.getElementById('m-cancel').onclick = close;
     document.getElementById('m-save').onclick = async function () {
       var btn = this; btn.disabled = true;
       try {
-        var scope = Array.prototype.slice.call(document.querySelectorAll('.scope-cb'))
-          .filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+        var zoneIds = Array.from(document.querySelectorAll('#u-zones input:checked'), function (input) {
+          return input.value;
+        });
         var fields = {
           display_name: document.getElementById('u-name').value.trim(),
           role: document.getElementById('u-role').value,
@@ -6425,69 +6398,50 @@
           phone: document.getElementById('u-phone').value.trim() || null,
           country: (document.getElementById('u-country').value.trim() || null),
           skills: document.getElementById('u-skills').value.trim() || null,
-          cert_level: document.getElementById('u-cert').value || null,
-          project_scope: scope
+          cert_level: document.getElementById('u-cert').value || null
         };
+        if (state.v4) fields.remote_capable = document.getElementById('u-remote').checked;
         if (state.v26) fields.staff_function = document.getElementById('u-function').value.trim() || null;
         if (fields.country) fields.country = fields.country.toUpperCase();
         if (!fields.display_name) { toast(t('new.fillRequired'), 'error'); btn.disabled = false; return; }
-        if (isNew) await createUserFlow(fields, users);
-        else {
-          var r = await sb.from('profiles').update(fields).eq('id', user.id);
-          if (r.error) throw r.error;
-          toast(t('users.updated'), 'ok');
+        if (isNew && !createdUserId) {
+          createdUserId = await createUserLogin(users);
+          document.getElementById('u-email').disabled = true;
+          document.getElementById('u-pass').disabled = true;
         }
-        close(); done();
+        var id = createdUserId || user.id;
+        var result = await sb.from('profiles').update(fields).eq('id', id).select('id').single();
+        if (result.error) throw result.error;
+        if (canEditZones) {
+          var savedZones = await sb.rpc('set_user_zones', { p_profile: id, p_zones: zoneIds });
+          if (savedZones.error) throw savedZones.error;
+          await loadReferenceData();
+        }
+        toast(isNew ? t('users.created', { email: document.getElementById('u-email').value.trim() }) : t('users.updated'), 'ok');
+        close(); await done();
       } catch (e) { apiError(e); btn.disabled = false; }
     };
   }
 
-  /**
-   * createUserFlow — the anon key cannot call the Auth admin API, so a new
-   * login must be created via signUp (which fires the handle_new_user
-   * trigger to create the profile row).
-   * - If email confirmation is ON, the admin session survives: patch the new
-   *   profile (incl. role) directly.
-   * - If confirmation is OFF, signUp signs in as the new user: patch only
-   *   self-updatable fields, sign out, and tell the admin to sign back in
-   *   and set the role via Edit. Non-admins cannot set their own role
-   *   (contract §2 WITH CHECK), so the role step is never skipped silently.
-   */
-  async function createUserFlow(fields, users) {
+  async function createUserLogin(users) {
     var email = document.getElementById('u-email').value.trim();
     var password = document.getElementById('u-pass').value;
-    if (!email || !password || password.length < 6) throw new Error(t('new.fillRequired'));
-    var adminId = state.profile.id;
-    var su = await sb.auth.signUp({
-      email: email, password: password,
-      options: { data: { display_name: fields.display_name } }
-    });
-    if (su.error) throw su.error;
-    var newUser = su.data.user;
-    var sessionNow = await sb.auth.getSession();
-    var stillAdmin = sessionNow.data.session &&
-                     sessionNow.data.session.user.id === adminId;
-    if (stillAdmin) {
-      // Email confirmation is on: profile row exists via trigger, admin patches all fields.
-      var r = await sb.from('profiles').update(fields).eq('id', newUser.id);
-      if (r.error) throw r.error;
-      toast(t('users.created', { email: email }), 'ok');
-    } else {
-      // Signed in as the new user: patch non-role fields only (role change
-      // would be rejected by RLS for non-admins — contract §2).
-      var selfFields = {
-        display_name: fields.display_name, language: fields.language,
-        phone: fields.phone, country: fields.country, skills: fields.skills,
-        project_scope: fields.project_scope
-      };
-      var r2 = await sb.from('profiles').update(selfFields).eq('id', newUser.id);
-      if (r2.error) throw r2.error;
-      await sb.auth.signOut();
-      state.user = null; state.profile = null;
-      toast(t('users.created', { email: email }) + ' ' + t('users.createdRoleNote'), 'ok');
-      toast(t('users.createdSignBackIn'), 'error');
-      setTimeout(function () { nav('#/login'); }, 1200);
+    if (!email || password.length < 6) throw new Error(t('new.fillRequired'));
+    if (users.some(function (user) { return (user.email || '').toLowerCase() === email.toLowerCase(); })) {
+      throw new Error(t('users.emailInUse'));
     }
+    var signupClient = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'bess-user-signup' }
+    });
+    var result = await signupClient.auth.signUp({
+      email: email, password: password,
+      options: { data: { display_name: document.getElementById('u-name').value.trim() } }
+    });
+    if (result.error) throw result.error;
+    if (!result.data.user || (result.data.user.identities || []).length === 0) {
+      throw new Error(t('users.emailInUse'));
+    }
+    return result.data.user.id;
   }
 
   function openDeactivateModal(user, users, done) {

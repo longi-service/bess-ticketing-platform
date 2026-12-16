@@ -793,13 +793,6 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .daypart-radios input[type="radio"] { width: auto; }
 
 /* ---------- Users: inline scheduling rows for engineers (v4) ---------- */
-.eng-extra td { background: #fafbfc; padding: 12px 14px; }
-.eng-extra .ee-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; }
-.eng-extra .field { margin-bottom: 0; min-width: 150px; }
-.eng-extra .field.wide { min-width: 220px; }
-.eng-extra .regions-cbs { display: flex; gap: 10px; flex-wrap: wrap; }
-.eng-extra .regions-cbs label { display: flex; align-items: center; gap: 5px; font-weight: 400; font-size: 13px; }
-.eng-extra .regions-cbs input[type="checkbox"] { width: auto; }
 
 /* v8: notification bell + panel, checklist pickers */
 .notif-badge { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px;
@@ -1381,3 +1374,7 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   border-inline-start: 1px solid var(--border);
 }
 .repository-folder-content > .repository-items { padding-inline-start: 8px; }
+
+.users-table-scroll { overflow-x: auto; }
+.users-table th, .users-table td { white-space: nowrap; padding-block: 6px; }
+.users-table .users-summary { max-width: 13rem; overflow: hidden; text-overflow: ellipsis; }

@@ -3,6 +3,14 @@
   'use strict';
   var catalogs = {
   "en": {
+    "users.zones": "Zones",
+    "users.directZones": "Direct zone memberships",
+    "users.inactive": "Inactive",
+    "users.reactivate": "Reactivate",
+    "users.deleteTitle": "Delete user",
+    "users.deleteConfirm": "Delete {name}? Access will be revoked. Existing tickets and activity history will be kept.",
+    "users.deleted": "User deleted.",
+    "users.emailInUse": "This email address is already in use.",
     "groups.coverageOnly": "Coverage for viewing only",
     "zones.technicians": "Technicians assigned to this zone",
     "groups.addMembers": "Add members",
@@ -474,6 +482,14 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "users.zones": "Zone",
+    "users.directZones": "Zone assegnate direttamente",
+    "users.inactive": "Inattivo",
+    "users.reactivate": "Riattiva",
+    "users.deleteTitle": "Elimina utente",
+    "users.deleteConfirm": "Eliminare {name}? L’accesso verrà revocato. I ticket e lo storico delle attività saranno conservati.",
+    "users.deleted": "Utente eliminato.",
+    "users.emailInUse": "Questo indirizzo email è già in uso.",
     "groups.coverageOnly": "Copertura per sola consultazione",
     "zones.technicians": "Tecnici assegnati alla zona",
     "groups.addMembers": "Aggiungi membri",
@@ -2005,6 +2021,14 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "users.zones": "Zones",
+    "users.directZones": "Zones affectées directement",
+    "users.inactive": "Inactif",
+    "users.reactivate": "Réactiver",
+    "users.deleteTitle": "Supprimer l’utilisateur",
+    "users.deleteConfirm": "Supprimer {name} ? L’accès sera révoqué. Les tickets et l’historique seront conservés.",
+    "users.deleted": "Utilisateur supprimé.",
+    "users.emailInUse": "Cette adresse e-mail est déjà utilisée.",
     "groups.coverageOnly": "Couverture en consultation uniquement",
     "zones.technicians": "Techniciens affectés à cette zone",
     "groups.addMembers": "Ajouter des membres",
@@ -3535,6 +3559,14 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "users.zones": "Zonen",
+    "users.directZones": "Direkt zugewiesene Zonen",
+    "users.inactive": "Inaktiv",
+    "users.reactivate": "Reaktivieren",
+    "users.deleteTitle": "Benutzer löschen",
+    "users.deleteConfirm": "{name} löschen? Der Zugriff wird entzogen. Tickets und Verlauf bleiben erhalten.",
+    "users.deleted": "Benutzer gelöscht.",
+    "users.emailInUse": "Diese E-Mail-Adresse wird bereits verwendet.",
     "groups.coverageOnly": "Abdeckung nur zur Einsicht",
     "zones.technicians": "Techniker dieser Zone",
     "groups.addMembers": "Mitglieder hinzufügen",
@@ -5066,6 +5098,14 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "users.zones": "Zonas",
+    "users.directZones": "Zonas asignadas directamente",
+    "users.inactive": "Inactivo",
+    "users.reactivate": "Reactivar",
+    "users.deleteTitle": "Eliminar usuario",
+    "users.deleteConfirm": "¿Eliminar a {name}? Se revocará el acceso. Los tickets y el historial se conservarán.",
+    "users.deleted": "Usuario eliminado.",
+    "users.emailInUse": "Esta dirección de correo electrónico ya está en uso.",
     "groups.coverageOnly": "Cobertura solo para consulta",
     "zones.technicians": "Técnicos asignados a esta zona",
     "groups.addMembers": "Agregar miembros",
@@ -6597,6 +6637,14 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "users.zones": "Zonas",
+    "users.directZones": "Zonas atribuídas diretamente",
+    "users.inactive": "Inativo",
+    "users.reactivate": "Reativar",
+    "users.deleteTitle": "Eliminar utilizador",
+    "users.deleteConfirm": "Eliminar {name}? O acesso será revogado. Os tickets e o histórico serão preservados.",
+    "users.deleted": "Utilizador eliminado.",
+    "users.emailInUse": "Este endereço de e-mail já está em uso.",
     "groups.coverageOnly": "Cobertura apenas para consulta",
     "zones.technicians": "Técnicos atribuídos a esta zona",
     "groups.addMembers": "Adicionar membros",
@@ -8128,6 +8176,14 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "users.zones": "区域",
+    "users.directZones": "直接分配的区域",
+    "users.inactive": "未启用",
+    "users.reactivate": "重新启用",
+    "users.deleteTitle": "删除用户",
+    "users.deleteConfirm": "要删除 {name} 吗？该用户的访问权限将被撤销，工单和活动历史将保留。",
+    "users.deleted": "已删除用户。",
+    "users.emailInUse": "此电子邮件地址已被使用。",
     "groups.coverageOnly": "覆盖范围仅用于查看",
     "zones.technicians": "分配到此区域的技术人员",
     "groups.addMembers": "添加成员",
