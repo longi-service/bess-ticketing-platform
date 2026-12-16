@@ -8,6 +8,7 @@
  * NEVER put a service_role key here.
  * ========================================================================== */
 window.APP_CONFIG = {
+  TICKET_MAILBOX_ADDRESSES: ["longi_service@163.com"],
   SUPABASE_URL: "https://qewxlbfmoumodkncrvny.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_F_ftZdJ-TCVfE40wC0tmkA_FoCd46iL"
 };

@@ -81,6 +81,7 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
+const TICKET_REPLY_MAILBOX = "longi_service@163.com";
 const TICKETING_URL = "https://longi-service.github.io/bess-ticketing-platform/";
 const TICKET_MAIL_FIELDS = "id,ticket_no,title,serial_number,created_at";
 
@@ -195,12 +196,13 @@ class Smtp {
   }
   async sendMail(
     from: string, toList: string[], subject: string, html: string,
-    options: { cc?: string[]; bcc?: string[]; messageId?: string; replyId?: string } = {},
+    options: { cc?: string[]; bcc?: string[]; messageId?: string; replyId?: string; replyTo?: string } = {},
   ): Promise<void> {
     const cc = options.cc || [];
     const recipients = [...new Set([...toList, ...cc, ...(options.bcc || [])])];
     const validAddress = /^[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+$/;
-    if (![from, ...recipients].every((address) => validAddress.test(address)) || /[\r\n]/.test(subject)) {
+    if (![from, ...recipients].every((address) => validAddress.test(address)) ||
+        (options.replyTo && !validAddress.test(options.replyTo)) || /[\r\n]/.test(subject)) {
       throw new Error("Invalid email header");
     }
     await this.cmd(`MAIL FROM:<${from}>`, [250]);
@@ -214,6 +216,7 @@ class Smtp {
     const msg =
       `From: ${from}\r\nTo: ${toList.join(", ")}\r\nSubject: ${subj}\r\n` +
       (cc.length ? `Cc: ${cc.join(", ")}\r\n` : "") +
+      (options.replyTo ? `Reply-To: ${options.replyTo}\r\n` : "") +
       (options.replyId && /^<[^<>\s]+>$/.test(options.replyId) ? `In-Reply-To: ${options.replyId}\r\n` : "") +
       `Date: ${date}\r\nMessage-ID: ${msgId}\r\nMIME-Version: 1.0\r\n` +
       `Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n` +
@@ -279,7 +282,7 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
     await smtp.connect();
     await smtp.login();
     await smtp.sendMail(SMTP_FROM, message.recipients_to, outboundSubject, content.html,
-      { cc: message.recipients_cc, bcc: blind.data.recipients, messageId, replyId });
+      { cc: message.recipients_cc, bcc: blind.data.recipients, messageId, replyId, replyTo: TICKET_REPLY_MAILBOX });
     accepted = true;
   } catch {
     // SMTP errors can contain private envelope recipients.
@@ -356,7 +359,7 @@ Deno.serve(async (req: Request) => {
   try {
     await smtp.connect();
     await smtp.login();
-    await smtp.sendMail(SMTP_FROM, toList, subject, html);
+    await smtp.sendMail(SMTP_FROM, toList, subject, html, body.ticket_id ? { replyTo: TICKET_REPLY_MAILBOX } : {});
   } catch (e) {
     await smtp.quit();
     await logAll(body, toList, subject, uid, "failed", String(e?.message || e), req);
