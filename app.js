@@ -7276,8 +7276,8 @@
       }).join('') || '<p class="muted">' + esc(t('common.none')) + '</p>') + '</section>';
   }
 
-  function projectCompaniesCard(site) {
-    if (!state.v34 || state.profile.role === 'customer') return '';
+  function projectCompaniesCard(site, asPanels) {
+    if (!state.v34 || state.profile.role === 'customer') return asPanels ? [] : '';
     var pairs = [['customer', state.customers, site.customer_id],
       ['subcontractor', state.subcontractors, site.subcontractor_id]];
     var cards = pairs.map(function (pair) {
@@ -7289,8 +7289,8 @@
         (company.vat_id ? '<p>' + esc(t('customers.vat')) + ' · ' + esc(company.vat_id) + '</p>' : '') +
         (companyAddress(company) ? '<p>' + esc(companyAddress(company)) + '</p>' : '') +
         companyReferenceContact(company, people) + companyContactList(people, false) + '</div>';
-    }).join('');
-    return cards;
+    });
+    return asPanels ? cards : cards.join('');
   }
 
   async function viewGroups(view) {
@@ -11230,6 +11230,123 @@
     } catch (e) { apiError(e); }
   }
 
+  function bindProjectLayout(view, panels, saved) {
+    var toolbar = view.querySelector('#project-layout-toolbar');
+    var grid = view.querySelector('#project-layout-grid');
+    var previous = new Map((Array.isArray(saved) ? saved : []).filter(function (item) {
+      return item && typeof item.key === 'string';
+    }).map(function (item) { return [item.key, item]; }));
+    var isAdmin = state.profile.role === 'admin';
+    var moving = null;
+    var editing = false;
+
+    function start() {
+      editing = true;
+      buildGrid();
+      grid.classList.add('project-layout-editing');
+      grid.hidden = false;
+      view.querySelector('#project-default-layout').hidden = true;
+      toolbar.querySelector('[data-layout-edit]').hidden = true;
+      toolbar.querySelector('[data-layout-actions]').hidden = false;
+      Array.from(grid.children).forEach(function (panel) {
+        var handle = panel.querySelector('[data-layout-move]');
+        handle.ondragstart = function (event) {
+          moving = panel;
+          event.dataTransfer.setData('text/plain', panel.dataset.panel);
+        };
+        handle.ondragend = function () { moving = null; };
+        panel.ondragover = function (event) { if (moving) event.preventDefault(); };
+        panel.ondrop = function (event) {
+          if (!moving || moving === panel) return;
+          event.preventDefault();
+          if (moving.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) panel.after(moving);
+          else panel.before(moving);
+          moving = null;
+        };
+        panel.querySelector('[data-layout-earlier]').onclick = function () {
+          if (panel.previousElementSibling) panel.previousElementSibling.before(panel);
+        };
+        panel.querySelector('[data-layout-later]').onclick = function () {
+          if (panel.nextElementSibling) panel.nextElementSibling.after(panel);
+        };
+      });
+    }
+
+    async function persist(reset) {
+      if (!editing) return;
+      var buttons = Array.from(toolbar.querySelectorAll('button'));
+      buttons.forEach(function (button) { button.disabled = true; });
+      try {
+        var desktop = !window.matchMedia('(max-width: 720px)').matches;
+        var seen = new Set();
+        var ordered = Array.from(grid.children).map(function (panel) {
+          var key = panel.dataset.panel;
+          var baseline = previous.get(key) || {};
+          var width = desktop && panel.style.width ? 100 * panel.offsetWidth / grid.clientWidth :
+            (Number(baseline.width) || Number(panel.dataset.defaultWidth));
+          var height = panel.style.height ? panel.offsetHeight : Number(baseline.height) || 0;
+          seen.add(key);
+          return { key: key, width: Math.min(100, Math.max(20, width)), height: Math.min(2400, height) };
+        });
+        previous.forEach(function (entry, key) { if (!seen.has(key)) ordered.push(entry); });
+        var result = reset ? await sb.from('project_overview_layout').delete().eq('id', 1) :
+          await sb.from('project_overview_layout').upsert({ id: 1, panels: ordered });
+        if (result.error) throw result.error;
+        toast(t('common.saved'), 'ok');
+        if (view.isConnected) await render();
+      } catch (error) {
+        apiError(error);
+        buttons.forEach(function (button) { button.disabled = false; });
+      }
+    }
+
+    var keys = Array.from(previous.keys());
+    var orderedPanels = panels.filter(function (panel) { return Boolean(panel[2]); });
+    orderedPanels.sort(function (a, b) {
+      var indexA = keys.includes(a[0]) ? keys.indexOf(a[0]) : keys.length;
+      var indexB = keys.includes(b[0]) ? keys.indexOf(b[0]) : keys.length;
+      return indexA - indexB;
+    });
+    if (!saved && !isAdmin) return;
+    if (saved) {
+      grid.hidden = false;
+      view.querySelector('#project-default-layout').hidden = true;
+    }
+    var original = view.querySelector('#project-default-layout');
+    function buildGrid() {
+      if (grid.children.length) return;
+      // Move the existing nodes so their IDs and event handlers stay unique.
+      orderedPanels.forEach(function (entry) {
+        var content = original.querySelector('[data-project-source="' + entry[0] + '"]');
+        var shell = document.createElement('section');
+        shell.className = 'project-layout-panel';
+        shell.dataset.panel = entry[0];
+        shell.dataset.defaultWidth = entry[1];
+        var geometry = previous.get(entry[0]) || {};
+        shell.style.setProperty('--panel-width', Math.max(20, Math.min(100, Number(geometry.width) || entry[1])) + '%');
+        if (Number(geometry.height) > 0) shell.style.setProperty('--panel-height', Math.min(2400, Number(geometry.height)) + 'px');
+        if (isAdmin) {
+          var heading = content.querySelector('h2, h3');
+          var label = heading ? heading.textContent : '';
+          shell.insertAdjacentHTML('beforeend', '<div class="project-layout-controls">' +
+            '<button class="btn btn-sm" draggable="true" data-layout-move aria-label="' + esc(t('layout.move') + ' ' + label) + '">↕</button>' +
+            '<button class="btn btn-sm" data-layout-earlier aria-label="' + esc(label + ' ↑') + '">↑</button>' +
+            '<button class="btn btn-sm" data-layout-later aria-label="' + esc(label + ' ↓') + '">↓</button></div>');
+        }
+        shell.appendChild(content);
+        grid.appendChild(shell);
+      });
+      grid.hidden = false;
+      original.hidden = true;
+    }
+    if (saved) buildGrid();
+    if (!isAdmin) return;
+    toolbar.querySelector('[data-layout-edit]').onclick = start;
+    toolbar.querySelector('[data-layout-cancel]').onclick = function () { render(); };
+    toolbar.querySelector('[data-layout-save]').onclick = function () { persist(false); };
+    toolbar.querySelector('[data-layout-reset]').onclick = function () { persist(true); };
+  }
+
   async function viewSiteDetail(view, id) {
     var site = state.sites.find(function (s) { return s.id === id; });
     if (!site) {
@@ -11648,14 +11765,39 @@
         return '<button data-stab="' + tb[0] + '"' + (tab === tb[0] ? ' class="active"' : '') + '>' +
           esc(t(tb[1])) + '</button>';
       }).join('');
-    var tabBody =
-      tab === 'tickets' ? subtreeTicketsCard() :
-      tab === 'calendar' ? calendarCard() :
-      tab === 'settings'
-        ? '<div class="grid-2"><div>' + membersCard() + '</div><div>' + trackersCard() + '</div></div>' :
-      ((site.support_type === 'ltsa' || contract) ? plantServiceCard(site) : '') +
-        '<div class="grid-2"><div>' + ident + projectCompaniesCard(site) + ccard + '</div><div>' + whcard + tcard + teamCard() +
-        maintCard() + chcard + rollupCard() + '</div></div>';
+    var layout = null;
+    var layoutAvailable = false;
+    var panels = [];
+    function panelMarkup(panel) {
+      return panel[2] ? '<div data-project-source="' + panel[0] + '">' + panel[2] + '</div>' : '';
+    }
+    var overview = tab === 'overview';
+    var tabBody = '';
+    if (overview) {
+      var layoutResult = await sb.from('project_overview_layout').select('panels').eq('id', 1).maybeSingle();
+      layoutAvailable = !layoutResult.error;
+      layout = layoutAvailable && layoutResult.data ? layoutResult.data.panels : null;
+      var companyCards = projectCompaniesCard(site, true);
+      panels = [
+        ['services', 100, (site.support_type === 'ltsa' || contract) ? plantServiceCard(site) : ''],
+        ['identity', 50, ident], ['customer', 50, companyCards[0]], ['subcontractor', 50, companyCards[1]],
+        ['contract', 50, ccard], ['warehouses', 50, whcard], ['tickets', 50, tcard],
+        ['team', 50, teamCard()], ['maintenance', 50, maintCard()],
+        ['children', 50, chcard], ['rollup', 50, rollupCard()]
+      ];
+      tabBody = (layoutAvailable && state.profile.role === 'admin' ?
+        '<div class="project-layout-toolbar" id="project-layout-toolbar">' +
+        '<button class="btn" data-layout-edit>' + esc(t('layout.edit')) + '</button>' +
+        '<div data-layout-actions hidden><button class="btn btn-primary" data-layout-save>' + esc(t('layout.save')) +
+        '</button> <button class="btn" data-layout-cancel>' + esc(t('common.cancel')) +
+        '</button> <button class="btn" data-layout-reset>' + esc(t('layout.reset')) + '</button></div></div>' : '') +
+        '<div id="project-default-layout">' + panelMarkup(panels[0]) + '<div class="grid-2"><div>' +
+        panels.slice(1, 5).map(panelMarkup).join('') + '</div><div>' +
+        panels.slice(5).map(panelMarkup).join('') + '</div></div></div>' +
+        '<div id="project-layout-grid" class="project-layout-grid" hidden></div>';
+    } else if (tab === 'tickets') tabBody = subtreeTicketsCard();
+    else if (tab === 'calendar') tabBody = calendarCard();
+    else tabBody = '<div class="grid-2"><div>' + membersCard() + '</div><div>' + trackersCard() + '</div></div>';
     view.innerHTML =
       '<button class="btn btn-sm" id="back-btn" style="margin-bottom:12px">← ' + esc(t('sites.backToSites')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(site.code) + '</span>' +
@@ -11664,6 +11806,7 @@
       '<h1 class="detail-title">' + esc(site.name) + '</h1>' +
       '<div class="tabs" id="site-tabs" style="margin-bottom:14px">' + siteTabBtns + '</div>' +
       tabBody;
+    if (layoutAvailable) bindProjectLayout(view, panels, layout);
     view.querySelectorAll('[data-stab]').forEach(function (b) {
       b.onclick = function () {
         siteTabState.id = id; siteTabState.tab = b.getAttribute('data-stab'); render();
