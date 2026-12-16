@@ -11240,11 +11240,65 @@
     var moving = null;
     var editing = false;
 
+    var desktopLayout = window.matchMedia('(min-width: 721px)');
+    var activeWindow = null;
+
+    function updateLayoutHeight() {
+      if (!grid.classList.contains('project-layout-positioned') || !desktopLayout.matches) {
+        grid.style.minHeight = '';
+        return;
+      }
+      var bottom = Array.from(grid.children).reduce(function (extent, panel) {
+        return Math.max(extent, panel.offsetTop + panel.offsetHeight);
+      }, 0);
+      grid.style.minHeight = (bottom + (editing ? 144 : 0)) + 'px';
+    }
+
+    var layoutObserver = new ResizeObserver(function () {
+      if (!grid.isConnected) { layoutObserver.disconnect(); return; }
+      if (editing || Array.from(previous.values()).some(function (entry) { return Number.isFinite(entry.y); })) enablePositioning();
+      updateLayoutHeight();
+    });
+
+    function enablePositioning() {
+      if (!desktopLayout.matches || grid.classList.contains('project-layout-positioned')) return;
+      var children = Array.from(grid.children);
+      var positions = children.map(function (panel) {
+        var geometry = previous.get(panel.dataset.panel) || {};
+        return { x: Number.isFinite(geometry.x) ? geometry.x : 100 * panel.offsetLeft / grid.clientWidth,
+          y: Number.isFinite(geometry.y) ? geometry.y : panel.offsetTop, saved: Number.isFinite(geometry.y) };
+      });
+      var nextRow = children.reduce(function (bottom, panel, i) {
+        return positions[i].saved ? Math.max(bottom, positions[i].y + panel.offsetHeight) : bottom;
+      }, 0);
+      grid.classList.add('project-layout-positioned');
+      children.forEach(function (panel, i) {
+        var point = positions[i];
+        if (!point.saved && nextRow) {
+          point.x = 0;
+          point.y = nextRow;
+          nextRow += panel.offsetHeight;
+        }
+        panel.style.left = Math.max(0, Math.min(point.x, 100 - 100 * panel.offsetWidth / grid.clientWidth)) + '%';
+        panel.style.top = Math.max(0, point.y) + 'px';
+        layoutObserver.observe(panel);
+      });
+      updateLayoutHeight();
+    }
+
+    function bringForward(panel) {
+      if (activeWindow) activeWindow.classList.remove('project-layout-active');
+      activeWindow = panel;
+      panel.classList.add('project-layout-active');
+    }
+
     grid.onpointerdown = function (event) {
-      var grip = event.target.closest('[data-layout-resize]');
+      var grip = event.target.closest('[data-layout-resize], [data-layout-move]');
       if (!editing || !grip || event.button !== 0 || !event.isPrimary) return;
-      var panel = grip.parentElement;
-      var direction = grip.dataset.layoutResize;
+      var movingWindow = grip.hasAttribute('data-layout-move');
+      if (movingWindow && !desktopLayout.matches) return;
+      var panel = grip.closest('.project-layout-panel');
+      var direction = grip.dataset.layoutResize || '';
       var horizontal = direction.includes('e') ? 1 : direction.includes('w') ? -1 : 0;
       var vertical = direction.includes('s') ? 1 : direction.includes('n') ? -1 : 0;
       var gridWidth = grid.clientWidth;
@@ -11252,22 +11306,38 @@
       var height = panel.offsetHeight;
       var startX = event.clientX;
       var startY = event.clientY;
-      var desktop = !window.matchMedia('(max-width: 720px)').matches;
+      var desktop = desktopLayout.matches;
+      var left = panel.offsetLeft;
+      var top = panel.offsetTop;
       var pointerId = event.pointerId;
+      bringForward(panel);
       event.preventDefault();
       grip.setPointerCapture(pointerId);
       grid.classList.add('project-layout-resizing');
 
       grip.onpointermove = function (move) {
         if (move.pointerId !== pointerId) return;
-        if (horizontal && desktop && gridWidth) {
-          var nextWidth = 100 * (width + horizontal * (move.clientX - startX)) / gridWidth;
-          panel.style.width = Math.max(20, Math.min(100, nextWidth)) + '%';
+        var deltaX = move.clientX - startX;
+        var deltaY = move.clientY - startY;
+        if (movingWindow && gridWidth) {
+          var x = Math.max(0, Math.min(left + deltaX, gridWidth - width));
+          panel.style.left = (100 * x / gridWidth) + '%';
+          panel.style.top = Math.max(0, top + deltaY) + 'px';
+        } else {
+          if (horizontal && desktop && gridWidth) {
+            var maxWidth = horizontal < 0 ? left + width : gridWidth - left;
+            var nextWidth = Math.min(maxWidth, Math.max(gridWidth * 0.2, width + horizontal * deltaX));
+            panel.style.width = (100 * nextWidth / gridWidth) + '%';
+            if (horizontal < 0) panel.style.left = (100 * (left + width - nextWidth) / gridWidth) + '%';
+          }
+          if (vertical) {
+            var maxHeight = vertical < 0 ? Math.min(2400, top + height) : 2400;
+            var nextHeight = Math.min(maxHeight, Math.max(100, height + vertical * deltaY));
+            panel.style.height = nextHeight + 'px';
+            if (vertical < 0) panel.style.top = Math.max(0, top + height - nextHeight) + 'px';
+          }
         }
-        if (vertical) {
-          var nextHeight = height + vertical * (move.clientY - startY);
-          panel.style.height = Math.max(100, Math.min(2400, nextHeight)) + 'px';
-        }
+        updateLayoutHeight();
       };
       grip.onlostpointercapture = function () {
         grip.onpointermove = null;
@@ -11280,12 +11350,15 @@
       buildGrid();
       grid.classList.add('project-layout-editing');
       grid.hidden = false;
+      enablePositioning();
+      updateLayoutHeight();
       view.querySelector('#project-default-layout').hidden = true;
       toolbar.querySelector('[data-layout-edit]').hidden = true;
       toolbar.querySelector('[data-layout-actions]').hidden = false;
       Array.from(grid.children).forEach(function (panel) {
         var handle = panel.querySelector('[data-layout-move]');
         handle.ondragstart = function (event) {
+          if (desktopLayout.matches) { event.preventDefault(); return; }
           moving = panel;
           event.dataTransfer.setData('text/plain', panel.dataset.panel);
         };
@@ -11312,7 +11385,7 @@
       var buttons = Array.from(toolbar.querySelectorAll('button'));
       buttons.forEach(function (button) { button.disabled = true; });
       try {
-        var desktop = !window.matchMedia('(max-width: 720px)').matches;
+        var desktop = desktopLayout.matches;
         var seen = new Set();
         var ordered = Array.from(grid.children).map(function (panel) {
           var key = panel.dataset.panel;
@@ -11321,9 +11394,18 @@
             (Number(baseline.width) || Number(panel.dataset.defaultWidth));
           var height = panel.style.height ? panel.offsetHeight : Number(baseline.height) || 0;
           seen.add(key);
-          return { key: key, width: Math.min(100, Math.max(20, width)), height: Math.min(2400, height) };
+          var geometry = { key: key, width: Math.min(100, Math.max(20, width)), height: Math.min(2400, height) };
+          if (desktop && grid.classList.contains('project-layout-positioned')) {
+            geometry.x = parseFloat(panel.style.left) || 0;
+            geometry.y = parseFloat(panel.style.top) || 0;
+          } else if (Number.isFinite(baseline.x) && Number.isFinite(baseline.y)) {
+            geometry.x = baseline.x;
+            geometry.y = baseline.y;
+          }
+          return geometry;
         });
         previous.forEach(function (entry, key) { if (!seen.has(key)) ordered.push(entry); });
+        if (desktop) ordered.sort(function (a, b) { return (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0); });
         var result = reset ? await sb.from('project_overview_layout').delete().eq('id', 1) :
           await sb.from('project_overview_layout').upsert({ id: 1, panels: ordered });
         if (result.error) throw result.error;
@@ -11377,7 +11459,11 @@
       grid.hidden = false;
       original.hidden = true;
     }
-    if (saved) buildGrid();
+    if (saved) {
+      buildGrid();
+      if (Array.from(previous.values()).some(function (entry) { return Number.isFinite(entry.y); })) enablePositioning();
+    }
+    layoutObserver.observe(grid);
     if (!isAdmin) return;
     toolbar.querySelector('[data-layout-edit]').onclick = start;
     toolbar.querySelector('[data-layout-cancel]').onclick = function () { render(); };
