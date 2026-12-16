@@ -437,6 +437,13 @@
       var repositoryProbe = await sb.from('repository_documents').select('id', { head: true });
       state.v37 = !repositoryProbe.error;
     } catch (e) {}
+    state.v42 = false;
+    if (state.v15) {
+      try {
+        var ticketEventProbe = await sb.from('tickets').select('event_started_at', { head: true });
+        state.v42 = !ticketEventProbe.error;
+      } catch (e) {}
+    }
     state.v41 = false;
     if (state.v15) {
       try {
@@ -3032,6 +3039,10 @@
       '<div class="t-detail">' +
       '<div>' + // left column: work area
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
+          (!isCustomer && ticket.first_notified_at ? '<p>' + esc(t('new.notificationTime')) + ' · ' +
+            esc(fmtDate(ticket.first_notified_at)) + '</p>' : '') +
+          (!isCustomer && ticket.event_started_at ? '<p>' + esc(t('new.eventStartTime')) + ' · ' +
+            esc(fmtDate(ticket.event_started_at)) + '</p>' : '') +
           (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
             (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
           '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
@@ -4766,6 +4777,35 @@
     return rows.length ? '<h3>' + esc(t('ui.support.and.sla')) + '</h3><dl class="kv">' + rows.join('') + '</dl>' : '';
   }
 
+  function ticketTimeZone(site) {
+    return (site && site.plant_sla && site.plant_sla.timezone) ||
+      (site && String(site.country).toUpperCase() === 'IT' ? 'Europe/Rome' :
+        Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  }
+
+  function ticketLocalInstant(value, zone) {
+    if (!value) return null;
+    var clock = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    });
+    function localAsUtc(instant) {
+      var parts = Object.fromEntries(clock.formatToParts(instant).map(function (part) {
+        return [part.type, Number(part.value)];
+      }));
+      return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    }
+    var wallTime = Date.parse(value + 'Z');
+    if (!Number.isFinite(wallTime)) return null;
+    var offsets = new Set([-36, 0, 36].map(function (hours) {
+      var sample = wallTime + hours * 3600000;
+      return localAsUtc(new Date(sample)) - sample;
+    }));
+    var candidates = Array.from(offsets).map(function (offset) { return wallTime - offset; })
+      .filter(function (instant) { return localAsUtc(new Date(instant)) === wallTime; });
+    return candidates.length === 1 ? new Date(candidates[0]) : null;
+  }
+
   function viewNewTicket(view) {
     if (!L.can('ticket.create', state.profile.role)) {
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
@@ -4815,6 +4855,13 @@
       '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
         (state.v15 ? projectPickerHtml('nt-route', projectField) : '') +
+        (state.v15 && !isCustomer ? '<fieldset class="field span2"><legend>' + esc(t('new.eventTiming')) + '</legend>' +
+          '<label><input id="nt-use-notification" type="checkbox"> ' + esc(t('new.useNotificationTime')) + '</label>' +
+          '<div class="form-row"><div class="field" id="nt-notification-field" hidden><label for="nt-notification">' +
+          esc(t('new.notificationTime')) + '</label><input id="nt-notification" type="datetime-local" disabled></div>' +
+          (state.v42 ? '<div class="field"><label for="nt-event-start">' + esc(t('new.eventStartTime')) +
+            '</label><input id="nt-event-start" type="datetime-local"></div>' : '') + '</div>' +
+          '<p class="hint" id="nt-time-zone"></p></fieldset>' : '') +
         '<section class="span2" id="nt-project-sla" hidden></section>' +
         (state.v33 && !isCustomer ? '<div class="field" hidden><label for="nt-resolution-type">' +
           esc(t('plant.resolutionType')) + '</label><select id="nt-resolution-type"></select></div>' : '') +
@@ -4989,11 +5036,24 @@
     }
     var ntTracker = document.getElementById('nt-tracker');
     if (ntTracker) ntTracker.onchange = refreshNewCustomFields;
+    var notificationToggle = document.getElementById('nt-use-notification');
+    var notificationInput = document.getElementById('nt-notification');
+    var eventInput = document.getElementById('nt-event-start');
+    if (notificationToggle) {
+      notificationToggle.onchange = function () {
+        notificationInput.disabled = !notificationToggle.checked;
+        notificationInput.required = notificationToggle.checked;
+        notificationInput.parentElement.hidden = !notificationToggle.checked;
+        if (notificationToggle.checked) notificationInput.focus();
+      };
+    }
     var manualPriority = 'low';
     priSel.onchange = function () { manualPriority = priSel.value; };
     function refreshContractState() {
       var c = state.contracts[siteSel.value];
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
+      var timingZone = document.getElementById('nt-time-zone');
+      if (timingZone) timingZone.textContent = t('ui.plant.time.zone') + ' · ' + ticketTimeZone(selectedSite);
       var technician = document.getElementById('nt-subcontractor-tech');
       if (technician) {
         var previousTechnician = technician.value;
@@ -5099,15 +5159,27 @@
         var siteVal = siteSel.value || null;
         var contract = (siteVal && state.contracts[siteVal]) || null;
         var siteRow = state.sites.find(function (site) { return site.id === siteVal; });
+        var zone = ticketTimeZone(siteRow);
+        var notifiedAt = notificationToggle && notificationToggle.checked
+          ? ticketLocalInstant(notificationInput.value, zone) : now;
+        var startedAt = eventInput && eventInput.value ? ticketLocalInstant(eventInput.value, zone) : null;
+        if (!notifiedAt || (eventInput && eventInput.value && !startedAt)) {
+          (notifiedAt ? eventInput : notificationInput).focus();
+          throw new Error(t('new.invalidLocalTime'));
+        }
+        if (notifiedAt > now || (startedAt && startedAt > notifiedAt)) {
+          (notifiedAt > now ? notificationInput : eventInput).focus();
+          throw new Error(t('new.eventTimeOrder'));
+        }
         var useContract = !((siteRow || {}).support_type) && L.isContractActive(contract);
         var priority = priSel.value;
         var isLtsa = (siteRow && siteRow.support_type === 'ltsa') || useContract;
         var slaR = null, slaO = null, slaS = null;
         if (useContract) {
-          var ac = L.applyContract(now, contract);
+          var ac = L.applyContract(notifiedAt, contract);
           slaR = ac.sla_response_at; slaO = ac.sla_onsite_at; slaS = ac.sla_resolve_at;
         } else if (!(siteRow || {}).support_type && !(generalIntake && !siteVal)) {
-          var dl = L.computeSlaDeadlines(now, priority, state.slaPolicies);
+          var dl = L.computeSlaDeadlines(notifiedAt, priority, state.slaPolicies);
           slaR = dl.response && dl.response.toISOString();
           slaO = dl.onsite && dl.onsite.toISOString();
           slaS = dl.resolve && dl.resolve.toISOString();
@@ -5131,6 +5203,8 @@
           sla_onsite_at: slaO,
           sla_resolve_at: slaS
         };
+        if (notificationToggle && notificationToggle.checked) insData.first_notified_at = notifiedAt.toISOString();
+        if (startedAt) insData.event_started_at = startedAt.toISOString();
         if (generalIntake && !siteVal) {
           insData.intake_zone_id = zoneField.value;
           insData.intake_segment = categoryField.value;
@@ -6727,6 +6801,34 @@
     };
   }
 
+  function ticketProjectZone(site, sitesById, zonesById) {
+    var seen = new Set();
+    var country = '';
+    var ancestors = new Set();
+    for (var entry = site; entry && !seen.has(entry.id); entry = sitesById.get(entry.parent_site_id)) {
+      if (entry.zone_id) return entry.zone_id;
+      seen.add(entry.id);
+      if (!country && entry.country) country = String(entry.country).trim().toUpperCase();
+      if (entry !== site) {
+        ancestors.add(String(entry.code || '').trim().toLowerCase());
+        ancestors.add(String(entry.name || '').trim().toLowerCase());
+      }
+    }
+    if (!country && Array.from(ancestors).some(function (name) { return /^(italy|italia|it)(?:\s+-|$)/.test(name); })) country = 'IT';
+    var names = new Set(ancestors);
+    if (/^[A-Z]{2}$/.test(country)) {
+      names.add(country.toLowerCase());
+      [lang, 'en', 'it'].forEach(function (locale) {
+        var name = new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }).of(country);
+        if (name) names.add(name.toLowerCase());
+      });
+    }
+    var namedZones = Array.from(zonesById.values()).filter(function (zone) {
+      return names.has(zone.name.trim().toLowerCase());
+    });
+    return namedZones.length === 1 ? namedZones[0].id : '';
+  }
+
   function bindProjectPicker(prefix, projectSelect, initial, changed, allowLegacy, projectFirst) {
     var zoneSelect = document.getElementById(prefix + '-zone');
     var segmentSelect = document.getElementById(prefix + '-segment');
@@ -6734,19 +6836,36 @@
       return !site.is_inbox && (site.status === 'active' || !site.status || (initial && site.id === initial.id)) &&
         ((site.zone_id && site.support_type) || allowLegacy);
     });
-    zoneSelect.innerHTML = zoneOptions(initial && initial.zone_id, t('ui.select.zone'));
-    if (allowLegacy && projects.some(function (site) { return !site.zone_id; })) {
+    var zonesById = new Map(state.zones.map(function (zone) { return [zone.id, zone]; }));
+    var sitesById = new Map(state.sites.map(function (site) { return [site.id, site]; }));
+    var effectiveZones = new Map(projects.map(function (site) {
+      return [site.id, projectFirst ? ticketProjectZone(site, sitesById, zonesById) : site.zone_id];
+    }));
+    function belongsToZone(site, zoneId) {
+      var current = effectiveZones.get(site.id);
+      if (!current) return zoneId === 'legacy';
+      var seen = new Set();
+      while (current && !seen.has(current)) {
+        if (current === zoneId) return true;
+        if (!projectFirst) return false;
+        seen.add(current);
+        current = zonesById.get(current)?.parent_id;
+      }
+      return false;
+    }
+    zoneSelect.innerHTML = zoneOptions(initial && effectiveZones.get(initial.id), t('ui.select.zone'));
+    if (allowLegacy && projects.some(function (site) { return !effectiveZones.get(site.id); })) {
       zoneSelect.add(new Option(t('ui.projects.awaiting.a.zone'), 'legacy'));
     }
     if (initial) {
-      zoneSelect.value = initial.zone_id || 'legacy';
+      zoneSelect.value = effectiveZones.get(initial.id) || 'legacy';
       segmentSelect.value = initial.segment || 'ci';
     }
     var inferredSegment = Boolean(initial && projectFirst);
     function refresh(selected) {
       segmentSelect.disabled = !zoneSelect.value;
       var matches = projects.filter(function (site) {
-        return zoneSelect.value && (site.zone_id || 'legacy') === zoneSelect.value &&
+        return zoneSelect.value && belongsToZone(site, zoneSelect.value) &&
           ((projectFirst && (inferredSegment || !segmentSelect.value)) ||
             (site.segment || 'ci') === segmentSelect.value);
       });
