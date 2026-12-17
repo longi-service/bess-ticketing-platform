@@ -1206,7 +1206,10 @@
   var refreshBusy = false;
   var refreshView = null;
   var refreshStamp = null;
-  var refreshScopes = ['dashboard', 'tickets', 'tasks', 'detail', 'planning', 'calendar', 'sla-alerts'];
+  var refreshScopes = [
+    'dashboard', 'inbox', 'tickets', 'tasks', 'detail', 'planning', 'calendar',
+    'sites', 'site', 'contracts', 'sla-alerts'
+  ];
   var editedViews = new WeakSet();
   var chatDraftViews = new WeakSet();
   document.addEventListener('input', rememberDeskEdit);
@@ -1216,7 +1219,7 @@
     var control = event.target;
     if (!control.matches || !control.matches('input, textarea, select')) return;
     var view = control.closest('#view');
-    if (view && ['detail', 'planning', 'calendar'].includes(currentRoute().name)) {
+    if (view && ['detail', 'planning', 'calendar', 'site'].includes(currentRoute().name)) {
       (control.closest('#ticket-chat-form') ? chatDraftViews : editedViews).add(view);
     }
   }
@@ -1229,8 +1232,18 @@
       (active && view.contains(active) && active.matches('input, textarea, select, [contenteditable="true"], button:disabled'));
   }
 
-  async function deskRefreshStamp(route) {
+  async function deskRefreshStamp(route, view) {
     var queries = [];
+    if (view.dataset.inboxSite) {
+      var offset = Number(view.dataset.inboxPage) * LIST_PAGE_SIZE;
+      var inbox = await baseTicketQuery('id,status,updated_at,title,assigned_to', { count: 'exact' })
+        .eq('site_id', view.dataset.inboxSite).eq('status', 'open')
+        .order('updated_at', { ascending: false }).order('id')
+        .range(offset, offset + LIST_PAGE_SIZE - 1);
+      if (inbox.error && inbox.status !== 416) throw inbox.error;
+      var updates = await communicationUpdates((inbox.data || []).map(function (row) { return row.id; }));
+      return inboxRefreshStamp(inbox.count, inbox.data || [], updates);
+    }
     if (route.name === 'detail') {
       queries.push(
         sb.from('tickets').select('*').eq('id', route.id).order('id'),
@@ -1243,9 +1256,12 @@
         sb.rpc('ticket_communication_updates', { p_tickets: [route.id] })
       );
     } else {
-      queries.push(baseTicketQuery('id,status,updated_at,title,assigned_to').order('updated_at', { ascending: false }).order('id').limit(500));
+      var tickets = baseTicketQuery('id,status,updated_at,title,assigned_to');
+      if (route.name === 'site') tickets = tickets.in('site_id', L.subtreeSiteIds(state.sites, route.id));
+      queries.push(tickets.order('updated_at', { ascending: false }).order('id').limit(500));
     }
-    if (['planning', 'calendar'].includes(route.name)) {
+    if (['planning', 'calendar'].includes(route.name) ||
+        (route.name === 'site' && siteTabState.id === route.id && siteTabState.tab === 'calendar')) {
       queries.push(sb.from('shifts').select('*').order('day', { ascending: false }).order('id').limit(500));
     }
     if (state.v29 && (route.name === 'detail' || route.name === 'tasks')) {
@@ -1269,15 +1285,24 @@
 
   async function refreshDesk() {
     var view = document.getElementById('view');
-    if (refreshBusy || !view || !state.profile || document.hidden || deskEditInProgress(view)) return;
+    if (refreshBusy || !view || !state.profile || document.hidden ||
+        view.dataset.inboxPaging || deskEditInProgress(view)) return;
     var route = currentRoute();
     if (!refreshScopes.includes(route.name)) return;
     refreshBusy = true;
     try {
-      var stamp = await deskRefreshStamp(route);
-      if (!view.isConnected || view !== document.getElementById('view') || deskEditInProgress(view)) return;
+      var inboxPage = view.dataset.inboxPage;
+      var stamp = await deskRefreshStamp(route, view);
+      if (!view.isConnected || view !== document.getElementById('view') ||
+          inboxPage !== view.dataset.inboxPage || view.dataset.inboxPaging || deskEditInProgress(view)) return;
       if (view !== refreshView) { refreshView = view; refreshStamp = stamp; return; }
       if (stamp === refreshStamp) return;
+
+      if (view.dataset.inboxSite) {
+        var site = state.sites.find(function (item) { return item.id === view.dataset.inboxSite; });
+        await viewInbox(view, site, Number(inboxPage), true);
+        return;
+      }
 
       var timeline = document.getElementById('ticket-overview-timeline');
       if (timeline && timeline.refreshTimeline) {
@@ -1308,7 +1333,12 @@
   }
 
   setInterval(refreshDesk, 5000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshDesk(); });
+  setInterval(function () { if (!document.hidden) refreshNotifBadge(); }, 60000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    refreshNotifBadge();
+    refreshDesk();
+  });
 
   window.addEventListener('hashchange', render);
 
@@ -1530,6 +1560,7 @@
     try {
       var r = await sb.from('notifications').select('id', { count: 'exact', head: true })
         .eq('user_id', state.profile.id).eq('is_read', false);
+      if (r.error || !badge.isConnected) return;
       var n = r.count || 0;
       badge.textContent = n > 99 ? '99+' : String(n);
       badge.style.display = n ? '' : 'none';
@@ -2374,7 +2405,13 @@
     try { localStorage.setItem(VIEWS_KEY, JSON.stringify(arr)); } catch (e) {}
   }
 
-  async function viewInbox(view, site, requestedPage) {
+  function inboxRefreshStamp(count, tickets, updates) {
+    return JSON.stringify([count, tickets.map(function (row) {
+      return [row.id, row.status, row.updated_at, row.title, row.assigned_to];
+    }), updates]);
+  }
+
+  async function viewInbox(view, site, requestedPage, background) {
     var heading = '<div class="page-head"><h1>Inbox</h1></div>';
     if (!site || !state.v15) {
       view.innerHTML = heading + '<div class="empty">' + esc(t('list.noResults')) + '</div>';
@@ -2394,7 +2431,12 @@
     var updatesById = new Map(updates.map(function (update) { return [update.ticket_id, update]; }));
     tickets.forEach(function (row) { row.communication = updatesById.get(row.id); });
     await resolveNames(collectIds(tickets));
-    if (!view.isConnected) return;
+    if (!view.isConnected || (background &&
+        (view.dataset.inboxPaging || deskEditInProgress(view) || Number(view.dataset.inboxPage) !== requestedPage))) return;
+    view.dataset.inboxSite = site.id;
+    view.dataset.inboxPage = page.page;
+    refreshView = view;
+    refreshStamp = inboxRefreshStamp(count.count, tickets, updates);
     var pager = page.pages > 1 ? '<div class="form-actions">' +
       '<button class="btn btn-sm" data-inbox-page="' + (page.page - 1) + '"' +
       (page.hasPrev ? '' : ' disabled') + '>' + esc(t('list.pagePrev')) + '</button>' +
@@ -2406,6 +2448,7 @@
     bindTableNav(view);
     view.querySelectorAll('[data-inbox-page]').forEach(function (button) {
       button.onclick = async function () {
+        view.dataset.inboxPaging = 'true';
         view.querySelectorAll('[data-inbox-page]').forEach(function (control) { control.disabled = true; });
         try { await viewInbox(view, site, Number(button.dataset.inboxPage)); }
         catch (error) {
@@ -2414,6 +2457,8 @@
             var nextPage = Number(control.dataset.inboxPage);
             control.disabled = nextPage < 0 || nextPage >= page.pages;
           });
+        } finally {
+          delete view.dataset.inboxPaging;
         }
       };
     });
