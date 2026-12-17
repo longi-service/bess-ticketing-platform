@@ -5715,6 +5715,10 @@
     function known(email) {
       return state.contacts.some(function (c) { return (c.email || '').toLowerCase() === email.toLowerCase(); });
     }
+    function emailReadState(unread) {
+      return '<span class="mail-read-state' + (unread ? ' is-unread' : '') + '">' +
+        esc(t(unread ? 'ui.da.leggere.79' : 'ticketReader.read')) + '</span>';
+    }
     var readerMessages = new Map();
     function messageBody(text, heading) {
       return '<p class="muted">' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
@@ -5735,7 +5739,7 @@
           return '<article class="ticket-mail-message reader-history-card ' + (received ? 'is-received' : 'is-sent') +
             '"><header><strong>' + esc(sender || m.subject) + '</strong><span>' +
             esc(t(received ? 'ui.mailReceived' : 'ui.mailSent')) + ' · ' + esc(fmtDate(L.emailMessageTime(m))) +
-            '</span></header>' + messageBody(item.text, item.heading) + item.timing + '</article>';
+            '</span>' + (received ? emailReadState(!seen.has(m.id)) : '') + '</header>' + messageBody(item.text, item.heading) + item.timing + '</article>';
         }).join('') + '</div></details>';
     }
     function replyInThread(message, notice, back) {
@@ -5750,7 +5754,9 @@
       var inbound = message.direction === 'inbound';
       var unread = inbound && !seen.has(message.id);
       openModal(message.subject, '<section class="mail-reader-selected">' +
-        '<small>' + esc(fmtDate(L.emailMessageTime(message))) + '</small>' + messageBody(item.text, item.heading) +
+        '<div class="mail-message-meta"><small>' + esc(fmtDate(L.emailMessageTime(message))) + '</small>' +
+        (inbound ? '<span id="reader-read-state">' + emailReadState(unread) + '</span>' : '') + '</div>' +
+        messageBody(item.text, item.heading) +
         item.timing + '</section>' + readerHistory(message, false),
         (inbound ? '<button class="btn" id="reader-read"' + (unread ? '' : ' disabled') + '>' +
           esc(t(unread ? 'ticketReader.markRead' : 'ticketReader.read')) + '</button>' : '') +
@@ -5766,7 +5772,10 @@
           var result = await sb.rpc('ack_ticket_communication', { p_ticket: ticket.id, p_email: [message.id], p_chat: [] });
           if (result.error) throw result.error;
           seen.add(message.id);
-          if (readButton.isConnected) readButton.textContent = t('ticketReader.read');
+          if (readButton.isConnected) {
+            readButton.textContent = t('ticketReader.read');
+            modal.querySelector('#reader-read-state').innerHTML = emailReadState(false);
+          }
           await Promise.all([renderTicketMail(ticket), refreshCommunicationHeading(ticket)]);
         } catch (error) { apiError(error); readButton.disabled = false; }
       };
@@ -5801,10 +5810,11 @@
       var identity = state.v26 ? ' · ' + esc(inbound ? t('ui.mailReceived') : m.status === 'sent' ? t('ui.mailSent') : t('ui.mailStatus.' + m.status)) +
         (sender ? ' · ' + esc(sender) : '') + (!inbound ? ' · ' + esc(staffFunction(m.author_function)) : '') : ' · ' + esc(m.status);
       readerMessages.set(m.id, { text: text, heading: heading, timing: timing });
+      var readState = state.v26 && inbound ? emailReadState(unread) : '';
       if (state.v28) return '<article class="ticket-mail-message' + (unread ? ' communication-unread' : '') +
-        '"><button type="button" class="mail-reader-row" data-email-open="' + m.id + '"><strong>' + esc(m.subject) +
-        '</strong><span>' + identity.slice(3) + ' · ' + esc(fmtDate(at)) + '</span>' +
-        (unread ? '<span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>' : '') +
+        '"><button type="button" class="mail-reader-row" data-email-open="' + m.id + '">' +
+        '<span class="mail-message-heading">' + readState + '<strong>' + esc(m.subject) + '</strong></span>' +
+        '<span class="mail-message-meta">' + identity.slice(3) + ' · ' + esc(fmtDate(at)) + '</span>' +
         timing + '</button>' +
         (state.v26 && m.status === 'sent' ? '<button class="btn btn-sm" data-mail-followup="' + m.id + '">' +
           esc(t('ui.registra.risposta.a.questa.email')) + '</button>' : '') +
@@ -5813,7 +5823,7 @@
         '</article>';
       return '<details class="ticket-mail-message' + (unread ? ' communication-unread' : '') + '"><summary><strong>' +
         esc(m.subject) + '</strong>' + identity + ' · ' + esc(fmtDate(at)) +
-        (unread ? (' <span class="communication-badge">' + esc(t('ui.da.leggere.79')) + '</span>') : '') + timing + '</summary>' +
+        (readState ? ' ' + readState : '') + timing + '</summary>' +
         '<p>' + esc(heading) + '</p><div class="ticket-mail-body">' + esc(text.body) + '</div>' +
         (text.quoted ? ('<details class="email-quote"><summary>' + esc(t('ui.mostra.testo.citato')) + '</summary><div class="ticket-mail-body">') +
           esc(text.quoted) + '</div></details>' : '') + '<div class="mail-actions">' +
@@ -5850,7 +5860,7 @@
         (thread.is_primary ? t('ui.conversazione.principale') : t('ui.conversazione.parallela')) + '</strong>' +
         (label ? ' · ' + esc(label) : '') + (firstEmail ? ' · ' + esc(firstEmail.sender_name || firstEmail.sender_email) : '') +
         ' · ' + history.length + (history.length === 1 ? ' ' + t('ui.messageSingular') : ' ' + t('ui.messagePlural')) +
-        (count ? ' <span class="communication-badge">' + count + (' ' + esc(t('ui.da.leggere')) + '</span>') : '') + '</summary>' +
+        (count ? ' <span class="mail-read-state is-unread">' + esc(t('ui.da.leggere.79')) + ' · ' + count + '</span>' : '') + '</summary>' +
         '<div class="mail-actions">' +
         (latest ? '<button class="btn btn-primary btn-sm" data-mail-reply="' + latest.id + '">' + esc(t('ui.reply')) + '</button>' : '') +
         (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
@@ -5859,7 +5869,9 @@
         '</div>' + (renderEmailHistory(history) || ('<p class="muted">' + esc(t('ui.nessun.messaggio.nella.conversazione.principale')) + '</p>')) + '</details>';
     });
     var secondary = threads.filter(function (thread) { return !thread.is_primary; }).length;
-    panel.innerHTML = ('<h2>' + esc(t('ui.ticket.email')) + '</h2>') +
+    var unreadCount = state.v26 ? inboundIds.filter(function (id) { return !seen.has(id); }).length : 0;
+    panel.innerHTML = '<div class="mail-panel-heading"><h2>' + esc(t('ui.ticket.email')) + '</h2>' +
+      (unreadCount ? '<span class="mail-read-state is-unread">' + esc(t('ui.da.leggere.79')) + ' · ' + unreadCount + '</span>' : '') + '</div>' +
       (secondary ? '<p class="muted">' + secondary + (secondary === 1 ? ' ' + t('ui.conversazione.parallela.92') : ' ' + t('ui.conversazioni.parallele')) + '</p>' : '') +
       ('<div class="mail-actions"><button class="btn btn-primary" data-mail-action="compose">' + esc(t('ui.compose.email')) + '</button>') +
       ('<button class="btn" data-mail-action="received">' + esc(t('ui.record.incoming.email')) + '</button></div>') +
