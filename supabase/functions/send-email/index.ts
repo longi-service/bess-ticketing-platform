@@ -157,12 +157,14 @@ function ticketMailContent(
     `<td style="padding:4px 0;white-space:pre-wrap">${escapeHtml(value)}</td></tr>`,
   ] : []).join("");
 
-  const footer = '<div style="margin-top:24px;padding:14px 16px;border:1px solid #cbd5e1;background:#f8fafc;color:#17233b">' +
+  const metadata = '<div style="margin-bottom:20px;padding:12px 16px;border:1px solid #cbd5e1;background:#f8fafc;color:#17233b">' +
     '<strong>Ticket details</strong>' +
-    '<table style="margin:6px 0 10px;border-collapse:collapse;font-size:14px">' + rows + '</table>' +
-    `<a href="${escapeHtml(url)}" style="color:#1448ac">Open ticket ${escapeHtml(number)}</a></div>`;
+    '<table style="margin:6px 0 0;border-collapse:collapse;font-size:14px">' + rows + '</table></div>';
+  const footer = `<div style="margin-top:20px"><a href="${escapeHtml(url)}" style="color:#1448ac">Open ticket ${escapeHtml(number)}</a></div>`;
+  const openingBody = /<body(?:\s[^>]*)?>/i;
   const closingBody = /<\/body\s*>/i;
-  const body = closingBody.test(html) ? html.replace(closingBody, (tag) => footer + tag) : html + footer;
+  const content = openingBody.test(html) ? html.replace(openingBody, (tag) => tag + metadata) : metadata + html;
+  const body = closingBody.test(content) ? content.replace(closingBody, (tag) => footer + tag) : content + footer;
   return { subject: fullSubject, html: body };
 }
 
