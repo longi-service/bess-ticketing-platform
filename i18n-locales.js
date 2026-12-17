@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "new.numberOnSave": "Number assigned on save",
+    "new.extraWatchers": "Add extra watchers",
     "mail.senderNeedsUpdate": "The mail service needs an update to send ticket drafts. The recipient is already in the draft.",
     "mail.draftIdMissing": "The server did not return a draft ID. No email was submitted.",
     "contract.slaBreached": "SLA breached",
@@ -495,6 +497,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "new.numberOnSave": "Numero assegnato al salvataggio",
+    "new.extraWatchers": "Aggiungi altri watcher",
     "mail.senderNeedsUpdate": "Il servizio email va aggiornato per inviare le bozze dei ticket. Il destinatario è già nella bozza.",
     "mail.draftIdMissing": "Il server non ha restituito l’identificativo della bozza. Nessuna email è stata inoltrata al servizio di invio.",
     "contract.slaBreached": "SLA scaduti",
@@ -2047,6 +2051,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "new.numberOnSave": "Numéro attribué à l’enregistrement",
+    "new.extraWatchers": "Ajouter des observateurs",
     "mail.senderNeedsUpdate": "Le service de messagerie doit être mis à jour pour envoyer les brouillons des tickets. Le destinataire figure déjà dans le brouillon.",
     "mail.draftIdMissing": "Le serveur n’a pas renvoyé l’identifiant du brouillon. Aucun e-mail n’a été soumis.",
     "contract.slaBreached": "SLA dépassés",
@@ -3598,6 +3604,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "new.numberOnSave": "Nummer wird beim Speichern vergeben",
+    "new.extraWatchers": "Weitere Beobachter hinzufügen",
     "mail.senderNeedsUpdate": "Der Maildienst muss aktualisiert werden, um Ticketentwürfe zu senden. Der Empfänger steht bereits im Entwurf.",
     "mail.draftIdMissing": "Der Server hat keine Entwurfs-ID zurückgegeben. Es wurde keine E-Mail übermittelt.",
     "contract.slaBreached": "SLA überschritten",
@@ -5150,6 +5158,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "new.numberOnSave": "Número asignado al guardar",
+    "new.extraWatchers": "Añadir observadores",
     "mail.senderNeedsUpdate": "El servicio de correo debe actualizarse para enviar borradores de tickets. El destinatario ya está en el borrador.",
     "mail.draftIdMissing": "El servidor no devolvió el identificador del borrador. No se envió ningún correo al servicio de envío.",
     "contract.slaBreached": "SLA vencidos",
@@ -6702,6 +6712,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "new.numberOnSave": "Número atribuído ao guardar",
+    "new.extraWatchers": "Adicionar observadores",
     "mail.senderNeedsUpdate": "O serviço de e-mail precisa de ser atualizado para enviar rascunhos de tickets. O destinatário já está no rascunho.",
     "mail.draftIdMissing": "O servidor não devolveu o identificador do rascunho. Nenhum e-mail foi enviado ao serviço de envio.",
     "contract.slaBreached": "SLA ultrapassados",
@@ -8254,6 +8266,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "new.numberOnSave": "保存时分配编号",
+    "new.extraWatchers": "添加其他关注者",
     "mail.senderNeedsUpdate": "邮件服务需要更新才能发送工单草稿。草稿中已填写收件人。",
     "mail.draftIdMissing": "服务器未返回草稿编号，邮件未提交发送。",
     "contract.slaBreached": "SLA超时",

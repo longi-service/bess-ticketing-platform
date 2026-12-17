@@ -325,7 +325,7 @@ ok('photoPath default uid present', L.photoPath('t','f.png').indexOf('t/') === 0
   arrEq('requiredNewTicketFields(customer)',
     L.requiredNewTicketFields('customer'), ['nt-title', 'nt-desc', 'nt-site']);
   arrEq('requiredNewTicketFields(dispatcher)',
-    L.requiredNewTicketFields('dispatcher'), ['nt-title', 'nt-desc', 'nt-serial', 'nt-fw', 'nt-err', 'nt-actions']);
+    L.requiredNewTicketFields('dispatcher'), ['nt-title', 'nt-desc', 'nt-serial']);
   arrEq('requiredNewTicketFields(admin) = staff set',
     L.requiredNewTicketFields('admin'), L.requiredNewTicketFields('engineer'));
   ok('customer set excludes technical fields',

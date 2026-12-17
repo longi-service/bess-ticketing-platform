@@ -1435,3 +1435,13 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 
 .customer-contacts-table { overflow-x: auto; }
 .customer-contacts-table td { overflow-wrap: anywhere; }
+
+.nt-route-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+.nt-route-row .field { min-width: 0; margin-bottom: 0; }
+.nt-route-row select, #nt-tracker { padding-block: 6px; }
+.nt-event-timing { justify-self: start; align-self: start; max-width: 100%; }
+.nt-event-timing summary { cursor: pointer; color: var(--accent-ink); padding: 5px 0; }
+.nt-event-timing[open] { padding: 4px 10px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.nt-event-timing p { margin: 4px 0; }
+#nt-title-preview { display: block; }
+@media (max-width: 540px) { .nt-route-row { grid-template-columns: minmax(0, 1fr); } }

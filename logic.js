@@ -689,7 +689,7 @@
   function requiredNewTicketFields(role) {
     var base = ['nt-title', 'nt-desc'];
     if (role === 'customer') return base.concat(['nt-site']);
-    return base.concat(['nt-serial', 'nt-fw', 'nt-err', 'nt-actions']);
+    return base.concat(['nt-serial']);
   }
 
   /* v5: media limits (Supabase free tier = 1GB storage).

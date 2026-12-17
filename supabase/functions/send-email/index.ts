@@ -30,7 +30,7 @@
  *           401 when the JWT is missing/invalid, 500 on config/SMTP errors.
  * ========================================================================== */
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.42.0";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.42.0";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -83,7 +83,7 @@ function escapeHtml(s: string): string {
 }
 const TICKET_REPLY_MAILBOX = Deno.env.get("IMAP_USER")?.trim() || "longibessservice@gmail.com";
 const TICKETING_URL = "https://longi-service.github.io/bess-ticketing-platform/";
-const TICKET_MAIL_FIELDS = "id,ticket_no,title,serial_number,created_at";
+const TICKET_MAIL_FIELDS = "id,ticket_no,title,description,serial_number,created_at,site_id,status,tracker,intake_zone_id,intake_segment,event_started_at";
 
 type MailTicket = {
   id: string;
@@ -91,27 +91,71 @@ type MailTicket = {
   title: string;
   serial_number: string | null;
   created_at: string;
+  description?: string | null;
+  site_id?: string | null;
+  status?: string | null;
+  tracker?: string | null;
+  intake_zone_id?: string | null;
+  intake_segment?: string | null;
+  event_started_at?: string | null;
 };
 
-function ticketMailContent(ticket: MailTicket, subject: string, html: string) {
+async function loadMailTicket(client: SupabaseClient, id: string) {
+  const result = await client.from("tickets").select(TICKET_MAIL_FIELDS).eq("id", id).maybeSingle();
+  if (result.error || !result.data) return null;
+  const ticket: MailTicket = result.data;
+  const project = ticket.site_id
+    ? (await client.from("sites").select("name,zone_id,segment,is_inbox").eq("id", ticket.site_id).maybeSingle()).data
+    : null;
+  const zoneId = project?.zone_id || ticket.intake_zone_id;
+  const zone = zoneId
+    ? (await client.from("project_zones").select("name").eq("id", zoneId).maybeSingle()).data
+    : null;
+  return { ...ticket, project: project?.is_inbox ? null : project?.name, zone: zone?.name,
+    category: project?.segment || ticket.intake_segment };
+}
+
+function mailFieldLabel(value?: string | null) {
+  if (!value) return "";
+  return value.replace(/[_-]+/g, " ").replace(/^./, (letter) => letter.toUpperCase());
+}
+
+function ticketMailContent(
+  ticket: MailTicket & { project?: string | null; zone?: string | null; category?: string | null },
+  subject: string, html: string, includeDescription = false,
+) {
   const clean = (text: string) => text.replace(/\s+/g, " ").trim();
   const number = "T-" + String(ticket.ticket_no).padStart(4, "0");
-  const title = clean(ticket.title);
+  const description = clean(ticket.title);
+  const title = [ticket.project, ticket.serial_number].filter((part): part is string =>
+    Boolean(part && !description.toLowerCase().includes(part.trim().toLowerCase()))).map(clean).concat(description).join(" · ");
   const base = `[${number}] ${title}`;
   const requested = clean(subject);
   const reply = /^re:\s*/i.test(requested);
   const detail = requested.replace(/^re:\s*/i, "");
+  const ticketPrefix = `[${number}] `;
+  const priorDetail = detail.startsWith(ticketPrefix) ? detail.slice(ticketPrefix.length) : detail;
+  const oldSuffix = priorDetail.startsWith(description + " — ") ? priorDetail.slice(description.length + 3) : priorDetail;
   const hasTicketSubject = detail === base || detail.startsWith(base + " — ");
   const fullSubject = (reply ? "Re: " : "") + (hasTicketSubject ? detail :
-    base + (detail && detail !== title ? " — " + detail : ""));
-  const created = new Date(ticket.created_at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    base + (oldSuffix && oldSuffix !== title && oldSuffix !== description ? " — " + oldSuffix : ""));
+  const date = (value: string) => new Date(value).toISOString().slice(0, 16).replace("T", " ") + " UTC";
   const url = TICKETING_URL + "#/ticket/" + encodeURIComponent(ticket.id);
   const rows = [
     ["Ticket number", number],
     ["Serial number", ticket.serial_number || "—"],
-    ["Created", created],
-  ].map(([label, value]) => `<tr><th scope="row" style="text-align:left;padding:4px 12px 4px 0;color:#475569">${escapeHtml(label)}</th>` +
-    `<td style="padding:4px 0">${escapeHtml(value)}</td></tr>`).join("");
+    ["Project", ticket.project],
+    ["Zone", ticket.zone],
+    ["Category", ticket.category === "ci" ? "C&I" : mailFieldLabel(ticket.category)],
+    ["Tracker", mailFieldLabel(ticket.tracker)],
+    ["Status", ticket.status === "open" ? "New" : mailFieldLabel(ticket.status)],
+    ["Created", date(ticket.created_at)],
+    ["Event start", ticket.event_started_at ? date(ticket.event_started_at) : null],
+    ["Problem description", includeDescription ? ticket.description?.trim() : null],
+  ].flatMap(([label, value]) => value ? [
+    `<tr><th scope="row" style="text-align:left;vertical-align:top;padding:4px 12px 4px 0;color:#475569">${escapeHtml(label!)}</th>` +
+    `<td style="padding:4px 0;white-space:pre-wrap">${escapeHtml(value)}</td></tr>`,
+  ] : []).join("");
 
   const footer = '<div style="margin-top:24px;padding:14px 16px;border:1px solid #cbd5e1;background:#f8fafc;color:#17233b">' +
     '<strong>Ticket details</strong>' +
@@ -264,10 +308,10 @@ async function sendTicketMail(req: Request, id: string, uid: string): Promise<Re
   let blocked = false;
   let outboundSubject = message.subject;
   try {
-    const ticket = await caller.from("tickets").select(TICKET_MAIL_FIELDS).eq("id", message.ticket_id).single();
-    if (ticket.error || !ticket.data) throw new Error("Ticket details are unavailable");
-    const content = ticketMailContent(ticket.data, message.subject,
-      `<div style="white-space:pre-wrap">${escapeHtml(message.body)}</div>`);
+    const ticket = await loadMailTicket(caller, message.ticket_id);
+    if (!ticket) throw new Error("Ticket details are unavailable");
+    const content = ticketMailContent(ticket, message.subject,
+      `<div style="white-space:pre-wrap">${escapeHtml(message.body)}</div>`, true);
     outboundSubject = content.subject;
     const blind = await caller.from("ticket_mail_bcc").select("recipients").eq("message_id", id).single();
     if (blind.error) throw blind.error;
@@ -349,9 +393,9 @@ Deno.serve(async (req: Request) => {
   if (body.ticket_id) {
     const ticketClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
       { global: { headers: { Authorization: req.headers.get("Authorization") || "" } } });
-    const ticket = await ticketClient.from("tickets").select(TICKET_MAIL_FIELDS).eq("id", body.ticket_id).maybeSingle();
-    if (ticket.error || !ticket.data) return json(403, { ok: false, error: "Ticket details are unavailable" });
-    ({ subject, html } = ticketMailContent(ticket.data, subject, html));
+    const ticket = await loadMailTicket(ticketClient, body.ticket_id);
+    if (!ticket) return json(403, { ok: false, error: "Ticket details are unavailable" });
+    ({ subject, html } = ticketMailContent(ticket, subject, html));
   }
 
   // One SMTP session, one DATA block, multiple RCPTs.
@@ -362,8 +406,9 @@ Deno.serve(async (req: Request) => {
     await smtp.sendMail(SMTP_FROM, toList, subject, html, body.ticket_id ? { replyTo: TICKET_REPLY_MAILBOX } : {});
   } catch (e) {
     await smtp.quit();
-    await logAll(body, toList, subject, uid, "failed", String(e?.message || e), req);
-    return json(500, { ok: false, error: "SMTP send failed: " + (e?.message || e) });
+    const message = e instanceof Error ? e.message : String(e);
+    await logAll(body, toList, subject, uid, "failed", message, req);
+    return json(500, { ok: false, error: "SMTP send failed: " + message });
   }
   await smtp.quit();
 

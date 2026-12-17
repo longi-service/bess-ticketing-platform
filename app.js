@@ -2243,6 +2243,14 @@
   }
 
   /* v3 D7: single row HTML — "Load more" appends rows built by this. */
+  function ticketHeading(ticket, project) {
+    var description = (ticket.title || '').trim();
+    var title = description.toLowerCase();
+    return [project && project.name, ticket.serial_number].filter(function (part) {
+      return part && !title.includes(part.toLowerCase());
+    }).concat(description || []).join(' · ');
+  }
+
   function ticketRowHtml(x, showSlaClocks) {
       var sla = L.ticketSla(x);
       var states = ['response', 'onsite', 'resolution'].map(function (k) { return sla[k].state; });
@@ -2265,9 +2273,9 @@
         '<td class="tnum ticket-row-number"><a href="#/ticket/' + x.id + '">' +
           esc(L.formatTicketNo(x.ticket_no)) + '</a></td>' +
         (state.v7 ? '<td class="ticket-row-tracker">' + trackerBadge(x.tracker) + '</td>' : '') +
-        '<td class="ticket-row-title"><span class="ticket-communication-title">' + esc(x.title) + '</span>' +
+        '<td class="ticket-row-title"><span class="ticket-communication-title">' + esc(ticketHeading(x, state.sites.find(function (site) { return site.id === x.site_id; }))) + '</span>' +
         (state.v26 ? '<div data-row-communication>' + communicationBadge(x.communication) + '</div>' : '') + '</td>' +
-        '<td class="ticket-row-status">' + (x.status === 'open' && x.intake_channel ? badge('status-open', t('ui.statusNew')) : statusBadge(x.status, x.workflow_key)) + '</td>' +
+        '<td class="ticket-row-status">' + (x.status === 'open' ? badge('status-open', t('ui.statusNew')) : statusBadge(x.status, x.workflow_key)) + '</td>' +
         '<td class="ticket-row-priority">' + priBadge(x.priority) + '</td>' +
         '<td class="muted ticket-row-project">' + esc(siteShort(x.site_id)) + '</td>' +
         '<td class="ticket-row-assignee">' + (x.assigned_to ? esc(displayName(x.assigned_to))
@@ -3054,13 +3062,13 @@
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
-        (inboxTicket ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
+        (ticket.status === 'open' ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
         badge('status-open', ticketSourceLabel(ticket)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
-      '<h1 class="detail-title">' + esc(ticket.title) + '</h1>' +
+      '<h1 class="detail-title">' + esc(ticketHeading(ticket, state.sites.find(function (site) { return site.id === ticket.site_id; }))) + '</h1>' +
       (!ticket.site_id && ticket.intake_zone_id ? '<p class="muted">' +
         esc([zonePath(state.zones.find(function (zone) { return zone.id === ticket.intake_zone_id; })),
           ticket.intake_segment ? segmentLabel(ticket.intake_segment) : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
@@ -3107,9 +3115,9 @@
         '<div class="card"><h2>' + esc(t('detail.requiredFields')) + '</h2>' +
           '<dl class="kv">' +
             '<dt>' + esc(t('detail.serialNumber')) + '</dt><dd>' + esc(ticket.serial_number || '—') + '</dd>' +
-            '<dt>' + esc(t('detail.firmwareVersion')) + '</dt><dd>' + esc(ticket.firmware_version || '—') + '</dd>' +
-            '<dt>' + esc(t('detail.errorCode')) + '</dt><dd>' + esc(ticket.error_code || '—') + '</dd>' +
-            '<dt>' + esc(t('detail.actionsTaken')) + '</dt><dd>' + esc(ticket.actions_taken || '—') + '</dd>' +
+            (ticket.firmware_version ? '<dt>' + esc(t('detail.firmwareVersion')) + '</dt><dd>' + esc(ticket.firmware_version) + '</dd>' : '') +
+            (ticket.error_code ? '<dt>' + esc(t('detail.errorCode')) + '</dt><dd>' + esc(ticket.error_code) + '</dd>' : '') +
+            (ticket.actions_taken ? '<dt>' + esc(t('detail.actionsTaken')) + '</dt><dd>' + esc(ticket.actions_taken) + '</dd>' : '') +
             /* v9.1 (#4, R4): tags are a visible, labelled field — the header
                pills only render when tags exist, so an untagged ticket
                showed no tags field at all. */
@@ -4878,8 +4886,7 @@
       ? ['customer_feedback']
       : state.v43 ? TICKET_REPORT_CHANNELS : state.sources.map(function (s) { return s.key; });
     /* v5 P1: role-differentiated required fields. Customers only need
-       title + site + description + a photo/video; the technical fields
-       (serial/fw/error/actions) become optional with an "if known" hint. */
+       title + site + description + a photo/video; serial number is optional for customers. */
     var isCustomer = (role === 'customer');
     var generalIntake = state.v15 && state.v41 && !isCustomer;
     var selectedProjectId = new URLSearchParams(window.location.hash.split('?')[1] || '').get('project');
@@ -4901,9 +4908,7 @@
           state.sites.filter(function (site) { return !site.is_inbox; }).map(function (s) {
             return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>';
           }).join('') + '</select>' +
-          '<div class="hint" id="nt-contract-notice" hidden></div>' +
-          /* v9.1 (#15, R4): the selected project's business line, read-only. */
-          '<div class="muted" id="nt-segment-line" style="margin-top:4px"></div></div>';
+          '<div class="hint" id="nt-contract-notice" hidden></div></div>';
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('new.title')) + '</h1></div>' +
       /* v4: banner when launched from the planning cell workbench. */
@@ -4913,22 +4918,34 @@
             .replace('{name}', newTicketPrefill.engineerName || '')
             .replace('{day}', newTicketPrefill.day || '')) + '</div>'
         : '') +
-      '<div class="card"><h2>' + esc(t('new.formTitle')) + '</h2>' +
+      '<div class="card"><h2>' + esc(t('new.formTitle')) + ' ' + badge('status-open', t('ui.statusNew')) + '</h2>' +
       '<form id="new-form" class="nt-grid">' +
-        (state.v15 ? projectPickerHtml('nt-route', projectField) : '') +
-        (state.v15 && !isCustomer ? '<fieldset class="field span2"><legend>' + esc(t('new.eventTiming')) + '</legend>' +
-          '<p class="hint">' + esc(t('new.notificationAtCreation')) + '</p>' +
+        '<div class="nt-route-row span2">' + (state.v15 ? projectPickerHtml('nt-route', projectField) : projectField) + '</div>' +
+        /* v7.7: tracker selection (hidden until migration_v7).
+           v8 (#19/#21): options come from the governed tracker registry. */
+        (state.v7
+          ? '<div class="field"><label>' + esc(t('new.tracker')) + '</label>' +
+            '<select id="nt-tracker">' + L.availableTrackers(state.trackers, null).map(function (tr) {
+              return '<option value="' + esc(tr.key) + '"' + (tr.key === 'support' ? ' selected' : '') + '>' +
+                esc(trackerName(tr.key)) + '</option>';
+            }).join('') + '</select></div>'
+          : '') +
+        (state.v15 && !isCustomer ? '<details class="nt-event-timing"><summary>' + esc(t('new.eventTiming')) + '</summary>' +
           (state.v42 ? '<div class="field"><label for="nt-event-start">' + esc(t('new.eventStartTime')) +
             '</label><input id="nt-event-start" type="datetime-local"></div>' : '') +
-          '<p class="hint" id="nt-time-zone"></p></fieldset>' : '') +
+          '<p class="hint">' + esc(t('new.notificationAtCreation')) + '</p><p class="hint" id="nt-time-zone"></p></details>' : '') +
+        '<div class="field span2"><label for="nt-title">' + esc(t('new.field.title')) + star('nt-title') + '</label>' +
+          '<input type="text" id="nt-title"' + reqAttr('nt-title') + '><output id="nt-title-preview" class="hint" for="nt-title nt-site nt-serial"></output></div>' +
+        '<div class="field"><label for="nt-serial">' + esc(t('detail.serialNumber')) + star('nt-serial') + '</label>' +
+          '<input type="text" id="nt-serial"' + reqAttr('nt-serial') + '>' + ifKnown + '</div>' +
+        '<div class="field span2"><label for="nt-desc">' + esc(t('new.field.description')) + star('nt-desc') + '</label>' +
+          '<textarea id="nt-desc"' + reqAttr('nt-desc') + '></textarea></div>' +
         '<section class="span2" id="nt-project-sla" hidden></section>' +
         (state.v33 && !isCustomer ? '<div class="field" hidden><label for="nt-resolution-type">' +
           esc(t('plant.resolutionType')) + '</label><select id="nt-resolution-type"></select></div>' : '') +
         (state.v36 && L.can('ticket.assign', state.profile.role) ?
           '<div class="field" hidden><label for="nt-subcontractor-tech">' + esc(t('company.technician')) +
           '</label><select id="nt-subcontractor-tech"></select></div>' : '') +
-        '<div class="field span2"><label>' + esc(t('new.field.title')) + star('nt-title') + '</label>' +
-          '<input type="text" id="nt-title"' + reqAttr('nt-title') + '></div>' +
         '<div class="field"><label>' + esc(t('new.field.priority')) + '</label>' +
           '<select id="nt-priority">' + L.PRIORITIES.map(function (pr) {
             return '<option value="' + pr + '"' + (pr === 'low' ? ' selected' : '') + '>' +
@@ -4939,16 +4956,6 @@
             return '<option value="' + esc(s) + '">' + esc(sourceLabel(s)) + '</option>';
           }).join('') + '</select>' +
           (isCustomer ? '<div class="hint">' + esc(t('new.sourceHint.customer')) + '</div>' : '') + '</div>' +
-        /* v7.7: tracker selection (hidden until migration_v7).
-           v8 (#19/#21): options come from the governed tracker registry. */
-        (state.v7
-          ? '<div class="field"><label>' + esc(t('new.tracker')) + '</label>' +
-            '<select id="nt-tracker">' + L.availableTrackers(state.trackers, null).map(function (tr) {
-              return '<option value="' + esc(tr.key) + '"' + (tr.key === 'support' ? ' selected' : '') + '>' +
-                esc(trackerName(tr.key)) + '</option>';
-            }).join('') + '</select></div>'
-          : '') +
-        (state.v15 ? '' : projectField) +
         /* v6.1: support group assignment — defaults to the site's
            default group (Massimo's dispatch rule). */
         (state.v61
@@ -4960,16 +4967,6 @@
           : '') +
         (state.v43 && L.can('ticket.assign', role) ? '<div class="field" hidden><label for="nt-team-assignee">' +
           esc(t('detail.assignee')) + '</label><select id="nt-team-assignee"></select></div>' : '') +
-        '<div class="field"><label>' + esc(t('detail.serialNumber')) + star('nt-serial') + '</label>' +
-          '<input type="text" id="nt-serial"' + reqAttr('nt-serial') + '>' + ifKnown + '</div>' +
-        '<div class="field"><label>' + esc(t('detail.firmwareVersion')) + star('nt-fw') + '</label>' +
-          '<input type="text" id="nt-fw"' + reqAttr('nt-fw') + '>' + ifKnown + '</div>' +
-        '<div class="field"><label>' + esc(t('detail.errorCode')) + star('nt-err') + '</label>' +
-          '<input type="text" id="nt-err"' + reqAttr('nt-err') + '>' + ifKnown + '</div>' +
-        '<div class="field"><label>' + esc(t('detail.actionsTaken')) + star('nt-actions') + '</label>' +
-          '<input type="text" id="nt-actions"' + reqAttr('nt-actions') + '>' + ifKnown + '</div>' +
-        '<div class="field span2"><label>' + esc(t('new.field.description')) + star('nt-desc') + '</label>' +
-          '<textarea id="nt-desc"' + reqAttr('nt-desc') + '></textarea></div>' +
         /* v5 P2: photo/video picker right on the form. Customers must
            attach at least one file (it replaces the technical fields). */
         '<div class="field span2"><label>' + esc(t('new.field.attachments')) +
@@ -4984,7 +4981,8 @@
           : '') +
         (state.v8tc && !isCustomer
           ? '<div class="field span2"><label>' + esc(t('new.watchers')) + '</label>' +
-            '<div id="nt-watchers" class="check-list"><span class="muted">' + esc(t('common.loading')) + '</span></div></div>'
+            '<div id="nt-default-watchers" class="hint"></div><details><summary>' + esc(t('new.extraWatchers')) + '</summary>' +
+            '<div id="nt-watchers" class="check-list"></div></details></div>'
           : '') +
         (state.v23 ? '<div class="span2" id="nt-custom-fields"></div>' : '') +
         '<div class="form-actions span2">' +
@@ -4993,28 +4991,60 @@
         '</div>' +
       '</form></div>';
     document.getElementById('nt-cancel').onclick = function () { nav('#/tickets'); };
-    var ntWatcherSel = {};
+    var ntWatcherSel = new Set();
+    var watcherProfiles = [];
+    function renderNewWatchers(site) {
+      var box = document.getElementById('nt-watchers');
+      if (!box) return;
+      var team = dedicatedProjectGroup(site);
+      var defaultIds = new Set(team ? teamMemberIds(team.id, 'profile') : []);
+      var teamContacts = new Set(team ? teamMemberIds(team.id, 'contact') : []);
+      var defaultNames = watcherProfiles.filter(function (user) {
+        return defaultIds.has(user.id);
+      }).map(function (user) { return user.display_name || user.email; });
+      state.contacts.filter(function (person) {
+        return person.is_active !== false &&
+          (teamContacts.has(person.id) || (site && site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
+      }).forEach(function (person) {
+        defaultNames.push([person.first_name, person.last_name].filter(Boolean).join(' ') || person.email);
+      });
+      document.getElementById('nt-default-watchers').textContent = defaultNames.filter(Boolean).join(', ') || t('common.none');
+      box.innerHTML = watcherProfiles.filter(function (user) {
+        return user.id !== state.profile.id && !defaultIds.has(user.id);
+      }).map(function (user) {
+        return '<label><input type="checkbox" class="nt-watcher" value="' + esc(user.id) + '"' +
+          (ntWatcherSel.has(user.id) ? ' checked' : '') + '> ' + esc(user.display_name || user.email) + '</label>';
+      }).join('') || '<span class="muted">—</span>';
+      box.querySelectorAll('.nt-watcher').forEach(function (checkbox) {
+        checkbox.onchange = function () {
+          if (checkbox.checked) ntWatcherSel.add(checkbox.value);
+          else ntWatcherSel.delete(checkbox.value);
+        };
+      });
+    }
+    function refreshTitlePreview(site) {
+      var title = ticketHeading({
+        title: document.getElementById('nt-title').value.trim(), serial_number: document.getElementById('nt-serial').value.trim()
+      }, site);
+      document.getElementById('nt-title-preview').textContent =
+        [t('new.numberOnSave'), title].filter(Boolean).join(' · ');
+    }
     if (state.v8tc && !isCustomer) {
       sb.from('profiles').select('id,display_name,email,role').eq('is_active', true)
-        .order('display_name').then(function (r) {
-          var box = document.getElementById('nt-watchers');
-          if (!box) return;
-          var users = (r.error ? [] : (r.data || [])).filter(function (u) {
-            return u.role !== 'customer' && u.id !== state.profile.id;
-          });
-          box.innerHTML = users.map(function (u) {
-            state.nameCache[u.id] = u.display_name || u.email;
-            return '<label><input type="checkbox" class="nt-watcher" value="' + u.id + '"> ' +
-              esc(u.display_name || u.email) + ' <span class="muted">(' + esc(t('role.' + u.role)) + ')</span></label>';
-          }).join('') || '<span class="muted">—</span>';
-          box.querySelectorAll('.nt-watcher').forEach(function (cb) {
-            cb.onchange = function () { ntWatcherSel[cb.value] = cb.checked; };
-          });
+        .neq('role', 'customer').order('display_name').then(function (result) {
+          if (!view.isConnected || result.error) return;
+          watcherProfiles = result.data || [];
+          renderNewWatchers(state.sites.find(function (site) { return site.id === siteSel.value; }));
         });
     }
     /* v2 R3: a site with an active LTSA contract forces is_ltsa + urgent + contract SLA. */
     var siteSel = document.getElementById('nt-site');
     var priSel = document.getElementById('nt-priority');
+    ['nt-title', 'nt-serial'].forEach(function (id) {
+      document.getElementById(id).oninput = function () {
+        refreshTitlePreview(state.sites.find(function (site) { return site.id === siteSel.value; }));
+      };
+    });
     /* v4: apply the planning workbench prefill (site). */
     if (selectedProjectId || (newTicketPrefill && newTicketPrefill.siteId)) {
       siteSel.value = selectedProjectId || newTicketPrefill.siteId;
@@ -5053,7 +5083,8 @@
       var workflow = L.resolveWorkflowKey(trackerByKey(tracker), selectedSite ? selectedSite.segment : document.getElementById('nt-route-segment')?.value, state.segments);
       var previous = container.dataset.tracker === tracker && newFieldReader ? newFieldReader() : {};
       container.dataset.tracker = tracker;
-      newFields = fieldsForTicketState({ tracker: tracker, workflow_key: workflow }, 'open');
+      newFields = fieldsForTicketState({ tracker: tracker, workflow_key: workflow }, 'open')
+        .filter(function (field) { return field.type !== 'signature'; });
       container.innerHTML = newFields.map(function (field) {
         return customFieldInput(field, previous, 'open', 'nt-');
       }).join('');
@@ -5127,12 +5158,8 @@
         gsel.disabled = Boolean(dedicated);
       }
       refreshTeamAssignee(st);
-      /* v9.1 (#15, R4): show the selected project's business line. */
-      var segLine = document.getElementById('nt-segment-line');
-      if (segLine) {
-        segLine.textContent = (st && st.segment)
-          ? t('sites.segment') + (lang === 'zh' ? '：' : ': ') + segmentLabel(st.segment) : '';
-      }
+      refreshTitlePreview(st);
+      renderNewWatchers(st);
       refreshTrackerOptions();
       refreshNewCustomFields();
     }
@@ -5204,10 +5231,12 @@
         var zone = ticketTimeZone(siteRow);
         var startedAt = eventInput && eventInput.value ? ticketLocalInstant(eventInput.value, zone) : null;
         if (eventInput && eventInput.value && !startedAt) {
+          eventInput.closest('details').open = true;
           eventInput.focus();
           throw new Error(t('new.invalidLocalTime'));
         }
         if (startedAt && startedAt > now) {
+          eventInput.closest('details').open = true;
           eventInput.focus();
           throw new Error(t('new.eventTimeOrder'));
         }
@@ -5235,9 +5264,7 @@
           source: state.v43 && !isCustomer ? 'internal_discovery' : document.getElementById('nt-source').value,
           site_id: siteVal,
           serial_number: get('nt-serial'),
-          firmware_version: get('nt-fw'),
-          error_code: get('nt-err'),
-          actions_taken: get('nt-actions'),
+          status: 'open',
           created_by: state.profile.id,
           sla_response_at: slaR,
           sla_onsite_at: slaO,
@@ -5289,7 +5316,7 @@
         /* Persist any extra watchers selected on the form. */
         if (state.v8tc) {
           try {
-            var wRows = Object.keys(ntWatcherSel).filter(function (k) { return ntWatcherSel[k]; })
+            var wRows = Array.from(ntWatcherSel)
               .map(function (uid) { return { ticket_id: ins.data.id, user_id: uid, added_by: state.profile.id }; });
             if (wRows.length) await sb.from('ticket_watchers').upsert(wRows, { onConflict: 'ticket_id,user_id', ignoreDuplicates: true });
           } catch (e) { /* links are best-effort; the ticket itself is saved */ }
@@ -7023,9 +7050,9 @@
     }
     var inferredSegment = Boolean(initial && projectFirst);
     function refresh(selected) {
-      segmentSelect.disabled = !zoneSelect.value;
+      segmentSelect.disabled = !projectFirst && !zoneSelect.value;
       var matches = projects.filter(function (site) {
-        return zoneSelect.value && belongsToZone(site, zoneSelect.value) &&
+        return (zoneSelect.value ? belongsToZone(site, zoneSelect.value) : projectFirst) &&
           ((projectFirst && (inferredSegment || !segmentSelect.value)) ||
             (site.segment || 'ci') === segmentSelect.value);
       });
@@ -7044,17 +7071,28 @@
       projectSelect.disabled = !matches.length;
       if (changed) changed();
     }
-    zoneSelect.onchange = function () { inferredSegment = false; segmentSelect.value = ''; refresh(''); };
+    zoneSelect.onchange = function () {
+      var selected = projects.find(function (site) { return site.id === projectSelect.value; });
+      if (!projectFirst || inferredSegment) segmentSelect.value = '';
+      inferredSegment = false;
+      refresh(projectFirst && selected && (!zoneSelect.value || belongsToZone(selected, zoneSelect.value)) ? selected.id : '');
+      if (projectFirst && projectSelect.value && selected) {
+        segmentSelect.value = selected.segment || 'ci';
+        inferredSegment = true;
+        refresh(selected.id);
+      }
+    };
     segmentSelect.onchange = function () {
       inferredSegment = false;
       var selected = projects.find(function (site) { return site.id === projectSelect.value; });
-      refresh(projectFirst && selected && (!segmentSelect.value || selected.segment === segmentSelect.value) ? selected.id : '');
+      refresh(projectFirst && selected && (!segmentSelect.value || (selected.segment || 'ci') === segmentSelect.value) ? selected.id : '');
     };
     projectSelect.onchange = function () {
       if (projectFirst) {
         var selected = projects.find(function (site) { return site.id === projectSelect.value; });
         if (selected) {
-          inferredSegment = true;
+          inferredSegment = inferredSegment || !segmentSelect.value;
+          zoneSelect.value = effectiveZones.get(selected.id) || 'legacy';
           segmentSelect.value = selected.segment || 'ci';
           refresh(selected.id);
           return;
