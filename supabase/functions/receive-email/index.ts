@@ -3,7 +3,6 @@ import { ImapFlow } from "npm:imapflow@2.15.0";
 import PostalMime, { type Address, type Email } from "npm:postal-mime@4.2.1";
 import { convert } from "npm:html-to-text@9.0.5";
 
-const MAILBOX = "longi_service@163.com";
 const STATE_TABLE = "ticket_mail_sync_state";
 const BATCH_SIZE = 15;
 const ADDRESS = /^[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+$/;
@@ -29,9 +28,9 @@ function messageIds(value?: string) {
   return (value || "").match(/<[^<>\s\x00-\x1f]+>/g)?.filter((id) => id.length <= 500) || [];
 }
 
-function inboundFields(mail: Email, actor: string, uidValidity: string, uid: number) {
+function inboundFields(mail: Email, actor: string, mailbox: string, uidValidity: string, uid: number) {
   const sender = mail.from && "address" in mail.from ? mail.from.address : "";
-  if (!sender || !ADDRESS.test(sender)) return null;
+  if (!sender || !ADDRESS.test(sender) || sender.toLowerCase() === mailbox) return null;
 
   const senderName = mail.from?.name || "";
   const references = [
@@ -40,7 +39,7 @@ function inboundFields(mail: Email, actor: string, uidValidity: string, uid: num
   ];
   return {
     p_actor: actor,
-    p_message_id: messageIds(mail.messageId)[0] || `<imap-${uidValidity}-${uid}.longi_service@163.com>`,
+    p_message_id: messageIds(mail.messageId)[0] || `<imap-${uidValidity}-${uid}.${mailbox}>`,
     p_references: [...new Set(references)],
     p_sender: sender,
     p_sender_name: senderName,
@@ -57,8 +56,9 @@ Deno.serve(async (request) => {
   const secret = Deno.env.get("INBOUND_SYNC_SECRET") || "";
   const url = Deno.env.get("SUPABASE_URL") || "";
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-  const password = Deno.env.get("IMAP_PASS") ||
-    (Deno.env.get("SMTP_USER")?.trim().toLowerCase() === MAILBOX ? Deno.env.get("SMTP_PASS") : "");
+  const host = Deno.env.get("IMAP_HOST")?.trim() || "";
+  const mailbox = Deno.env.get("IMAP_USER")?.trim().toLowerCase() || "";
+  const password = Deno.env.get("IMAP_PASS") || "";
   const actor = Deno.env.get("INBOUND_ACTOR_ID") || "";
   const start = Deno.env.get("IMAP_IMPORT_FROM") || "";
   const since = new Date(start + "T00:00:00.000Z");
@@ -66,15 +66,15 @@ Deno.serve(async (request) => {
   if (!await authorized(request.headers.get("x-inbound-sync-secret") || "", secret)) {
     return response(401, { error: "Unauthorized mailbox sync" });
   }
-  if (!url || !serviceKey || !password ||
+  if (!url || !serviceKey || !password || !ADDRESS.test(mailbox) || !/^[a-z0-9.-]+$/i.test(host) ||
       !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(actor) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(start) || !Number.isFinite(since.getTime()) || since.toISOString().slice(0, 10) !== start) {
     return response(503, { error: "Mailbox sync configuration is incomplete" });
   }
   const database = createClient(url, serviceKey);
   const imap = new ImapFlow({
-    host: "imap.163.com", port: 993, secure: true,
-    auth: { user: MAILBOX, pass: password }, logger: false,
+    host, port: 993, secure: true, disableAutoIdle: true,
+    auth: { user: mailbox, pass: password }, logger: false,
     connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000,
   });
   imap.on("error", () => {});
@@ -91,15 +91,15 @@ Deno.serve(async (request) => {
     await imap.connect();
     stage = "select-inbox";
     lock = await imap.getMailboxLock("INBOX", { readOnly: true });
-    const mailbox = imap.mailbox;
-    if (!mailbox || !mailbox.uidValidity) throw new Error("Missing mailbox UID validity");
-    const uidValidity = String(mailbox.uidValidity);
+    const folder = imap.mailbox;
+    if (!folder || !folder.uidValidity) throw new Error("Missing mailbox UID validity");
+    const uidValidity = String(folder.uidValidity);
 
     stage = "checkpoint";
-    const seed = await database.from(STATE_TABLE).upsert({ mailbox: MAILBOX, uid_validity: uidValidity },
+    const seed = await database.from(STATE_TABLE).upsert({ mailbox, uid_validity: uidValidity },
       { onConflict: "mailbox", ignoreDuplicates: true });
     if (seed.error) throw seed.error;
-    const current = await database.from(STATE_TABLE).select("uid_validity,last_uid").eq("mailbox", MAILBOX).single();
+    const current = await database.from(STATE_TABLE).select("uid_validity,last_uid").eq("mailbox", mailbox).single();
     if (current.error) throw current.error;
     if (current.data.uid_validity !== uidValidity) {
       return response(409, { error: "Mailbox UID validity changed; review its checkpoint before resuming" });
@@ -114,7 +114,7 @@ Deno.serve(async (request) => {
       if (message && !message.source) throw new Error("Message source missing");
       if (message && message.source) {
         const parsed = await PostalMime.parse(message.source);
-        const fields = inboundFields(parsed, actor, uidValidity, uid);
+        const fields = inboundFields(parsed, actor, mailbox, uidValidity, uid);
         if (fields) {
           stage = "ingest";
           const imported = await database.rpc("ingest_ticket_email", fields);
@@ -125,7 +125,7 @@ Deno.serve(async (request) => {
 
       stage = "save-checkpoint";
       const saved = await database.from(STATE_TABLE).update({ last_uid: uid, updated_at: new Date().toISOString() })
-        .eq("mailbox", MAILBOX).eq("uid_validity", uidValidity).lt("last_uid", uid);
+        .eq("mailbox", mailbox).eq("uid_validity", uidValidity).lt("last_uid", uid);
       if (saved.error) throw saved.error;
     }
     return response(200, { ok: true, processed, skipped, pending: Math.max(0, pending.length - BATCH_SIZE) });

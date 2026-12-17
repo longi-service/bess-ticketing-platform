@@ -81,7 +81,7 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-const TICKET_REPLY_MAILBOX = "longi_service@163.com";
+const TICKET_REPLY_MAILBOX = Deno.env.get("IMAP_USER")?.trim() || "longibessservice@gmail.com";
 const TICKETING_URL = "https://longi-service.github.io/bess-ticketing-platform/";
 const TICKET_MAIL_FIELDS = "id,ticket_no,title,serial_number,created_at";
 
