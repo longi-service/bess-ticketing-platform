@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "ticketMail.createFromThread": "Create new ticket from this conversation",
+    "ticketMail.splitConfirm": "Move the entire email conversation from {number} to a new ticket in the same project?",
     "ticketMail.linkToTicket": "Link to ticket",
     "ticketMail.linkConfirm": "Link conversation",
     "ticket.delete": "Delete ticket",
@@ -504,6 +506,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "ticketMail.createFromThread": "Crea nuovo ticket da questa conversazione",
+    "ticketMail.splitConfirm": "Spostare tutta la conversazione email da {number} a un nuovo ticket nello stesso progetto?",
     "ticketMail.linkToTicket": "Collega a un ticket",
     "ticketMail.linkConfirm": "Collega conversazione",
     "ticket.delete": "Elimina ticket",
@@ -2065,6 +2069,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "ticketMail.createFromThread": "Créer un ticket à partir de cette conversation",
+    "ticketMail.splitConfirm": "Déplacer toute la conversation e-mail de {number} vers un nouveau ticket dans le même projet ?",
     "ticketMail.linkToTicket": "Associer à un ticket",
     "ticketMail.linkConfirm": "Associer la conversation",
     "ticket.delete": "Supprimer le ticket",
@@ -3625,6 +3631,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "ticketMail.createFromThread": "Neues Ticket aus dieser Konversation erstellen",
+    "ticketMail.splitConfirm": "Die gesamte E-Mail-Konversation von {number} in ein neues Ticket im selben Projekt verschieben?",
     "ticketMail.linkToTicket": "Mit Ticket verknüpfen",
     "ticketMail.linkConfirm": "Konversation verknüpfen",
     "ticket.delete": "Ticket löschen",
@@ -5186,6 +5194,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "ticketMail.createFromThread": "Crear un ticket a partir de esta conversación",
+    "ticketMail.splitConfirm": "¿Mover toda la conversación de correo de {number} a un nuevo ticket en el mismo proyecto?",
     "ticketMail.linkToTicket": "Vincular a un ticket",
     "ticketMail.linkConfirm": "Vincular conversación",
     "ticket.delete": "Eliminar ticket",
@@ -6747,6 +6757,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "ticketMail.createFromThread": "Criar um ticket a partir desta conversa",
+    "ticketMail.splitConfirm": "Mover toda a conversa por e-mail de {number} para um novo ticket no mesmo projeto?",
     "ticketMail.linkToTicket": "Associar a um ticket",
     "ticketMail.linkConfirm": "Associar conversa",
     "ticket.delete": "Eliminar ticket",
@@ -8308,6 +8320,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "ticketMail.createFromThread": "从此邮件会话创建新工单",
+    "ticketMail.splitConfirm": "要将 {number} 的整个邮件会话移至同一项目的新工单吗？",
     "ticketMail.linkToTicket": "关联到工单",
     "ticketMail.linkConfirm": "关联会话",
     "ticket.delete": "删除工单",

@@ -6020,6 +6020,8 @@
         '<div class="mail-actions">' +
         (latest ? '<button class="btn btn-primary btn-sm" data-mail-reply="' + latest.id + '">' + esc(t('ui.reply')) + '</button>' : '') +
         (!thread.is_primary && reply ? '<button class="btn" data-mail-notice="' + reply.id + ('">' + esc(t('ui.comunica.il.numero.del.ticket')) + '</button>') : '') +
+        (!thread.is_primary && firstEmail && ['admin', 'dispatcher'].includes(state.profile.role)
+          ? '<button class="btn btn-sm" data-mail-split="' + thread.id + '">' + esc(t('ticketMail.createFromThread')) + '</button>' : '') +
         (count && !state.v28 ? '<button class="btn btn-sm" data-email-read="' + thread.id + ('">' + esc(t('ui.segna.conversazione.come.letta')) + '</button>') : '') +
         (state.v26 && manualParent ? '<button class="btn btn-sm" data-mail-followup="' + manualParent.id + ('">' + esc(t('ui.registra.risposta.ricevuta')) + '</button>') : '') +
         '</div>' + (renderEmailHistory(history) || ('<p class="muted">' + esc(t('ui.nessun.messaggio.nella.conversazione.principale')) + '</p>')) + '</details>';
@@ -6037,6 +6039,11 @@
       button.onclick = function () {
         var selected = messages.find(function (message) { return message.id === button.dataset.emailOpen; });
         if (selected) openReader(selected);
+      };
+    });
+    panel.querySelectorAll('[data-mail-split]').forEach(function (button) {
+      button.onclick = function () {
+        openMailThreadSplit(ticket, button.dataset.mailSplit);
       };
     });
     panel.querySelectorAll('[data-email-read]').forEach(function (button) {
@@ -7007,6 +7014,36 @@
     return '<div class="field"><label for="' + prefix + ('-zone">' + esc(t('ui.zone')) + '</label><select id="') + prefix + '-zone"></select></div>' + (projectField || '') +
       '<div class="field"><label for="' + prefix + ('-segment">' + esc(t('ui.category')) + '</label><select id="') + prefix + '-segment">' +
       selectOptions({ '': t('ui.select.category'), ci: 'C&I (AIO)', utility: t('ui.utility') }, '') + '</select></div>';
+  }
+
+  function openMailThreadSplit(ticket, threadId) {
+    var title = t('ticketMail.createFromThread');
+    var close = openModal(title,
+      '<p>' + esc(t('ticketMail.splitConfirm', { number: L.formatTicketNo(ticket.ticket_no) })) + '</p>' +
+      '<div id="mail-split-error" class="inline-err" role="alert" hidden></div>',
+      '<button class="btn" id="mail-split-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-primary" id="mail-split-confirm">' + esc(title) + '</button>');
+    var cancel = document.getElementById('mail-split-cancel');
+    cancel.onclick = close;
+    document.getElementById('mail-split-confirm').onclick = async function () {
+      var button = this;
+      var errorBox = document.getElementById('mail-split-error');
+      button.disabled = cancel.disabled = true;
+      errorBox.hidden = true;
+      try {
+        var result = await sb.rpc('create_ticket_from_mail_thread', { p_ticket: ticket.id, p_thread: threadId });
+        if (result.error) {
+          if (result.error.code === 'PGRST202') throw new Error(t('common.migrationRequired', { v: 'v49' }));
+          throw result.error;
+        }
+        close();
+        nav('#/ticket/' + result.data);
+      } catch (error) {
+        errorBox.textContent = translateRpcError(error.message || t('common.error'));
+        errorBox.hidden = false;
+        button.disabled = cancel.disabled = false;
+      }
+    };
   }
 
   function openInboxEmailTriage(ticket, initialAction) {
