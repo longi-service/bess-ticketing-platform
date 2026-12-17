@@ -8889,12 +8889,14 @@
           esc(t('email.customerSwitch')) + '</label>' +
         '<div class="form-actions">' +
           '<button class="btn btn-primary btn-sm" id="em-test">' + esc(t('email.testSend')) + '</button>' +
+          '<button class="btn btn-sm" id="em-sync-inbox">' + esc(t('email.syncInbox')) + '</button>' +
           '<span class="muted" style="margin-left:8px">' + esc(t('email.testSendHint')) + '</span>' +
         '</div>' +
         '<div class="muted" style="margin-top:6px">' +
           esc(t('email.recent')) + ': ' + sent + ' ' + esc(t('email.statusSent')) + ' / ' +
           failed + ' ' + esc(t('email.statusFailed')) + '</div>' +
       '</div>' +
+      '<div class="hint" id="em-sync-result" role="status" hidden></div>' +
       '<div class="card"><h3>' + esc(t('email.templates')) + '</h3>' +
         '<div class="muted" style="margin-bottom:8px">' + esc(t('email.varsHint')) + '</div>' +
         '<table class="tbl"><thead><tr><th>' + esc(t('email.colEvent')) + '</th><th>' +
@@ -8918,6 +8920,24 @@
     };
     document.getElementById('em-cust').onchange = function () {
       saveSetting('customer_email_notifications', this.checked ? 'true' : 'false');
+    };
+    document.getElementById('em-sync-inbox').onclick = async function () {
+      var button = this;
+      var output = document.getElementById('em-sync-result');
+      output.hidden = false;
+      output.textContent = t('common.loading');
+      button.disabled = true;
+      try {
+        var result = await sb.functions.invoke('receive-email', { body: {} });
+        if (result.error || !result.data?.ok) {
+          var detail = result.data;
+          try { if (result.error?.context) detail = await result.error.context.json(); } catch (e) {}
+          throw new Error([detail?.error || result.error?.message || t('common.error'), detail?.stage].filter(Boolean).join(' · '));
+        }
+        output.textContent = t('email.syncResult', result.data);
+      } catch (error) {
+        output.textContent = error.message || t('common.error');
+      } finally { button.disabled = false; }
     };
     document.getElementById('em-test').onclick = async function () {
       var btn = this; btn.disabled = true;

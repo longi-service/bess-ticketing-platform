@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "email.syncInbox": "Sync inbox",
+    "email.syncResult": "Processed {processed} · Skipped {skipped} · Pending {pending}",
     "new.numberOnSave": "Number assigned on save",
     "new.extraWatchers": "Add extra watchers",
     "mail.senderNeedsUpdate": "The mail service needs an update to send ticket drafts. The recipient is already in the draft.",
@@ -497,6 +499,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "email.syncInbox": "Sincronizza posta in arrivo",
+    "email.syncResult": "Elaborate {processed} · Ignorate {skipped} · In coda {pending}",
     "new.numberOnSave": "Numero assegnato al salvataggio",
     "new.extraWatchers": "Aggiungi altri watcher",
     "mail.senderNeedsUpdate": "Il servizio email va aggiornato per inviare le bozze dei ticket. Il destinatario è già nella bozza.",
@@ -2051,6 +2055,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "email.syncInbox": "Synchroniser la boîte de réception",
+    "email.syncResult": "Traités {processed} · Ignorés {skipped} · En attente {pending}",
     "new.numberOnSave": "Numéro attribué à l’enregistrement",
     "new.extraWatchers": "Ajouter des observateurs",
     "mail.senderNeedsUpdate": "Le service de messagerie doit être mis à jour pour envoyer les brouillons des tickets. Le destinataire figure déjà dans le brouillon.",
@@ -3604,6 +3610,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "email.syncInbox": "Posteingang synchronisieren",
+    "email.syncResult": "Verarbeitet {processed} · Übersprungen {skipped} · Ausstehend {pending}",
     "new.numberOnSave": "Nummer wird beim Speichern vergeben",
     "new.extraWatchers": "Weitere Beobachter hinzufügen",
     "mail.senderNeedsUpdate": "Der Maildienst muss aktualisiert werden, um Ticketentwürfe zu senden. Der Empfänger steht bereits im Entwurf.",
@@ -5158,6 +5166,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "email.syncInbox": "Sincronizar bandeja de entrada",
+    "email.syncResult": "Procesados {processed} · Omitidos {skipped} · Pendientes {pending}",
     "new.numberOnSave": "Número asignado al guardar",
     "new.extraWatchers": "Añadir observadores",
     "mail.senderNeedsUpdate": "El servicio de correo debe actualizarse para enviar borradores de tickets. El destinatario ya está en el borrador.",
@@ -6712,6 +6722,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "email.syncInbox": "Sincronizar caixa de entrada",
+    "email.syncResult": "Processadas {processed} · Ignoradas {skipped} · Pendentes {pending}",
     "new.numberOnSave": "Número atribuído ao guardar",
     "new.extraWatchers": "Adicionar observadores",
     "mail.senderNeedsUpdate": "O serviço de e-mail precisa de ser atualizado para enviar rascunhos de tickets. O destinatário já está no rascunho.",
@@ -8266,6 +8278,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "email.syncInbox": "同步收件箱",
+    "email.syncResult": "已处理 {processed} · 已跳过 {skipped} · 待处理 {pending}",
     "new.numberOnSave": "保存时分配编号",
     "new.extraWatchers": "添加其他关注者",
     "mail.senderNeedsUpdate": "邮件服务需要更新才能发送工单草稿。草稿中已填写收件人。",

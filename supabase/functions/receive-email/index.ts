@@ -5,10 +5,16 @@ import { convert } from "npm:html-to-text@9.0.5";
 
 const STATE_TABLE = "ticket_mail_sync_state";
 const BATCH_SIZE = 15;
+const IGNORED_SENDERS = new Set(["no-reply@accounts.google.com", "no-reply@google.com"]);
+const CORS = {
+  "Access-Control-Allow-Origin": "https://longi-service.github.io",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, apikey, x-client-info, content-type, x-inbound-sync-secret",
+};
 const ADDRESS = /^[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+$/;
 
 function response(status: number, body: Record<string, unknown>) {
-  return Response.json(body, { status });
+  return Response.json(body, { status, headers: CORS });
 }
 
 async function authorized(actual: string, expected: string) {
@@ -30,7 +36,9 @@ function messageIds(value?: string) {
 
 function inboundFields(mail: Email, actor: string, mailbox: string, uidValidity: string, uid: number) {
   const sender = mail.from && "address" in mail.from ? mail.from.address : "";
-  if (!sender || !ADDRESS.test(sender) || sender.toLowerCase() === mailbox) return null;
+  if (!sender || !ADDRESS.test(sender)) return null;
+  const normalized = sender.toLowerCase();
+  if (normalized === mailbox || IGNORED_SENDERS.has(normalized) || normalized.startsWith("mailer-daemon@")) return null;
 
   const senderName = mail.from?.name || "";
   const references = [
@@ -51,6 +59,7 @@ function inboundFields(mail: Email, actor: string, mailbox: string, uidValidity:
 }
 
 Deno.serve(async (request) => {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (request.method !== "POST") return response(405, { error: "POST required" });
 
   const secret = Deno.env.get("INBOUND_SYNC_SECRET") || "";
@@ -62,16 +71,26 @@ Deno.serve(async (request) => {
   const actor = Deno.env.get("INBOUND_ACTOR_ID") || "";
   const start = Deno.env.get("IMAP_IMPORT_FROM") || "";
   const since = new Date(start + "T00:00:00.000Z");
-  if (secret.length < 32) return response(503, { error: "Mailbox sync configuration is incomplete" });
-  if (!await authorized(request.headers.get("x-inbound-sync-secret") || "", secret)) {
-    return response(401, { error: "Unauthorized mailbox sync" });
+  if (!url || !serviceKey) return response(503, { error: "Mailbox sync configuration is incomplete" });
+  const database = createClient(url, serviceKey);
+  const supplied = request.headers.get("x-inbound-sync-secret");
+  if (supplied !== null) {
+    if (secret.length < 32) return response(503, { error: "Mailbox sync configuration is incomplete" });
+    if (!await authorized(supplied, secret)) return response(401, { error: "Unauthorized mailbox sync" });
+  } else {
+    const token = request.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+    if (!token) return response(401, { error: "Unauthorized mailbox sync" });
+    const auth = await database.auth.getUser(token);
+    if (auth.error || !auth.data.user) return response(401, { error: "Unauthorized mailbox sync" });
+    const admin = await database.from("profiles").select("id")
+      .eq("id", auth.data.user.id).eq("role", "admin").eq("is_active", true).maybeSingle();
+    if (admin.error || !admin.data) return response(403, { error: "Mailbox sync requires an active administrator" });
   }
-  if (!url || !serviceKey || !password || !ADDRESS.test(mailbox) || !/^[a-z0-9.-]+$/i.test(host) ||
+  if (!password || !ADDRESS.test(mailbox) || !/^[a-z0-9.-]+$/i.test(host) ||
       !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(actor) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(start) || !Number.isFinite(since.getTime()) || since.toISOString().slice(0, 10) !== start) {
     return response(503, { error: "Mailbox sync configuration is incomplete" });
   }
-  const database = createClient(url, serviceKey);
   const imap = new ImapFlow({
     host, port: 993, secure: true, disableAutoIdle: true,
     auth: { user: mailbox, pass: password }, logger: false,
