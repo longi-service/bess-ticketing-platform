@@ -3077,6 +3077,8 @@
       (externalTechnician ? '<p>' + esc(t('company.technician')) + ' · <strong>' +
         esc([externalTechnician.first_name, externalTechnician.last_name].filter(Boolean).join(' ')) + '</strong></p>' : '') +
       (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
+      (canTriageEmail ? '<button class="btn btn-primary btn-sm" id="link-inbox-email">' +
+        esc(t('ticketMail.linkToTicket')) + '</button> ' : '') +
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
         (canTriageEmail ? t('ui.smista.email') : t('ui.route.to.project')) + '</button> ' : '') +
       (canTakeCharge ? ('<button class="btn btn-primary btn-sm" id="take-charge">' + esc(t('ui.take.charge')) + '</button>') : '') +
@@ -3293,6 +3295,9 @@
         }, 1000);
       }
     }
+    if (canTriageEmail) document.getElementById('link-inbox-email').onclick = function () {
+      openInboxEmailTriage(ticket, 'merge');
+    };
     if (canRoute) document.getElementById('route-ticket').onclick = function () {
       if (canTriageEmail) openInboxEmailTriage(ticket);
       else openTicketRouting(ticket);
@@ -6913,9 +6918,9 @@
       selectOptions({ '': t('ui.select.category'), ci: 'C&I (AIO)', utility: t('ui.utility') }, '') + '</select></div>';
   }
 
-  function openInboxEmailTriage(ticket) {
-    var close = openModal(t('ui.smista.email.in.inbox'),
-      ('<div class="field"><label for="inbox-mail-action">' + esc(t('ui.azione')) + '</label><select id="inbox-mail-action">') +
+  function openInboxEmailTriage(ticket, initialAction) {
+    var close = openModal(t(initialAction === 'merge' ? 'ticketMail.linkToTicket' : 'ui.smista.email.in.inbox'),
+      ('<div class="field"' + (initialAction ? ' hidden' : '') + '><label for="inbox-mail-action">' + esc(t('ui.azione')) + '</label><select id="inbox-mail-action">') +
       ('<option value="">' + esc(t('ui.scegli.unazione')) + '</option>') +
       ('<option value="merge">' + esc(t('ui.collega.la.conversazione.a.un.ticket.esistente')) + '</option>') +
       ('<option value="subticket">' + esc(t('ui.crea.un.sottoticket.collegato')) + '</option>') +
@@ -6958,6 +6963,7 @@
       ++pending;
       targetWrap.hidden = !action.value || action.value === 'new';
       confirm.disabled = action.value !== 'new';
+      confirm.textContent = t(action.value === 'merge' ? 'ticketMail.linkConfirm' : 'ui.continua');
       document.getElementById('inbox-mail-hint').textContent = {
         merge: t('ui.la.conversazione.restera.separata.nel.ticket.scelto.lingresso.sara.rimosso.dalla.coda'),
         subticket: t('ui.lingresso.mantiene.il.proprio.numero.e.diventa.un.sottoticket.del.ticket.scelto'),
@@ -6987,6 +6993,10 @@
       } catch (e) { apiError(e); }
       finally { confirm.disabled = !target.value; action.disabled = false; targetWrap.disabled = false; }
     };
+    if (initialAction) {
+      action.value = initialAction;
+      action.onchange();
+    }
   }
 
   function openTicketRouting(ticket) {

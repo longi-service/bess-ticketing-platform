@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "ticketMail.linkToTicket": "Link to ticket",
+    "ticketMail.linkConfirm": "Link conversation",
     "ticket.delete": "Delete ticket",
     "ticket.deleteConfirm": "Permanently delete {number} and its conversation history?",
     "ticket.deleted": "Ticket deleted.",
@@ -502,6 +504,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "ticketMail.linkToTicket": "Collega a un ticket",
+    "ticketMail.linkConfirm": "Collega conversazione",
     "ticket.delete": "Elimina ticket",
     "ticket.deleteConfirm": "Eliminare definitivamente {number} e lo storico delle sue conversazioni?",
     "ticket.deleted": "Ticket eliminato.",
@@ -2061,6 +2065,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "ticketMail.linkToTicket": "Associer à un ticket",
+    "ticketMail.linkConfirm": "Associer la conversation",
     "ticket.delete": "Supprimer le ticket",
     "ticket.deleteConfirm": "Supprimer définitivement {number} et l’historique de ses conversations ?",
     "ticket.deleted": "Ticket supprimé.",
@@ -3619,6 +3625,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "ticketMail.linkToTicket": "Mit Ticket verknüpfen",
+    "ticketMail.linkConfirm": "Konversation verknüpfen",
     "ticket.delete": "Ticket löschen",
     "ticket.deleteConfirm": "{number} und den Gesprächsverlauf endgültig löschen?",
     "ticket.deleted": "Ticket gelöscht.",
@@ -5178,6 +5186,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "ticketMail.linkToTicket": "Vincular a un ticket",
+    "ticketMail.linkConfirm": "Vincular conversación",
     "ticket.delete": "Eliminar ticket",
     "ticket.deleteConfirm": "¿Eliminar definitivamente {number} y el historial de sus conversaciones?",
     "ticket.deleted": "Ticket eliminado.",
@@ -6737,6 +6747,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "ticketMail.linkToTicket": "Associar a um ticket",
+    "ticketMail.linkConfirm": "Associar conversa",
     "ticket.delete": "Eliminar ticket",
     "ticket.deleteConfirm": "Eliminar definitivamente {number} e o histórico das conversas?",
     "ticket.deleted": "Ticket eliminado.",
@@ -8296,6 +8308,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "ticketMail.linkToTicket": "关联到工单",
+    "ticketMail.linkConfirm": "关联会话",
     "ticket.delete": "删除工单",
     "ticket.deleteConfirm": "永久删除 {number} 及其会话记录？",
     "ticket.deleted": "工单已删除。",
