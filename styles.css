@@ -116,7 +116,7 @@ a:hover { color: var(--blue-dark); }
 .side-nav::-webkit-scrollbar { width: 6px; }
 .side-nav::-webkit-scrollbar-thumb { background: rgba(255,255,255,.14); border-radius: 3px; }
 .side-nav::-webkit-scrollbar-track { background: transparent; }
-.nav-group-title { padding: 14px 10px 6px; }
+.nav-group-title { padding: 10px 10px 4px; }
 /* v4: one unified micro-label pattern for every section/group header —
    11px, uppercase, letterspaced. Section-title, nav-group-title and the
    ticket-detail card headers all share it. */
@@ -127,7 +127,7 @@ a:hover { color: var(--blue-dark); }
 .side-nav .nav-group-title { color: rgba(139, 149, 168, 0.55); }
 .section-title, .t-detail .card > h2 { margin: 0 0 10px; }
 .side-nav a {
-  display: block; padding: 9px 12px; border-radius: 7px;
+  display: block; padding: 7px 12px; border-radius: 7px;
   color: var(--sb-text); font-size: 13.5px; font-weight: 500; position: relative;
   margin-bottom: 2px; transition: background 0.15s ease, color 0.15s ease;
 }

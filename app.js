@@ -1179,7 +1179,7 @@
     var ms = h.match(/^#\/site\/([0-9a-f-]{36})$/i);
     if (ms) return { name: 'site', id: ms[1] };
     var name = h.replace(/^#\//, '').split('?')[0];
-    if (['login', 'dashboard', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings', 'repository'].indexOf(name) === -1) name = 'dashboard';
+    if (['login', 'dashboard', 'inbox', 'tickets', 'tasks', 'new', 'parts', 'warehouses', 'planning', 'calendar', 'users', 'sites', 'contracts', 'sla-alerts', 'contacts', 'workflow', 'fields', 'groups', 'email', 'settings', 'repository'].indexOf(name) === -1) name = 'dashboard';
     return { name: name };
   }
 
@@ -1329,6 +1329,7 @@
     view.innerHTML = '<div class="empty">' + esc(t('common.loading')) + '</div>';
     try {
       if (route.name === 'dashboard') await viewDashboard(view);
+      else if (route.name === 'inbox') { if (guard('site.view')) await viewInbox(view, state.sites.find(function (site) { return site.is_inbox; })); }
       else if (route.name === 'tickets') await viewTicketList(view);
       else if (route.name === 'detail') await viewTicketDetail(view, route.id, options && options.background ? null : route.target, options && options.background ? null : route.item);
       else if (route.name === 'tasks') await viewMyTasks(view);
@@ -1369,18 +1370,18 @@
   }
 
   /* ------------------------------- shell -------------------------------- */
-  /* v3: light sidebar (230px) replaces the top nav bar. Layout-only change:
-     same 8 links, same order, same permission gating, same i18n labels. */
   function renderShell(active) {
     var p = state.profile;
     var groups = [
       { title: t('nav.group.overview'), links: [
-        { id: 'dashboard', href: '#/dashboard', label: t('nav.dashboard'), perm: null }
+        { id: 'dashboard', href: '#/dashboard', label: t('nav.dashboard'), perm: null },
+        ...(state.v15 && state.sites.some(function (site) { return site.is_inbox; })
+          ? [{ id: 'inbox', href: '#/inbox', label: 'Inbox', perm: 'site.view' }] : [])
       ] },
       { title: t('nav.group.work'), links: [
+        { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
         ...(state.v29 && p.role !== 'customer' ? [{ id: 'tasks', href: '#/tasks', label: t('task.mine') }] : []),
-        { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
         ...(state.v19 ? [{ id: 'warehouses', href: '#/warehouses', label: t('ui.warehouses'), perm: 'part.view' }] : []),
         { id: 'planning',  href: '#/planning',  label: t('nav.planning'),  perm: 'plan.view' },
@@ -2371,6 +2372,51 @@
   }
   function storeSavedViews(arr) {
     try { localStorage.setItem(VIEWS_KEY, JSON.stringify(arr)); } catch (e) {}
+  }
+
+  async function viewInbox(view, site, requestedPage) {
+    var heading = '<div class="page-head"><h1>Inbox</h1></div>';
+    if (!site || !state.v15) {
+      view.innerHTML = heading + '<div class="empty">' + esc(t('list.noResults')) + '</div>';
+      return;
+    }
+    function inboxTickets(columns, options) {
+      return baseTicketQuery(columns, options).eq('site_id', site.id).eq('status', 'open');
+    }
+    var count = await inboxTickets('id', { count: 'exact', head: true });
+    if (count.error) throw count.error;
+    var page = L.paginate(count.count, requestedPage, LIST_PAGE_SIZE);
+    var result = count.count ? await inboxTickets().order('updated_at', { ascending: false }).order('id')
+      .range(page.offset, page.offset + LIST_PAGE_SIZE - 1) : { data: [] };
+    if (result.error) throw result.error;
+    var tickets = result.data || [];
+    var updates = await communicationUpdates(tickets.map(function (row) { return row.id; }));
+    var updatesById = new Map(updates.map(function (update) { return [update.ticket_id, update]; }));
+    tickets.forEach(function (row) { row.communication = updatesById.get(row.id); });
+    await resolveNames(collectIds(tickets));
+    if (!view.isConnected) return;
+    var pager = page.pages > 1 ? '<div class="form-actions">' +
+      '<button class="btn btn-sm" data-inbox-page="' + (page.page - 1) + '"' +
+      (page.hasPrev ? '' : ' disabled') + '>' + esc(t('list.pagePrev')) + '</button>' +
+      '<span class="muted">' + esc(t('list.pageOf', { p: page.page + 1, n: page.pages })) + '</span>' +
+      '<button class="btn btn-sm" data-inbox-page="' + (page.page + 1) + '"' +
+      (page.hasNext ? '' : ' disabled') + '>' + esc(t('list.pageNext')) + '</button></div>' : '';
+    view.classList.add('ticket-list-page');
+    view.innerHTML = heading + '<div class="card">' + ticketTable(tickets, null, true) + pager + '</div>';
+    bindTableNav(view);
+    view.querySelectorAll('[data-inbox-page]').forEach(function (button) {
+      button.onclick = async function () {
+        view.querySelectorAll('[data-inbox-page]').forEach(function (control) { control.disabled = true; });
+        try { await viewInbox(view, site, Number(button.dataset.inboxPage)); }
+        catch (error) {
+          apiError(error);
+          view.querySelectorAll('[data-inbox-page]').forEach(function (control) {
+            var nextPage = Number(control.dataset.inboxPage);
+            control.disabled = nextPage < 0 || nextPage >= page.pages;
+          });
+        }
+      };
+    });
   }
 
   async function viewTicketList(view) {
@@ -12803,12 +12849,7 @@
     var canSite = L.can('site.manage', state.profile.role);
     var canPartManage = L.can('part.manage', state.profile.role);
     if (state.v15 && site.is_inbox) {
-      view.innerHTML = '<div class="page-head"><h1>INBOX</h1></div><div class="card">' +
-        ('<p>' + esc(t('ui.incoming.tickets')) + '</p><button class="btn btn-primary" id="inbox-tickets">' + esc(t('ui.open.queue')) + '</button></div>');
-      document.getElementById('inbox-tickets').onclick = function () {
-        state.listFilters = Object.assign(blankFilters(), { site: site.id, status: 'open' });
-        nav('#/tickets');
-      };
+      await viewInbox(view, site);
       return;
     }
     var parent = site.parent_site_id && state.sites.find(function (s) { return s.id === site.parent_site_id; });
