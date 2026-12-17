@@ -3061,6 +3061,8 @@
       ' <button class="btn btn-sm" id="print-report-btn" style="margin-bottom:12px">' +
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
+      (role === 'admin' ? ' <button class="btn btn-sm btn-danger" id="delete-ticket-btn" style="margin-bottom:12px">' +
+        esc(t('ticket.delete')) + '</button>' : '') +
       '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
         (ticket.status === 'open' ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
@@ -3304,6 +3306,8 @@
       } catch (error) { apiError(error); this.disabled = false; }
     };
     document.getElementById('back-btn').onclick = function () { nav('#/tickets'); };
+    var deleteButton = view.querySelector('#delete-ticket-btn');
+    if (deleteButton) deleteButton.onclick = function () { openTicketDelete(ticket); };
     /* v3 F9: print report (staff only). */
     var prBtn = document.getElementById('print-report-btn');
     if (prBtn) prBtn.onclick = function () { printServiceReport(ticket, comments, photos, events); };
@@ -4724,6 +4728,35 @@
       } catch (e) { apiError(e); this.disabled = false; }
     };
   }
+  function openTicketDelete(ticket) {
+    var close = openModal(t('ticket.delete'),
+      '<p>' + esc(t('ticket.deleteConfirm', { number: L.formatTicketNo(ticket.ticket_no) })) + '</p>' +
+        '<p><strong>' + esc(ticket.title) + '</strong></p><div id="ticket-delete-error" class="inline-err" role="alert" hidden></div>',
+      '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
+      '<button class="btn btn-danger" id="m-delete-ticket">' + esc(t('ticket.delete')) + '</button>');
+    document.getElementById('m-cancel').onclick = close;
+    document.getElementById('m-delete-ticket').onclick = async function () {
+      var button = this;
+      var errorBox = document.getElementById('ticket-delete-error');
+      button.disabled = true;
+      errorBox.hidden = true;
+      try {
+        var result = await sb.rpc('delete_ticket', { p_ticket: ticket.id });
+        if (result.error) {
+          if (result.error.code === 'PGRST202') throw new Error(t('common.migrationRequired', { v: 'v48' }));
+          throw result.error;
+        }
+        close();
+        toast(t(result.data ? 'ticket.deleted' : 'detail.notFoundOrNoAccess'), result.data ? 'ok' : 'warn');
+        nav('#/tickets');
+      } catch (error) {
+        errorBox.textContent = translateRpcError(error.message || t('common.error'));
+        errorBox.hidden = false;
+        button.disabled = false;
+      }
+    };
+  }
+
   function openTicketEditModal(ticket, done) {
     var body =
       '<div class="field"><label>' + esc(t('new.field.title')) + '<span class="req">*</span></label>' +

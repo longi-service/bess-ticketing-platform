@@ -3,6 +3,9 @@
   'use strict';
   var catalogs = {
   "en": {
+    "ticket.delete": "Delete ticket",
+    "ticket.deleteConfirm": "Permanently delete {number} and its conversation history?",
+    "ticket.deleted": "Ticket deleted.",
     "email.syncInbox": "Sync inbox",
     "email.syncResult": "Processed {processed} · Skipped {skipped} · Pending {pending}",
     "new.numberOnSave": "Number assigned on save",
@@ -499,6 +502,9 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "ticket.delete": "Elimina ticket",
+    "ticket.deleteConfirm": "Eliminare definitivamente {number} e lo storico delle sue conversazioni?",
+    "ticket.deleted": "Ticket eliminato.",
     "email.syncInbox": "Sincronizza posta in arrivo",
     "email.syncResult": "Elaborate {processed} · Ignorate {skipped} · In coda {pending}",
     "new.numberOnSave": "Numero assegnato al salvataggio",
@@ -2055,6 +2061,9 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "ticket.delete": "Supprimer le ticket",
+    "ticket.deleteConfirm": "Supprimer définitivement {number} et l’historique de ses conversations ?",
+    "ticket.deleted": "Ticket supprimé.",
     "email.syncInbox": "Synchroniser la boîte de réception",
     "email.syncResult": "Traités {processed} · Ignorés {skipped} · En attente {pending}",
     "new.numberOnSave": "Numéro attribué à l’enregistrement",
@@ -3610,6 +3619,9 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "ticket.delete": "Ticket löschen",
+    "ticket.deleteConfirm": "{number} und den Gesprächsverlauf endgültig löschen?",
+    "ticket.deleted": "Ticket gelöscht.",
     "email.syncInbox": "Posteingang synchronisieren",
     "email.syncResult": "Verarbeitet {processed} · Übersprungen {skipped} · Ausstehend {pending}",
     "new.numberOnSave": "Nummer wird beim Speichern vergeben",
@@ -5166,6 +5178,9 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "ticket.delete": "Eliminar ticket",
+    "ticket.deleteConfirm": "¿Eliminar definitivamente {number} y el historial de sus conversaciones?",
+    "ticket.deleted": "Ticket eliminado.",
     "email.syncInbox": "Sincronizar bandeja de entrada",
     "email.syncResult": "Procesados {processed} · Omitidos {skipped} · Pendientes {pending}",
     "new.numberOnSave": "Número asignado al guardar",
@@ -6722,6 +6737,9 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "ticket.delete": "Eliminar ticket",
+    "ticket.deleteConfirm": "Eliminar definitivamente {number} e o histórico das conversas?",
+    "ticket.deleted": "Ticket eliminado.",
     "email.syncInbox": "Sincronizar caixa de entrada",
     "email.syncResult": "Processadas {processed} · Ignoradas {skipped} · Pendentes {pending}",
     "new.numberOnSave": "Número atribuído ao guardar",
@@ -8278,6 +8296,9 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "ticket.delete": "删除工单",
+    "ticket.deleteConfirm": "永久删除 {number} 及其会话记录？",
+    "ticket.deleted": "工单已删除。",
     "email.syncInbox": "同步收件箱",
     "email.syncResult": "已处理 {processed} · 已跳过 {skipped} · 待处理 {pending}",
     "new.numberOnSave": "保存时分配编号",
