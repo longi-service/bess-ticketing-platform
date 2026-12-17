@@ -985,8 +985,8 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   margin-block: 4px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: #e4edff;
-  color: #173c77;
+  background: #ffe16b;
+  color: #422800;
   font-size: .79rem;
   font-weight: 600;
 }
@@ -994,12 +994,19 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   font-weight: 650;
 }
 .ticket-needs-update td:first-child {
-  box-shadow: inset 3px 0 #306cd2;
+  box-shadow: inset 3px 0 #a96800;
 }
 .ticket-chat-message {
   border-top: 1px solid var(--border);
   padding-block: 12px;
   overflow-wrap: anywhere;
+}
+.ticket-chat-message.communication-unread,
+.ticket-mail-message.communication-unread > summary,
+.ticket-mail-thread.communication-unread > summary {
+  border-inline-start: 4px solid #a96800;
+  background: #fff0a6;
+  padding-inline-start: 10px;
 }
 .ticket-chat-message small, .communication-time, .email-quote {
   color: var(--text-muted);
@@ -1064,7 +1071,7 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   }
   .ticket-table-compact .tbl tbody tr:nth-child(even) { background: #fbfcfe; }
   .ticket-table-compact .tbl tbody tr.unassigned-open { background: #fff7ed; }
-  .ticket-table-compact .tbl tbody tr.ticket-needs-update { box-shadow: inset 3px 0 #306cd2; }
+  .ticket-table-compact .tbl tbody tr.ticket-needs-update { box-shadow: inset 3px 0 #a96800; }
   .ticket-table-compact .tbl tbody tr:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
   .ticket-table-compact .tbl tbody tr td {
     min-width: 0;
@@ -1125,20 +1132,20 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
   font-weight: 550;
   white-space: nowrap;
 }
-.mail-read-state.is-unread { background: #dceaff; color: #163d79; font-weight: 600; }
+.mail-read-state.is-unread { background: #ffe16b; color: #422800; font-weight: 600; }
 .mail-read-state.is-unread::before {
   content: "";
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #235db6;
+  background: #895500;
 }
 .ticket-mail-message.communication-unread > .mail-reader-row {
-  border-inline-start: 3px solid #3772cc;
-  background: #eef5ff;
+  border-inline-start: 4px solid #a96800;
+  background: #fff0a6;
 }
 .ticket-mail-message.communication-unread > .mail-reader-row:hover,
-.ticket-mail-message.communication-unread > .mail-reader-row:focus-visible { background: #e2eeff; }
+.ticket-mail-message.communication-unread > .mail-reader-row:focus-visible { background: #ffe16b; }
 .reader-history-card .mail-read-state { margin-block-start: 4px; }
 .mail-reader-selected { padding-block-end: 12px; }
 .mail-reader-history, .ticket-overview-section {
