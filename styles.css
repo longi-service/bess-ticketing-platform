@@ -1452,3 +1452,7 @@ table.tbl tbody tr.clickable:hover td { background: #eef4fd; }
 .nt-event-timing p { margin: 4px 0; }
 #nt-title-preview { display: block; }
 @media (max-width: 540px) { .nt-route-row { grid-template-columns: minmax(0, 1fr); } }
+
+#master-workflow fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+#master-workflow .inline-err { margin-block: 10px; }
+#master-next { width: auto; max-width: 100%; }

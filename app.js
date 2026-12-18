@@ -765,6 +765,7 @@
    * logic.js; falls back to the legacy fixed flow when nothing is loaded.
    */
   function ticketTransitions(ticket, role, ctx) {
+    if (ticket.workflow_key === 'master') return [];
     var config = trackerWorkflowConfig(ticket);
     var map = config && Array.isArray(config.transition_edges)
       ? L.buildTransitions(config.transition_edges) : wfTransitions(ticket && ticket.workflow_key);
@@ -804,6 +805,7 @@
   }
 
   function ticketStatusName(status, workflow) {
+    if (workflow === 'master' && status === 'open') return 'New';
     var label = t('status.' + status);
     if (label !== 'status.' + status) return label;
     var definition = (state.wfStates || []).find(function (item) {
@@ -1363,7 +1365,7 @@
       else if (route.name === 'tickets') await viewTicketList(view);
       else if (route.name === 'detail') await viewTicketDetail(view, route.id, options && options.background ? null : route.target, options && options.background ? null : route.item);
       else if (route.name === 'tasks') await viewMyTasks(view);
-      else if (route.name === 'new') viewNewTicket(view);
+      else if (route.name === 'new') await viewNewTicket(view);
       else if (route.name === 'warehouses') { if (guard('part.view')) await viewWarehouses(view); }
       else if (route.name === 'parts') {
         /* v3 I3: explicit empty state instead of the generic guard denial. */
@@ -1545,6 +1547,8 @@
     return it;
   }
   function trackerName(key) {
+    if (MASTER_TRACKERS[key]) return MASTER_TRACKERS[key];
+    if (key === 'quotation_request') return 'Quotation request';
     var tr = trackerByKey(key);
     return tr ? dictName(tr, 'tracker.' + key) : key;
   }
@@ -3043,6 +3047,275 @@
     return true;
   }
 
+  var MASTER_TRACKERS = {
+    technical_support: 'Technical support',
+    onsite_request: 'On-site intervention request',
+    spare_parts_request: 'Spare parts request',
+    rma_request: 'RMA'
+  };
+  var MASTER_SUBTICKETS = { spares: 'Spare parts', onsite: 'On-site intervention', rma: 'RMA' };
+  var MASTER_ENUMS = {
+    payment_status: { ok: 'OK', anomaly: 'Anomaly' },
+    approval: { approved: 'Approved', rejected: 'Rejected' },
+    operating_condition: { operating: 'Operating', limited: 'Operating with limitations', stopped: 'Completely stopped' },
+    active_alarm: { yes: 'Yes', no: 'No' },
+    support_level: { l1: 'L1', l2: 'L2', l3: 'L3 HQ' },
+    solved: { yes: 'Yes', no: 'No' },
+    fault_attribution: { longi: 'LONGi fault · In warranty', external: 'External cause · Out of warranty' }
+  };
+
+  function masterEnabled() {
+    return state.wfStates.some(function (item) { return item.workflow_key === 'master'; });
+  }
+
+  function masterTrackerOptions(plant) {
+    return plant && plant.quotation_project ? { quotation_request: 'Quotation request' } :
+      Object.assign({ '': 'Select tracker' }, MASTER_TRACKERS);
+  }
+
+  function masterField(label, name, control) {
+    return '<div class="field"><label for="' + name + '">' + esc(label) + '</label>' + control + '</div>';
+  }
+
+  function masterSelect(name, options, value, multiple) {
+    return '<select id="' + name + '"' + (multiple ? ' multiple' : '') + '>' +
+      (multiple ? Object.entries(options).map(function (item) {
+        return '<option value="' + esc(item[0]) + '"' + ((value || []).includes(item[0]) ? ' selected' : '') +
+          '>' + esc(item[1]) + '</option>';
+      }).join('') : selectOptions(Object.assign({ '': 'Select' }, options), value)) + '</select>';
+  }
+
+  function masterCustomerField(prefix, value) {
+    var name = prefix + '-customer';
+    var company = state.customers.find(function (item) { return item.id === value; });
+    var options = state.customers.map(function (item) { return '<option value="' + esc(item.company_name) + '"></option>'; }).join('');
+    return masterField('Customer', name, '<input id="' + name + '" list="' + prefix + '-companies" value="' +
+      esc(company ? company.company_name : '') + '"><datalist id="' + prefix + '-companies">' + options + '</datalist>');
+  }
+
+  function masterCustomerId(input, plant) {
+    if (plant && !plant.is_inbox) return plant.customer_id || null;
+    if (!input || !input.value.trim()) return null;
+    var matches = state.customers.filter(function (item) {
+      return item.company_name.trim().toLowerCase() === input.value.trim().toLowerCase();
+    });
+    if (matches.length !== 1) throw new Error('Select a customer from the company directory.');
+    return matches[0].id;
+  }
+
+  function masterProductFields(prefix) {
+    return masterField('Product category', prefix + '-product-category', masterSelect(prefix + '-product-category', {})) +
+      masterField('Product code', prefix + '-product', masterSelect(prefix + '-product', {}));
+  }
+
+  function bindMasterProducts(prefix, products, selected, segment, initialCategory) {
+    var category = document.getElementById(prefix + '-product-category');
+    var code = document.getElementById(prefix + '-product');
+    function refresh() {
+      var available = products.filter(function (item) { return !segment() || item.segment === segment(); });
+      var current = available.find(function (item) { return item.id === selected; });
+      var categoryOptions = Object.fromEntries(available.map(function (item) { return [item.category, item.category]; }));
+      category.innerHTML = selectOptions(Object.assign({ '': 'Select' }, categoryOptions), current ? current.category : category.value || initialCategory);
+      function codes() {
+        code.innerHTML = selectOptions(Object.assign({ '': 'Select' }, Object.fromEntries(available
+          .filter(function (item) { return item.category === category.value; })
+          .map(function (item) { return [item.id, segment() ? item.code : item.code + ' · ' + item.segment]; }))), selected);
+        selected = code.value;
+      }
+      category.onchange = function () { selected = ''; codes(); };
+      code.onchange = function () { selected = code.value; };
+      codes();
+    }
+    refresh();
+    return refresh;
+  }
+
+  async function renderMasterWorkflow(ticket, plant) {
+    var box = document.getElementById('master-workflow');
+    if (!box) return;
+    var editable = state.profile.role !== 'customer';
+    var values = ticket.custom_values || {};
+    var results = await Promise.all([
+      sb.from('master_field_rules').select('*').eq('state', ticket.status),
+      sb.rpc('master_can_manage', { p_id: ticket.id }),
+      sb.from('master_products').select('*').order('code'),
+      sb.from('master_field_options').select('*').order('value'),
+      sb.from('master_alarms').select('*').order('code')
+    ]);
+    if (!box.isConnected) return;
+    var failure = results.find(function (result) { return result.error; });
+    if (failure) { box.textContent = failure.error.message; return; }
+    editable = editable && results[1].data;
+    var rules = results[0].data;
+    var products = results[2].data;
+    var options = results[3].data;
+    var product = products.find(function (item) { return item.id === ticket.product_id; });
+    var lookup = Object.fromEntries(rules.map(function (item) { return [item.field, item]; }));
+    var phaseFields = {
+      open: ['tracker','site_id','customer_id','customer_contacts','description','product_id'],
+      verification: ['tracker','site_id','product_id','serial_number','sale_date','warranty_years','sales_contract_no'],
+      payment_check: plant?.support_type === 'ltsa' ? ['payment_status'] : ['payment_status','sales_referent'],
+      manager_approval: ['approval','approval_note'],
+      troubleshooting: ['operating_condition','active_alarm','alarm_code','support_level'],
+      resolution: ['tests_performed','troubleshooting_notes','solution'],
+      solution_check: ['solved'],
+      warranty_statement: ['fault_attribution']
+    };
+    var people = [];
+    if (ticket.status === 'payment_check') {
+      var profiles = await sb.from('profiles').select('id,display_name,email').eq('is_active', true).neq('role', 'customer').order('display_name');
+      if (!box.isConnected) return;
+      if (profiles.error) { box.textContent = profiles.error.message; return; }
+      people = profiles.data;
+    }
+    function field(key) {
+      var rule = lookup[key];
+      var name = 'master-' + key;
+      var value = values[key];
+      if (key === 'tracker') return masterField(rule.label, name, masterSelect(name, masterTrackerOptions(plant), ticket.tracker));
+      if (key === 'site_id') return masterField(rule.label, name, masterSelect(name, Object.fromEntries(state.sites
+        .filter(function (site) { return !site.is_inbox; }).map(function (site) { return [site.id, site.name]; })), ticket.site_id));
+      if (key === 'customer_id') return masterCustomerField('master', ticket.customer_id);
+      if (key === 'product_id') return masterProductFields('master');
+      if (key === 'payment_status' && plant && plant.support_type === 'ltsa') {
+        return '<p>Payment status · ' + esc(MASTER_ENUMS.payment_status[plant.payment_status] || 'Not recorded in project settings') + '</p>';
+      }
+      var choices = MASTER_ENUMS[key];
+      if (key === 'sales_referent') choices = Object.fromEntries(people.map(function (person) { return [person.id, person.display_name || person.email]; }));
+      if (key === 'alarm_code') choices = Object.fromEntries(results[4].data.filter(function (alarm) {
+        return product && alarm.family === product.family;
+      }).map(function (alarm) { return [alarm.code, alarm.code + (alarm.description ? ' · ' + alarm.description : '')]; }));
+      if (key === 'solution' || key === 'tests_performed') choices = Object.fromEntries(options.filter(function (item) {
+        return item.field === key;
+      }).map(function (item) { return [item.value, item.value]; }));
+      if (choices) return masterField(rule.label, name, masterSelect(name, choices, value, key === 'tests_performed'));
+      if (key === 'description' || key === 'serial_number') value = ticket[key];
+      if (key === 'warranty_years') value = value ?? 5;
+      var control = ['description','troubleshooting_notes','approval_note'].includes(key)
+        ? '<textarea id="' + name + '">' + esc(value || '') + '</textarea>'
+        : '<input id="' + name + '" type="' + (key === 'sale_date' ? 'date' : key === 'warranty_years' ? 'number' : 'text') +
+          '"' + (key === 'warranty_years' ? ' min="0" max="100"' : '') + ' value="' + esc(value ?? '') + '">';
+      return masterField(rule.label, name, control);
+    }
+
+    var edges = (state.wfTrans.master || {})[ticket.status] || [];
+    if (ticket.status === 'closed') edges = state.profile.role === 'admin'
+      ? wfStateList('master').filter(function (item) { return item.key !== 'closed'; }).map(function (item) { return item.key; }) : [];
+    if (!editable || ticket.tracker === 'quotation_request' || (plant && plant.is_inbox)) edges = [];
+    var canEditFields = editable && ticket.status !== 'closed' &&
+      (ticket.status !== 'manager_approval' || state.profile.aftersales_manager);
+    var fields = ticket.tracker === 'quotation_request' ? [] : phaseFields[ticket.status] || [];
+    var metadata = plant && !plant.is_inbox
+      ? [state.customers.find(function (company) { return company.id === plant.customer_id; })?.company_name,
+          zonePath(state.zones.find(function (zone) { return zone.id === plant.zone_id; })), plant.segment === 'ci' ? 'C&I all-in-one' : plant.segment === 'utility' ? 'Utility' : '',
+          ({ltsa:'LTSA',std_sla:'SLA'})[plant.support_type] || 'No contract',
+          ({ standard: 'Standard support', sla: 'SLA coverage' })[ticket.support_coverage]].filter(Boolean).join(' · ') : '';
+    box.innerHTML = '<h2>Master workflow · ' + esc(ticketStatusName(ticket.status, 'master')) + '</h2>' +
+      (metadata ? '<p class="muted">' + esc(metadata) + '</p>' : '') +
+      (ticket.tracker === 'quotation_request' ? '<p>Quotation workflow pending configuration.</p>' : '') +
+      (plant && plant.is_inbox ? '<p>Route the email to a project before starting verification.</p>' : '') +
+      '<form><fieldset class="nt-grid"' + (canEditFields ? '' : ' disabled') + '>' +
+      fields.map(field).join('') + '</fieldset><div class="inline-err" role="alert" hidden></div>' +
+      '<div class="form-actions">' +
+      (canEditFields && fields.length ? '<button class="btn" type="submit">' +
+        (ticket.status === 'payment_check' ? 'Verify payment status' : 'Save fields') + '</button>' : '') +
+      (edges.length ? masterSelect('master-next', Object.fromEntries(edges.map(function (key) {
+        return [key, ticketStatusName(key, 'master')];
+      }))) + '<button class="btn btn-primary" type="submit" value="transition">Change status</button>' : '') +
+      (ticket.status === 'open' && editable ? '<button type="button" class="btn" id="master-request-info">Request information</button>' : '') +
+      (ticket.status === 'rejected' && editable ? '<button type="button" class="btn" id="master-rejection-email">Prepare rejection email</button>' : '') +
+      '</div></form>';
+    var siteInput = box.querySelector('#master-site_id');
+    var trackerInput = box.querySelector('#master-tracker');
+    function selectedPlant() {
+      return siteInput ? state.sites.find(function (item) { return item.id === siteInput.value; }) : plant;
+    }
+    var updateProducts = fields.includes('product_id') ? bindMasterProducts('master', products, ticket.product_id, function () {
+      return selectedPlant()?.segment || '';
+    }, values.product_category) : function () {};
+    function updatePlant() {
+      var current = selectedPlant();
+      var customer = box.querySelector('#master-customer');
+      if (customer) {
+        customer.readOnly = Boolean(current && !current.is_inbox);
+        if (customer.readOnly) customer.value = state.customers.find(function (item) { return item.id === current.customer_id; })?.company_name || '';
+      }
+      if (trackerInput) trackerInput.innerHTML = selectOptions(masterTrackerOptions(current), trackerInput.value);
+      updateProducts();
+    }
+    if (siteInput) siteInput.onchange = updatePlant;
+    updatePlant();
+    var alarmActive = box.querySelector('#master-active_alarm');
+    if (alarmActive) {
+      alarmActive.onchange = function () { box.querySelector('#master-alarm_code').closest('.field').hidden = alarmActive.value !== 'yes'; };
+      alarmActive.onchange();
+    }
+    var approval = box.querySelector('#master-approval');
+    if (approval) {
+      approval.onchange = function () { box.querySelector('#master-approval_note').closest('.field').hidden = approval.value !== 'approved'; };
+      approval.onchange();
+    }
+    var requestInfo = box.querySelector('#master-request-info');
+    if (requestInfo) requestInfo.onclick = function () {
+      openTicketMailComposer(ticket, null, null, null, [], null, [],
+        'Could you please share the missing information so we can review your service request?').catch(apiError);
+    };
+    var rejection = box.querySelector('#master-rejection-email');
+    if (rejection) rejection.onclick = function () {
+      sb.from('email_templates').select('body_html').eq('key', 'master_admin_rejection')
+        .eq('lang', 'en').eq('is_active', true).maybeSingle().then(function (result) {
+          if (result.error) throw result.error;
+          if (!box.isConnected) return;
+          var template = new DOMParser().parseFromString(result.data?.body_html ||
+            'At this time, we are unable to proceed with your service request for administrative reasons.', 'text/html');
+          return openTicketMailComposer(ticket, null, null, null, [], null, [], template.body.textContent);
+        }).catch(apiError);
+    };
+    box.querySelector('form').onsubmit = async function (event) {
+      event.preventDefault();
+      var submission = event.submitter;
+      var errorBox = box.querySelector('[role="alert"]');
+      errorBox.hidden = true;
+      if (submission) submission.disabled = true;
+      try {
+        var next = submission && submission.value === 'transition' ? box.querySelector('#master-next').value : '';
+        if (submission && submission.value === 'transition' && !next) throw new Error('Select a destination state.');
+        var patch = {};
+        var custom = Object.assign({}, values);
+        if (canEditFields) {
+          fields.forEach(function (key) {
+            var input = box.querySelector('#master-' + key);
+            if (key === 'customer_id') patch.customer_id = masterCustomerId(box.querySelector('#master-customer'), selectedPlant());
+            else if (key === 'product_id') {
+              patch.product_id = box.querySelector('#master-product').value || null;
+              custom.product_category = box.querySelector('#master-product-category').value;
+              if (patch.product_id !== ticket.product_id) delete custom.alarm_code;
+            } else if (input && ['site_id','tracker','description','serial_number'].includes(key)) {
+              patch[key] = input.value || (['tracker','description','serial_number'].includes(key) ? '' : null);
+            } else if (input) {
+              var value = input.multiple ? Array.from(input.selectedOptions, function (option) { return option.value; }) : input.value.trim();
+              if (value.length) custom[key] = value;
+              else delete custom[key];
+            }
+          });
+          if (custom.active_alarm === 'no') delete custom.alarm_code;
+          if (custom.approval === 'rejected') delete custom.approval_note;
+          patch.custom_values = custom;
+        }
+        if (next) patch.status = next;
+        var result = ticket.status === 'manager_approval' && state.profile.aftersales_manager
+          ? await sb.rpc('save_master_approval', { p_ticket: ticket.id, p_approval: custom.approval || null,
+            p_note: custom.approval_note || null, p_next: next || null })
+          : await sb.from('tickets').update(patch).eq('id', ticket.id).eq('status', ticket.status).select('id').single();
+        if (result.error) throw result.error;
+        await render();
+      } catch (error) {
+        errorBox.textContent = error.message || t('common.error');
+        errorBox.hidden = false;
+      } finally { if (submission) submission.disabled = false; }
+    };
+  }
+
   async function viewTicketDetail(view, id, target, item) {
     var tr = await sb.from('tickets').select('*').eq('id', id).single();
     if (tr.error || !tr.data) {
@@ -3100,7 +3373,7 @@
     var ctx = L.transitionCtx(ticket, p);
     var transitions = ticketTransitions(ticket, role, ctx);
     var inboxTicket = state.v15 && state.sites.some(function (site) { return site.id === ticket.site_id && site.is_inbox; });
-    var canAssign = !inboxTicket && L.can('ticket.assign', role);
+    var canAssign = !inboxTicket && (ticket.workflow_key !== 'master' || ticket.status !== 'closed') && L.can('ticket.assign', role);
     if (inboxTicket) transitions = [];
     var canFieldReport = L.can('ticket.fieldreport', role) && ((role !== 'engineer' && role !== 'tech_manager') || ctx.isAssignee);
     var canEditCore = !inboxTicket && (L.can('ticket.edit.core', role) ||
@@ -3177,6 +3450,7 @@
         esc(t('ticketReader.timeline')) + '</button>' : '') +
       '<div class="t-detail">' +
       '<div>' + // left column: work area
+        (ticket.workflow_key === 'master' && !isCustomer ? '<section class="card" id="master-workflow"></section>' : '') +
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
           (!isCustomer && ticket.first_notified_at ? '<p>' + esc(t('new.notificationTime')) + ' · ' +
             esc(fmtDate(ticket.first_notified_at)) + '</p>' : '') +
@@ -3242,7 +3516,7 @@
               esc(t('ticket.uploadReport')) + '</button></div></div>'
           : '') +
         /* v7.14: custom fields bound to this ticket's tracker. */
-        (state.v7
+        (state.v7 && ticket.workflow_key !== 'master'
           ? '<div class="card"><h2>' + esc(t('cf.title')) + '</h2>' +
           '<div id="cf-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
           (canEditCore ? '<div style="margin-top:10px"><button class="btn btn-sm" id="cf-edit-btn">' +
@@ -3336,7 +3610,8 @@
           ? '<div class="card"><h2>' + esc(t('ticket.subTickets')) + '</h2>' +
             '<div id="sub-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
             '<div style="margin-top:10px;display:flex;gap:8px">' +
-              '<button class="btn btn-sm" id="new-sub-btn">+ ' + esc(t('ticket.newSub')) + '</button>' +
+              (ticket.workflow_key !== 'master' || ticket.status === 'resolution'
+                ? '<button class="btn btn-sm" id="new-sub-btn">+ ' + esc(t('ticket.newSub')) + '</button>' : '') +
             '</div></div>'
           : '') +
         /* v8: related contacts + internal watchers (staff only). */
@@ -3642,6 +3917,7 @@
     var timelineButton = document.getElementById('ticket-overview-btn');
     if (timelineButton) timelineButton.onclick = function () { openTicketOverviewTimeline(ticket, events); };
     renderTimeline(ticket, comments, photos, events);
+    if (ticket.workflow_key === 'master' && !isCustomer) await renderMasterWorkflow(ticket, ticketSite);
     if (state.v3 && !isCustomer) loadRelatedTickets(ticket.id);
     if (!isCustomer && state.v7) loadSubTickets(ticket);
     if (!isCustomer && state.v8tc) loadTicketPeople(ticket);
@@ -3678,6 +3954,19 @@
     }
     var nsb = document.getElementById('new-sub-btn');
     if (nsb) nsb.onclick = function () {
+      if (ticket.workflow_key === 'master') {
+        var close = openModal('New sub-ticket', masterField('Type', 'master-sub-kind', masterSelect('master-sub-kind', MASTER_SUBTICKETS)),
+          '<button class="btn btn-primary" id="master-sub-continue">Continue</button>');
+        document.getElementById('master-sub-continue').onclick = function () {
+          var kind = document.getElementById('master-sub-kind').value;
+          if (!kind) return;
+          close();
+          newTicketPrefill = { parentTicketId: ticket.id, siteId: ticket.site_id, subticketKind: kind,
+            title: MASTER_SUBTICKETS[kind] + ' — ' + ticket.title };
+          nav('#/new');
+        };
+        return;
+      }
       /* v7.10: spare-part approval sub-ticket goes to HQ (dispatcher/admin). */
       newTicketPrefill = {
         parentTicketId: ticket.id,
@@ -4039,7 +4328,7 @@
       /* v12 (M9-06): the approval badge needs source_transaction_id; the
          column does not exist on an un-migrated backend, so gate the select. */
       var subCols = state.v12
-        ? 'id,ticket_no,title,status,tracker,assigned_to,source_transaction_id'
+        ? 'id,ticket_no,title,status,tracker,assigned_to,source_transaction_id' + (masterEnabled() ? ',subticket_kind' : '')
         : 'id,ticket_no,title,status,tracker,assigned_to';
       var r = await sb.from('tickets').select(subCols)
         .eq('parent_ticket_id', ticket.id).order('created_at');
@@ -4068,7 +4357,7 @@
       box.innerHTML = parentHtml + rows.map(function (x) {
         return '<div class="related-row">' +
           '<a href="#/ticket/' + x.id + '" class="tnum">' + esc(L.formatTicketNo(x.ticket_no)) + '</a> ' +
-          trackerBadge(x.tracker) + ' ' +
+          (x.subticket_kind ? badge('contract', MASTER_SUBTICKETS[x.subticket_kind]) : trackerBadge(x.tracker)) + ' ' +
           /* v12 (M9-06): approval sub-tickets carry the approval badge. */
           (state.v12 && x.source_transaction_id ? badge('contract', t('parts.approval.badge')) + ' ' : '') +
           '<span class="ttl">' + esc(x.title) + '</span> ' + statusBadge(x.status) +
@@ -4176,7 +4465,7 @@
         }
         if (state.v61) patch.assigned_group_id = gid;
         // Assigning from "open" also moves the ticket to "assigned" (contract §5).
-        if (ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned') &&
+        if (ticket.workflow_key !== 'master' && ticket.status === 'open' && ticketTrackerAllows(ticket, 'assigned') &&
             trackerTransitionAllows(ticket, 'assigned') && !missingTrackerFields(ticket, 'assigned', ticket.custom_values)) {
           patch.status = 'assigned';
         }
@@ -4207,11 +4496,12 @@
           // "assigned → open" is an allowed transition for dispatcher/admin.
           var allowed = ticketTransitions(ticket, state.profile.role,
             L.transitionCtx(ticket, state.profile));
-          if (allowed.indexOf('open') === -1) { toast(t('common.noPermission'), 'error'); closeUn(); return; }
-          var r = await sb.from('tickets').update({ assigned_to: null, status: 'open' }).eq('id', ticket.id);
+          var isMaster = ticket.workflow_key === 'master';
+          if (!isMaster && allowed.indexOf('open') === -1) { toast(t('common.noPermission'), 'error'); closeUn(); return; }
+          var patch = isMaster ? { assigned_to: null } : { assigned_to: null, status: 'open' };
+          var r = await sb.from('tickets').update(patch).eq('id', ticket.id);
           if (r.error) throw r.error;
-          /* v8.2: audit event for the implied status change. */
-          logTicketEvent(ticket.id, 'status', ticket.status + ' → open');
+          if (!isMaster) logTicketEvent(ticket.id, 'status', ticket.status + ' → open');
           toast(t('common.saved'), 'ok');
           closeUn();
           done();
@@ -4350,10 +4640,11 @@
      Unknown keys (custom workflows) fall back to the raw key. */
   var TL_STATUS_KEYS = ['open', 'assigned', 'in_progress', 'on_site',
     'pending_customer', 'resolved', 'closed', 'hq_approval'];
-  function statusLabelPair(detail) {
+  function statusLabelPair(detail, workflow) {
     if (!detail) return '';
     return detail.split(' → ').map(function (s) {
-      return TL_STATUS_KEYS.indexOf(s) !== -1 ? t('status.' + s) : s;
+      return workflow === 'master' ? ticketStatusName(s, workflow) :
+        TL_STATUS_KEYS.indexOf(s) !== -1 ? t('status.' + s) : s;
     }).join(' → ');
   }
   function renderTimeline(ticket, comments, photos, events) {
@@ -4370,7 +4661,7 @@
     (events || []).forEach(function (e) {
       var who = e.actor_id ? ' — ' + displayName(e.actor_id) : '';
       if (e.kind === 'status') {
-        add(e.created_at, t('detail.tl.status') + ': ' + statusLabelPair(e.detail) + who, 'status');
+        add(e.created_at, t('detail.tl.status') + ': ' + statusLabelPair(e.detail, ticket.workflow_key) + who, 'status');
       } else if (e.kind === 'assigned') {
         var target = '';
         if (e.detail && e.detail.indexOf('u:') === 0) target = displayName(e.detail.slice(2));
@@ -4444,7 +4735,7 @@
     hadd(ticket.closed_at, t('detail.tl.closed'));
     /* v8.2: audit status transitions join the printed history. */
     (events || []).forEach(function (e) {
-      if (e.kind === 'status') hadd(e.created_at, t('detail.tl.status') + ': ' + statusLabelPair(e.detail));
+      if (e.kind === 'status') hadd(e.created_at, t('detail.tl.status') + ': ' + statusLabelPair(e.detail, ticket.workflow_key));
     });
     hist.sort(function (a, b) { return new Date(a.ts) - new Date(b.ts); });
     /* public comments only */
@@ -5004,7 +5295,7 @@
     return candidates.length === 1 ? new Date(candidates[0]) : null;
   }
 
-  function viewNewTicket(view) {
+  async function viewNewTicket(view) {
     if (!L.can('ticket.create', state.profile.role)) {
       view.innerHTML = '<div class="inline-err">' + esc(t('common.noPermissionView')) + '</div>';
       return;
@@ -5020,8 +5311,19 @@
     var generalIntake = state.v15 && state.v41 && !isCustomer;
     var selectedProjectId = new URLSearchParams(window.location.hash.split('?')[1] || '').get('project');
     if (selectedProjectId) newTicketPrefill = null;
-    var reqIds = L.requiredNewTicketFields(role);
-    if (state.v15 && !generalIntake && state.sites.some(function (site) { return !site.is_inbox; })) {
+    var useMaster = masterEnabled() && !(newTicketPrefill && newTicketPrefill.parentTicketId);
+    var legacyTrackers = state.trackers.filter(function (tracker) {
+      return !Object.hasOwn(MASTER_TRACKERS, tracker.key) && tracker.key !== 'quotation_request';
+    });
+    var products = [];
+    if (useMaster) {
+      var productResult = await sb.from('master_products').select('*').order('code');
+      if (!view.isConnected) return;
+      if (productResult.error) throw productResult.error;
+      products = productResult.data || [];
+    }
+    var reqIds = useMaster ? ['nt-title'] : L.requiredNewTicketFields(role);
+    if (!useMaster && state.v15 && !generalIntake && state.sites.some(function (site) { return !site.is_inbox; })) {
       if (reqIds.indexOf('nt-site') === -1) reqIds.push('nt-site');
     } else if (isCustomer && !state.sites.length) {
       /* Edge: a customer with no sites in scope must not be dead-ended. */
@@ -5054,11 +5356,14 @@
            v8 (#19/#21): options come from the governed tracker registry. */
         (state.v7
           ? '<div class="field"><label>' + esc(t('new.tracker')) + '</label>' +
-            '<select id="nt-tracker">' + L.availableTrackers(state.trackers, null).map(function (tr) {
+            '<select id="nt-tracker">' + L.availableTrackers(legacyTrackers, null).map(function (tr) {
               return '<option value="' + esc(tr.key) + '"' + (tr.key === 'support' ? ' selected' : '') + '>' +
                 esc(trackerName(tr.key)) + '</option>';
             }).join('') + '</select></div>'
           : '') +
+        (useMaster ? masterCustomerField('nt-master', null) +
+          masterField('Customer contacts', 'nt-master-contacts', '<input id="nt-master-contacts" placeholder="Email or phone">') +
+          masterProductFields('nt-master') : '') +
         (state.v15 && !isCustomer ? '<details class="nt-event-timing"><summary>' + esc(t('new.eventTiming')) + '</summary>' +
           (state.v42 ? '<div class="field"><label for="nt-event-start">' + esc(t('new.eventStartTime')) +
             '</label><input id="nt-event-start" type="datetime-local"></div>' : '') +
@@ -5100,7 +5405,7 @@
            attach at least one file (it replaces the technical fields). */
         '<div class="field span2"><label>' + esc(t('new.field.attachments')) +
           '<span class="req" id="nt-files-req" style="display:' +
-            (L.requiresPhoto(sources[0]) ? 'inline' : 'none') + '">*</span></label>' +
+            (!useMaster && L.requiresPhoto(sources[0]) ? 'inline' : 'none') + '">*</span></label>' +
           '<input type="file" id="nt-files" accept="image/*,video/*" multiple>' +
           '<div class="hint">' + esc(t('new.attachments.hint')) + '</div>' +
           '<div id="nt-preview" class="nt-preview"></div></div>' +
@@ -5191,11 +5496,27 @@
     }
     /* v9 (#25): the tracker dropdown follows the selected project's
        configured tracker set (unrestricted projects keep all). */
+    var updateMasterProducts = useMaster ? bindMasterProducts('nt-master', products, null, function () {
+      var project = state.sites.find(function (item) { return item.id === siteSel.value; });
+      return project?.segment || document.getElementById('nt-route-segment')?.value || '';
+    }) : function () {};
     function refreshTrackerOptions() {
       var tsel = document.getElementById('nt-tracker');
-      if (!tsel || !state.v9pt) return;
+      if (!tsel) return;
+      if (useMaster) {
+        var plant = state.sites.find(function (item) { return item.id === siteSel.value; });
+        var options = masterTrackerOptions(plant);
+        var selected = plant?.quotation_project ? 'quotation_request' : Object.hasOwn(options, tsel.value) ? tsel.value : '';
+        tsel.innerHTML = selectOptions(options, selected);
+        var customer = document.getElementById('nt-master-customer');
+        customer.readOnly = Boolean(plant);
+        if (plant) customer.value = state.customers.find(function (item) { return item.id === plant.customer_id; })?.company_name || '';
+        updateMasterProducts();
+        return;
+      }
+      if (!state.v9pt) return;
       var cur = tsel.value;
-      var list = L.availableTrackers(state.trackers, state.projectTrackers[siteSel.value] || null);
+      var list = L.availableTrackers(legacyTrackers, state.projectTrackers[siteSel.value] || null);
       tsel.innerHTML = list.map(function (tr) {
         return '<option value="' + esc(tr.key) + '">' + esc(trackerName(tr.key)) + '</option>';
       }).join('');
@@ -5205,7 +5526,7 @@
     var newFieldReader = null;
     function refreshNewCustomFields() {
       var container = document.getElementById('nt-custom-fields');
-      if (!container) return;
+      if (!container || useMaster) return;
       var trackerSelect = document.getElementById('nt-tracker');
       var tracker = trackerSelect ? trackerSelect.value : 'support';
       var selectedSite = state.sites.find(function (site) { return site.id === siteSel.value; });
@@ -5303,7 +5624,7 @@
     var srcSel = document.getElementById('nt-source');
     if (srcSel) srcSel.onchange = function () {
       var req = document.getElementById('nt-files-req');
-      if (req) req.style.display = L.requiresPhoto(srcSel.value) ? 'inline' : 'none';
+      if (req) req.style.display = !useMaster && L.requiresPhoto(srcSel.value) ? 'inline' : 'none';
     };
     /* v5 P2: live preview thumbnails for the picked files. */
     var ntPrevUrls = [];
@@ -5330,7 +5651,7 @@
       var get = function (id) { return document.getElementById(id).value.trim(); };
       var zoneField = document.getElementById('nt-route-zone');
       var categoryField = document.getElementById('nt-route-segment');
-      if (generalIntake && !siteSel.value && (!zoneField.value || zoneField.value === 'legacy' || !categoryField.value)) {
+      if (!useMaster && generalIntake && !siteSel.value && (!zoneField.value || zoneField.value === 'legacy' || !categoryField.value)) {
         toast(t('new.zoneCategoryRequired'), 'error');
         (zoneField.value && zoneField.value !== 'legacy' ? categoryField : zoneField).focus();
         return;
@@ -5342,7 +5663,7 @@
          customer feedback — the rule follows the source, not the role. */
       var pickedFiles = Array.prototype.slice.call(
         (document.getElementById('nt-files') || {}).files || []);
-      if (L.requiresPhoto(get('nt-source')) && !pickedFiles.length) {
+      if (!useMaster && L.requiresPhoto(get('nt-source')) && !pickedFiles.length) {
         toast(t('new.attachments.required'), 'error'); return;
       }
       /* v5 P4: hard media limits before anything is uploaded. */
@@ -5404,7 +5725,7 @@
           if (teamAssignee && teamAssignee.value) insData.assigned_to = teamAssignee.value;
         }
         if (startedAt) insData.event_started_at = startedAt.toISOString();
-        if (generalIntake && !siteVal) {
+        if (generalIntake && !siteVal && zoneField.value && zoneField.value !== 'legacy' && categoryField.value) {
           insData.intake_zone_id = zoneField.value;
           insData.intake_segment = categoryField.value;
         }
@@ -5439,6 +5760,14 @@
           insData.assigned_subcontractor_contact_id = subcontractorTech.value;
           if (state.v43 && dedicatedProjectGroup(siteRow)) delete insData.assigned_to;
         }
+        if (useMaster) {
+          insData.workflow_key = 'master';
+          insData.customer_id = masterCustomerId(document.getElementById('nt-master-customer'), siteRow);
+          insData.product_id = get('nt-master-product') || null;
+          insData.custom_values = { customer_contacts: get('nt-master-contacts'),
+            product_category: get('nt-master-product-category') };
+        }
+        if (newTicketPrefill?.subticketKind) insData.subticket_kind = newTicketPrefill.subticketKind;
         var ins = await sb.from('tickets').insert(insData)
           .select(state.v43 ? 'id,ticket_no,assigned_to,assigned_group_id' : 'id,ticket_no').single();
         if (ins.error) throw ins.error;
@@ -6136,7 +6465,7 @@
       add(closeAt, t('detail.tl.closed'), '');
       (events || []).filter(function (event) { return event.kind === 'status' || event.kind === 'assigned'; })
         .forEach(function (event) {
-          var label = event.kind === 'status' ? statusLabelPair(event.detail) :
+          var label = event.kind === 'status' ? statusLabelPair(event.detail, ticket.workflow_key) :
             event.detail && event.detail.indexOf('u:') === 0 ? displayName(event.detail.slice(2)) :
             event.detail && event.detail.indexOf('g:') === 0 ? groupName(event.detail.slice(2)) : event.detail;
           add(event.created_at, t(event.kind === 'status' ? 'detail.tl.status' : 'detail.tl.assigned') + ' · ' + (label || ''), '');
@@ -6318,7 +6647,7 @@
     }
   }
 
-  async function openTicketMailComposer(ticket, draft, reply, notice, history, back, mailboxAddresses) {
+  async function openTicketMailComposer(ticket, draft, reply, notice, history, back, mailboxAddresses, templateBody) {
     var bcc = [];
     if (draft) {
       var result = await sb.from('ticket_mail_bcc').select('recipients').eq('message_id', draft.id).maybeSingle();
@@ -6362,7 +6691,7 @@
       ticketMailField('mail-to', esc(recipientLabels.to), draft ? draft.recipients_to.join(', ') : replyRecipients.to.join(', ')) +
       ticketMailField('mail-cc', esc(recipientLabels.cc), draft ? draft.recipients_cc.join(', ') : replyRecipients.cc.join(', ')) +
       ticketMailField('mail-bcc', esc(recipientLabels.bcc), bcc.join(', ')) +
-      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : noticeBody, 'textarea') +
+      ticketMailField('mail-subject', t('ui.subject'), subject) + ticketMailField('mail-body', t('ui.message'), draft ? draft.body : templateBody || noticeBody, 'textarea') +
       '<div class="inline-err" id="mail-error" role="alert" hidden></div>' + (history || ''),
       ('<button class="btn" id="mail-cancel">' + esc(t('ui.cancel')) + '</button><button class="btn" id="mail-draft">' + esc(t('ui.save.draft')) + '</button>') +
       ('<button class="btn btn-primary" id="mail-send">' + esc(t('ui.send.email')) + '</button>'), true);
@@ -6610,6 +6939,9 @@
       (state.v26 ? ('<div class="field"><label for="u-function">' + esc(t('ui.funzione.nelle.comunicazioni')) + '</label>') +
         '<input type="text" id="u-function" maxlength="80" placeholder="Es. R&amp;D, Help Desk, Field Service" value="' +
         esc(user.staff_function || '') + '"></div>' : '') +
+      (masterEnabled() && state.profile.role === 'admin'
+        ? '<div class="field"><label><input id="u-aftersales" type="checkbox"' + (user.aftersales_manager ? ' checked' : '') +
+          '> Aftersales Manager</label></div>' : '') +
       '<div class="field"><label>' + esc(t('users.skills')) + '</label>' +
         '<input type="text" id="u-skills" placeholder="' + esc(t('users.skillsPh')) +
         '" value="' + esc(user.skills || '') + '"></div>' +
@@ -6651,6 +6983,8 @@
           skills: document.getElementById('u-skills').value.trim() || null,
           cert_level: document.getElementById('u-cert').value || null
         };
+        var aftersales = document.getElementById('u-aftersales');
+        if (aftersales) fields.aftersales_manager = aftersales.checked;
         if (state.v4) fields.remote_capable = document.getElementById('u-remote').checked;
         if (state.v26) fields.staff_function = document.getElementById('u-function').value.trim() || null;
         if (fields.country) fields.country = fields.country.toUpperCase();
@@ -8851,6 +9185,63 @@
    * tracker.manage holders (admin + dispatcher since v8.1) — each
    * tracker binds a status workflow and the custom fields already
    * bind per tracker on the Fields page. */
+  function renderMasterCatalogSettings(view) {
+    var box = view.querySelector('#master-catalog-settings');
+    if (!box) return;
+    box.innerHTML = '<h2>Master workflow catalogs</h2>' +
+      '<form><div class="field"><label for="master-import-kind">Catalog</label>' +
+      masterSelect('master-import-kind', { products: 'Products', alarms: 'Alarms', options: 'Tests and solutions' }, 'products') +
+      '<p class="hint" id="master-import-columns"></p></div>' +
+      '<div class="field"><label for="master-import-file">Excel or CSV file</label>' +
+      '<input id="master-import-file" type="file" accept=".xlsx,.xls,.csv" required></div>' +
+      '<div class="form-actions"><button class="btn btn-primary" type="submit">Import</button></div>' +
+      '<p role="status"></p></form>';
+    var catalogs = {
+      products: { table: 'master_products', keys: 'segment,category,code', columns: ['segment','category','family','code'] },
+      alarms: { table: 'master_alarms', keys: 'family,code', columns: ['family','code','description'] },
+      options: { table: 'master_field_options', keys: 'field,value', columns: ['field','value'] }
+    };
+    var select = box.querySelector('#master-import-kind');
+    var hint = box.querySelector('#master-import-columns');
+    select.onchange = function () {
+      var catalog = catalogs[select.value];
+      hint.textContent = catalog ? 'Column headers: ' + catalog.columns.join(', ') +
+        (select.value === 'products' ? '. Segment values: ci, utility.' :
+          select.value === 'options' ? '. Field values: tests_performed, solution.' : '.') : '';
+    };
+    select.onchange();
+    box.querySelector('form').onsubmit = async function (event) {
+      event.preventDefault();
+      var status = box.querySelector('[role="status"]');
+      var button = event.submitter;
+      button.disabled = true;
+      status.textContent = '';
+      try {
+        var catalog = catalogs[select.value];
+        var file = box.querySelector('#master-import-file').files[0];
+        if (!catalog || !file) throw new Error('Choose a catalog and file.');
+        if (!window.XLSX) throw new Error('Excel import is unavailable. Reload the page.');
+        var book = window.XLSX.read(await file.arrayBuffer());
+        var records = window.XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { defval: '', raw: false });
+        if (!records.length) throw new Error('The spreadsheet has no data rows.');
+        var rowsByKey = new Map();
+        records.forEach(function (record, index) {
+          var row = Object.fromEntries(catalog.columns.map(function (column) { return [column, String(record[column] || '').trim()]; }));
+          if (catalog.columns.some(function (column) { return column !== 'description' && !row[column]; })) {
+            throw new Error('Missing catalog value on spreadsheet row ' + (index + 2) + '.');
+          }
+          var key = JSON.stringify(catalog.keys.split(',').map(function (column) { return row[column]; }));
+          rowsByKey.set(key, row);
+        });
+        var result = await sb.from(catalog.table).upsert(Array.from(rowsByKey.values()), { onConflict: catalog.keys });
+        if (result.error) throw result.error;
+        status.textContent = 'Imported ' + rowsByKey.size + ' catalog entries.';
+      } catch (error) {
+        status.textContent = error.message || 'Import failed.';
+      } finally { button.disabled = false; }
+    };
+  }
+
   async function viewSettings(view) {
     var wfKeys = state.v22 ? state.ticketWorkflows.map(function (row) { return row.key; }) : ['ci', 'utility'];
     (state.wfStates || []).forEach(function (s) {
@@ -8886,6 +9277,7 @@
     }).join('');
     view.innerHTML =
       '<div class="page-head"><h1>' + esc(t('settings.title')) + '</h1></div>' +
+      (masterEnabled() && state.profile.role === 'admin' ? '<section class="card" id="master-catalog-settings"></section>' : '') +
       '<div class="card"><h2 class="section-title">' + esc(t('settings.dictTitle')) + '</h2>' +
       '<p class="muted">' + esc(t('settings.dictSub')) + '</p>' +
       '<h3>' + esc(t('sites.segment')) + '</h3>' +
@@ -8906,6 +9298,7 @@
           '<button class="btn btn-sm" id="tk-add">+ ' + esc(t('settings.addRow')) + '</button>' +
           '<div class="form-actions"><button class="btn btn-primary" id="tk-save">' + esc(t('common.save')) + '</button></div></div>'
         : '');
+    renderMasterCatalogSettings(view);
     function collectDict(kind, withWorkflow) {
       var out = [];
       view.querySelectorAll('.ds-key[data-k="' + kind + '"]').forEach(function (inp) {
@@ -10191,6 +10584,10 @@
              to be discoverable only at the bottom of the Projects page. */
           (!state.v34 ? '<button type="button" class="btn btn-sm" id="s-customer-new">+ ' + esc(t('customers.new')) + '</button>' : '') + '</div></div>'
         : '');
+    if (masterEnabled()) {
+      body += masterField('LTSA payment status', 's-payment-status', masterSelect('s-payment-status', MASTER_ENUMS.payment_status, site.payment_status)) +
+        '<label><input id="s-quotation-project" type="checkbox"' + (site.quotation_project ? ' checked' : '') + '> Commercial quotation project</label>';
+    }
     if (state.v34) {
       body += '<div class="field"><label for="s-subcontractor">' + esc(t('company.subcontractor')) +
         '</label><select id="s-subcontractor"><option value="">' + esc(t('common.none')) + '</option>' +
@@ -10350,6 +10747,10 @@
           segment: document.getElementById('s-segment').value
         };
         Object.assign(fields, remoteOwnerFields(ownerVal));
+        if (masterEnabled()) {
+          fields.payment_status = document.getElementById('s-payment-status').value || null;
+          fields.quotation_project = document.getElementById('s-quotation-project').checked;
+        }
         if (state.v3) {
           var custSel = document.getElementById('s-customer');
           fields.customer_id = custSel ? (custSel.value || null) : (site.customer_id || null);
