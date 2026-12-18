@@ -3,6 +3,11 @@
   'use strict';
   var catalogs = {
   "en": {
+    "project.watchers.default": "Default watcher",
+    "project.watchers.for": "Default watcher for {name}",
+    "project.watchers.hint": "Applies to new tickets in this project.",
+    "project.watchers.empty": "Assign a dedicated team or subcontractor to choose default watchers.",
+    "project.watchers.addContact": "Add contact as watcher",
     "ticketMail.createFromThread": "Create new ticket from this conversation",
     "ticketMail.splitConfirm": "Move the entire email conversation from {number} to a new ticket in the same project?",
     "ticketMail.linkToTicket": "Link to ticket",
@@ -506,6 +511,11 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "project.watchers.default": "Watcher di default",
+    "project.watchers.for": "Watcher di default per {name}",
+    "project.watchers.hint": "Si applica ai nuovi ticket di questo progetto.",
+    "project.watchers.empty": "Assegna un team dedicato o un subcontractor per scegliere i watcher di default.",
+    "project.watchers.addContact": "Aggiungi contatto come watcher",
     "ticketMail.createFromThread": "Crea nuovo ticket da questa conversazione",
     "ticketMail.splitConfirm": "Spostare tutta la conversazione email da {number} a un nuovo ticket nello stesso progetto?",
     "ticketMail.linkToTicket": "Collega a un ticket",
@@ -2069,6 +2079,11 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "project.watchers.default": "Abonné par défaut",
+    "project.watchers.for": "Abonné par défaut pour {name}",
+    "project.watchers.hint": "S’applique aux nouveaux tickets de ce projet.",
+    "project.watchers.empty": "Affectez une équipe dédiée ou un sous-traitant pour choisir les abonnés par défaut.",
+    "project.watchers.addContact": "Ajouter un contact comme abonné",
     "ticketMail.createFromThread": "Créer un ticket à partir de cette conversation",
     "ticketMail.splitConfirm": "Déplacer toute la conversation e-mail de {number} vers un nouveau ticket dans le même projet ?",
     "ticketMail.linkToTicket": "Associer à un ticket",
@@ -3631,6 +3646,11 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "project.watchers.default": "Standardbeobachter",
+    "project.watchers.for": "Standardbeobachter für {name}",
+    "project.watchers.hint": "Gilt für neue Tickets in diesem Projekt.",
+    "project.watchers.empty": "Weisen Sie ein Team oder einen Subunternehmer zu, um Standardbeobachter auszuwählen.",
+    "project.watchers.addContact": "Kontakt als Beobachter hinzufügen",
     "ticketMail.createFromThread": "Neues Ticket aus dieser Konversation erstellen",
     "ticketMail.splitConfirm": "Die gesamte E-Mail-Konversation von {number} in ein neues Ticket im selben Projekt verschieben?",
     "ticketMail.linkToTicket": "Mit Ticket verknüpfen",
@@ -5194,6 +5214,11 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "project.watchers.default": "Observador predeterminado",
+    "project.watchers.for": "Observador predeterminado para {name}",
+    "project.watchers.hint": "Se aplica a los nuevos tickets de este proyecto.",
+    "project.watchers.empty": "Asigna un equipo o un subcontratista para elegir observadores predeterminados.",
+    "project.watchers.addContact": "Añadir contacto como observador",
     "ticketMail.createFromThread": "Crear un ticket a partir de esta conversación",
     "ticketMail.splitConfirm": "¿Mover toda la conversación de correo de {number} a un nuevo ticket en el mismo proyecto?",
     "ticketMail.linkToTicket": "Vincular a un ticket",
@@ -6757,6 +6782,11 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "project.watchers.default": "Observador padrão",
+    "project.watchers.for": "Observador padrão para {name}",
+    "project.watchers.hint": "Aplica-se aos novos tickets deste projeto.",
+    "project.watchers.empty": "Atribua uma equipa ou um subcontratado para selecionar observadores padrão.",
+    "project.watchers.addContact": "Adicionar contacto como observador",
     "ticketMail.createFromThread": "Criar um ticket a partir desta conversa",
     "ticketMail.splitConfirm": "Mover toda a conversa por e-mail de {number} para um novo ticket no mesmo projeto?",
     "ticketMail.linkToTicket": "Associar a um ticket",
@@ -8320,6 +8350,11 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "project.watchers.default": "默认关注者",
+    "project.watchers.for": "将 {name} 设为默认关注者",
+    "project.watchers.hint": "适用于此项目的新工单。",
+    "project.watchers.empty": "请先分配专属团队或分包商，再选择默认关注者。",
+    "project.watchers.addContact": "将联系人添加为关注者",
     "ticketMail.createFromThread": "从此邮件会话创建新工单",
     "ticketMail.splitConfirm": "要将 {number} 的整个邮件会话移至同一项目的新工单吗？",
     "ticketMail.linkToTicket": "关联到工单",

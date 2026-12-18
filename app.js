@@ -3627,7 +3627,11 @@
             '<div id="tk-watchers"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
             '<div style="display:flex;gap:6px;margin-top:8px">' +
               '<select id="tk-watcher-add" style="flex:1"></select>' +
-              '<button class="btn btn-sm" id="tk-watcher-add-btn">+ ' + esc(t('common.add')) + '</button></div></div>'
+              '<button class="btn btn-sm" id="tk-watcher-add-btn">+ ' + esc(t('common.add')) + '</button></div>' +
+            (state.sites.some(projectWatcherSettingsAvailable) ? '<div class="field"><label for="tk-contact-watcher-add">' +
+              esc(t('project.watchers.addContact')) + '</label><div class="mail-actions">' +
+              '<select id="tk-contact-watcher-add"></select><button class="btn btn-sm" id="tk-contact-watcher-btn">+ ' +
+              esc(t('common.add')) + '</button></div></div>' : '') + '</div>'
           : '') +
       '</div></div>';
 
@@ -4259,11 +4263,13 @@
         return '<div class="related-row">' + esc(displayName(w.user_id)) +
           ' <button class="btn-link danger" data-twdel="' + w.id + '">✕</button></div>';
       }).join('');
-      var externalWatchers = links.filter(function (link) { return link.team_watcher; }).map(function (link) {
+      var externalWatchers = links.filter(function (link) { return link.team_watcher || link.manual_watcher; }).map(function (link) {
         var contact = state.contacts.find(function (person) { return person.id === link.contact_id; });
         if (!contact) return '';
         return '<div class="related-row">' + esc([contact.first_name, contact.last_name].filter(Boolean).join(' ')) +
-          ' <span class="muted">· ' + esc(t(contact.subcontractor_id ? 'company.subcontractors' : 'groups.type.contact')) + '</span></div>';
+          ' <span class="muted">· ' + esc(t(contact.subcontractor_id ? 'company.subcontractors' : 'groups.type.contact')) + '</span>' +
+          (link.manual_watcher ? ' <button class="btn-link danger" data-contact-watcher-remove="' + esc(link.id) +
+            '" aria-label="' + esc(t('common.remove')) + '">✕</button>' : '') + '</div>';
       }).join('');
       wBox.innerHTML = watcherRows + externalWatchers || '<div class="empty">—</div>';
       var pr = await sb.from('profiles').select('id,display_name,email,role')
@@ -4276,6 +4282,35 @@
           state.nameCache[u.id] = u.display_name || u.email;
           return '<option value="' + u.id + '">' + esc(u.display_name || u.email) + '</option>';
         }).join('') || '<option value="">' + esc(t('common.none')) + '</option>';
+      }
+      if (state.sites.some(projectWatcherSettingsAvailable)) {
+        var contactWatcher = document.getElementById('tk-contact-watcher-add');
+        var linkedWatchers = new Set(links.filter(function (link) {
+          return link.team_watcher || link.manual_watcher;
+        }).map(function (link) { return link.contact_id; }));
+        if (contactWatcher) contactWatcher.innerHTML = selectOptions(Object.assign({ '': t('common.none') },
+          Object.fromEntries(state.contacts.filter(function (contact) {
+            return contact.is_active !== false && !linkedWatchers.has(contact.id);
+          }).map(function (contact) {
+            return [contact.id, [contact.first_name, contact.last_name].filter(Boolean).join(' ') || contact.email];
+          }))), '');
+        var addContactWatcher = document.getElementById('tk-contact-watcher-btn');
+        if (addContactWatcher) addContactWatcher.onclick = async function () {
+          if (!contactWatcher.value) return;
+          var result = await sb.from('ticket_contacts').upsert({
+            ticket_id: ticket.id, contact_id: contactWatcher.value, added_by: state.profile.id, manual_watcher: true
+          }, { onConflict: 'ticket_id,contact_id' });
+          if (result.error) apiError(result.error);
+          else loadTicketPeople(ticket);
+        };
+        wBox.querySelectorAll('[data-contact-watcher-remove]').forEach(function (button) {
+          button.onclick = async function () {
+            var result = await sb.from('ticket_contacts').update({ manual_watcher: false })
+              .eq('id', button.dataset.contactWatcherRemove);
+            if (result.error) apiError(result.error);
+            else loadTicketPeople(ticket);
+          };
+        });
       }
       cBox.querySelectorAll('[data-tcdel]').forEach(function (b) {
         b.onclick = async function () {
@@ -5426,33 +5461,42 @@
       '</form></div>';
     document.getElementById('nt-cancel').onclick = function () { nav('#/tickets'); };
     var ntWatcherSel = new Set();
+    var ntContactWatcherSel = new Set();
     var watcherProfiles = [];
     function renderNewWatchers(site) {
       var box = document.getElementById('nt-watchers');
       if (!box) return;
       var team = dedicatedProjectGroup(site);
-      var defaultIds = new Set(team ? teamMemberIds(team.id, 'profile') : []);
-      var teamContacts = new Set(team ? teamMemberIds(team.id, 'contact') : []);
-      var defaultNames = watcherProfiles.filter(function (user) {
-        return defaultIds.has(user.id);
-      }).map(function (user) { return user.display_name || user.email; });
-      state.contacts.filter(function (person) {
-        return person.is_active !== false &&
-          (teamContacts.has(person.id) || (site && site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
-      }).forEach(function (person) {
-        defaultNames.push([person.first_name, person.last_name].filter(Boolean).join(' ') || person.email);
-      });
+      var defaultIds = new Set((team ? teamMemberIds(team.id, 'profile') : []).filter(function (id) {
+        return projectWatcherEnabled(site, 'profile', id);
+      }));
+      var contacts = projectTeamContacts(site);
+      var defaultNames = watcherProfiles.filter(function (user) { return defaultIds.has(user.id); })
+        .map(function (user) { return user.display_name || user.email; });
+      function label(person) { return [person.first_name, person.last_name].filter(Boolean).join(' ') || person.email; }
+      contacts.filter(function (person) { return projectWatcherEnabled(site, 'contact', person.id); })
+        .forEach(function (person) { defaultNames.push(label(person)); });
       document.getElementById('nt-default-watchers').textContent = defaultNames.filter(Boolean).join(', ') || t('common.none');
-      box.innerHTML = watcherProfiles.filter(function (user) {
+      function option(id, name, kind, selected) {
+        return '<label><input type="checkbox" class="nt-watcher" data-watcher-kind="' + kind + '" value="' +
+          esc(id) + '"' + (selected.has(id) ? ' checked' : '') + '> ' + esc(name) + '</label>';
+      }
+      var contactIds = new Set(contacts.filter(function (person) {
+        return !projectWatcherEnabled(site, 'contact', person.id);
+      }).map(function (person) { return person.id; }));
+      ntContactWatcherSel.forEach(function (id) { if (!contactIds.has(id)) ntContactWatcherSel.delete(id); });
+      var choices = watcherProfiles.filter(function (user) {
         return user.id !== state.profile.id && !defaultIds.has(user.id);
-      }).map(function (user) {
-        return '<label><input type="checkbox" class="nt-watcher" value="' + esc(user.id) + '"' +
-          (ntWatcherSel.has(user.id) ? ' checked' : '') + '> ' + esc(user.display_name || user.email) + '</label>';
-      }).join('') || '<span class="muted">—</span>';
+      }).map(function (user) { return option(user.id, user.display_name || user.email, 'profile', ntWatcherSel); });
+      contacts.filter(function (person) { return contactIds.has(person.id); }).forEach(function (person) {
+        choices.push(option(person.id, label(person), 'contact', ntContactWatcherSel));
+      });
+      box.innerHTML = choices.join('') || '<span class="muted">—</span>';
       box.querySelectorAll('.nt-watcher').forEach(function (checkbox) {
         checkbox.onchange = function () {
-          if (checkbox.checked) ntWatcherSel.add(checkbox.value);
-          else ntWatcherSel.delete(checkbox.value);
+          var selected = checkbox.dataset.watcherKind === 'contact' ? ntContactWatcherSel : ntWatcherSel;
+          if (checkbox.checked) selected.add(checkbox.value);
+          else selected.delete(checkbox.value);
         };
       });
     }
@@ -5776,8 +5820,18 @@
           try {
             var wRows = Array.from(ntWatcherSel)
               .map(function (uid) { return { ticket_id: ins.data.id, user_id: uid, added_by: state.profile.id }; });
-            if (wRows.length) await sb.from('ticket_watchers').upsert(wRows, { onConflict: 'ticket_id,user_id', ignoreDuplicates: true });
-          } catch (e) { /* links are best-effort; the ticket itself is saved */ }
+            if (wRows.length) {
+              var savedWatchers = await sb.from('ticket_watchers').upsert(wRows, { onConflict: 'ticket_id,user_id', ignoreDuplicates: true });
+              if (savedWatchers.error) apiError(savedWatchers.error);
+            }
+            if (ntContactWatcherSel.size) {
+              var contactRows = Array.from(ntContactWatcherSel, function (cid) {
+                return { ticket_id: ins.data.id, contact_id: cid, added_by: state.profile.id, manual_watcher: true };
+              });
+              var savedContacts = await sb.from('ticket_contacts').upsert(contactRows, { onConflict: 'ticket_id,contact_id' });
+              if (savedContacts.error) apiError(savedContacts.error);
+            }
+          } catch (e) { apiError(e); }
         }
         /* v6.2 item 15: notify creation (creator is excluded by the
            notifier itself — they don't need mail about their own action). */
@@ -8843,6 +8897,71 @@
     return state.groupMembers.filter(function (member) {
       return member.group_id === groupId && member.member_type === type;
     }).map(function (member) { return member.member_id; });
+  }
+
+  function projectWatcherSettingsAvailable(site) {
+    return Boolean(site && Array.isArray(site.default_watcher_exclusions));
+  }
+
+  function projectWatcherEnabled(site, kind, id) {
+    return !projectWatcherSettingsAvailable(site) || !site.default_watcher_exclusions.includes(kind + ':' + id);
+  }
+
+  function projectTeamContacts(site) {
+    var group = dedicatedProjectGroup(site);
+    var ids = new Set(group ? teamMemberIds(group.id, 'contact') : []);
+    return state.contacts.filter(function (person) {
+      return person.is_active !== false &&
+        (ids.has(person.id) || (site && site.subcontractor_id && person.subcontractor_id === site.subcontractor_id));
+    });
+  }
+
+  function projectDefaultWatchersCard(site, staff, editable) {
+    if (!projectWatcherSettingsAvailable(site)) return '';
+    var group = dedicatedProjectGroup(site);
+    var ids = new Set(group ? teamMemberIds(group.id, 'profile') : []);
+    function row(kind, id, label, affiliation) {
+      return '<tr><td>' + esc(label) + '<br><small class="muted">' + esc(affiliation) + '</small></td>' +
+        '<td><input type="checkbox" data-project-watcher="' + esc(id) + '" data-watcher-kind="' + kind +
+        '" aria-label="' + esc(t('project.watchers.for', { name: label })) + '"' +
+        (projectWatcherEnabled(site, kind, id) ? ' checked' : '') + (editable ? '' : ' disabled') + '></td></tr>';
+    }
+    var rows = staff.filter(function (user) { return user.role !== 'customer' && ids.has(user.id); })
+      .map(function (user) { return row('profile', user.id, user.display_name || user.email, t('contract.longiTeam')); });
+    projectTeamContacts(site).forEach(function (person) {
+      rows.push(row('contact', person.id, [person.first_name, person.last_name].filter(Boolean).join(' ') || person.email,
+        t(person.subcontractor_id ? 'company.subcontractor' : 'groups.type.contact')));
+    });
+    return '<section class="card" id="project-default-watchers"><h2>' + esc(t('groups.dedicatedTeam')) + '</h2>' +
+      (rows.length ? '<table class="tbl"><thead><tr><th>' + esc(t('detail.people')) + '</th><th>' +
+        esc(t('project.watchers.default')) + '</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' +
+        '<p class="hint">' + esc(t('project.watchers.hint')) + '</p>' : '<p class="muted">' +
+        esc(t('project.watchers.empty')) + '</p>') + '</section>';
+  }
+
+  function bindProjectDefaultWatchers(view, site) {
+    var controls = Array.from(view.querySelectorAll('[data-project-watcher]'));
+    controls.forEach(function (input) {
+      if (input.disabled) return;
+      input.onchange = async function () {
+        controls.forEach(function (control) { control.disabled = true; });
+        try {
+          var result = await sb.rpc('set_project_default_watcher', {
+            p_site: site.id, p_kind: input.dataset.watcherKind, p_person: input.dataset.projectWatcher,
+            p_enabled: input.checked
+          });
+          if (result.error) throw result.error;
+          site.default_watcher_exclusions = result.data;
+          toast(t('common.saved'), 'ok');
+        } catch (error) { apiError(error); }
+        finally {
+          controls.forEach(function (control) {
+            control.checked = projectWatcherEnabled(site, control.dataset.watcherKind, control.dataset.projectWatcher);
+            control.disabled = false;
+          });
+        }
+      };
+    });
   }
 
   function projectSupportTeamCard(site, staff) {
@@ -13709,7 +13828,8 @@
         '<div id="project-layout-grid" class="project-layout-grid" hidden></div>';
     } else if (tab === 'tickets') tabBody = subtreeTicketsCard();
     else if (tab === 'calendar') tabBody = calendarCard();
-    else tabBody = '<div class="grid-2"><div>' + membersCard() + '</div><div>' + trackersCard() + '</div></div>';
+    else tabBody = '<div class="grid-2"><div>' + projectDefaultWatchersCard(site, siteUsers, canSite) +
+      membersCard() + '</div><div>' + trackersCard() + '</div></div>';
     view.innerHTML =
       '<button class="btn btn-sm" id="back-btn" style="margin-bottom:12px">← ' + esc(t('sites.backToSites')) + '</button>' +
       '<div class="detail-head"><span class="tnum">' + esc(site.code) + '</span>' +
@@ -13724,6 +13844,7 @@
       '<div class="tabs" id="site-tabs" style="margin-bottom:14px">' + siteTabBtns + '</div>' +
       tabBody;
     if (layoutAvailable) bindProjectLayout(view, panels, layout);
+    if (tab === 'settings') bindProjectDefaultWatchers(view, site);
     view.querySelectorAll('[data-stab]').forEach(function (b) {
       b.onclick = function () {
         siteTabState = { id: id, tab: b.getAttribute('data-stab'), ticketPage: 0 };
