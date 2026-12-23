@@ -1117,13 +1117,13 @@
      leave no trace (found in the 2026-10-23 full sweep, item 3b).
      Fire-and-forget: auditing must never block the action itself.
      No-op until migration_v8_2 lands (state.v82). */
-  function logTicketEvent(ticketId, kind, detail) {
+  async function logTicketEvent(ticketId, kind, detail) {
     if (!state.v82 || !state.profile) return;
     try {
-      sb.from('ticket_events').insert({
+      await sb.from('ticket_events').insert({
         ticket_id: ticketId, actor_id: state.profile.id,
         kind: kind, detail: detail || null
-      }).then(function () {}, function () {});
+      });
     } catch (e) { /* audit is best-effort */ }
   }
 
@@ -3130,6 +3130,25 @@
     return refresh;
   }
 
+  function ticketStatusOptions(ticket, destinations) {
+    var states = [ticket.status].concat(destinations.filter(function (status) { return status !== ticket.status; }));
+    return selectOptions(Object.fromEntries(states.map(function (status) {
+      return [status, ticketStatusName(status, ticket.workflow_key)];
+    })), ticket.status);
+  }
+
+  function bindTicketStatusControl(view, ticket, destinations) {
+    var select = view.querySelector('#ticket-status-next');
+    var apply = view.querySelector('#ticket-status-apply');
+    select.innerHTML = ticketStatusOptions(ticket, destinations);
+    select.disabled = !destinations.length;
+    select.onchange = function () {
+      apply.disabled = select.value === ticket.status;
+      view.querySelector('#ticket-status-error').hidden = true;
+    };
+    select.onchange();
+  }
+
   async function renderMasterWorkflow(ticket, plant) {
     var box = document.getElementById('master-workflow');
     if (!box) return;
@@ -3210,18 +3229,16 @@
           zonePath(state.zones.find(function (zone) { return zone.id === plant.zone_id; })), plant.segment === 'ci' ? 'C&I all-in-one' : plant.segment === 'utility' ? 'Utility' : '',
           ({ltsa:'LTSA',std_sla:'SLA'})[plant.support_type] || 'No contract',
           ({ standard: 'Standard support', sla: 'SLA coverage' })[ticket.support_coverage]].filter(Boolean).join(' · ') : '';
+    bindTicketStatusControl(box.closest('#view'), ticket, edges);
     box.innerHTML = '<h2>Master workflow · ' + esc(ticketStatusName(ticket.status, 'master')) + '</h2>' +
       (metadata ? '<p class="muted">' + esc(metadata) + '</p>' : '') +
       (ticket.tracker === 'quotation_request' ? '<p>Quotation workflow pending configuration.</p>' : '') +
       (plant && plant.is_inbox ? '<p>Route the email to a project before starting verification.</p>' : '') +
-      '<form><fieldset class="nt-grid"' + (canEditFields ? '' : ' disabled') + '>' +
+      '<form id="master-workflow-form"><fieldset class="nt-grid"' + (canEditFields ? '' : ' disabled') + '>' +
       fields.map(field).join('') + '</fieldset><div class="inline-err" role="alert" hidden></div>' +
       '<div class="form-actions">' +
       (canEditFields && fields.length ? '<button class="btn" type="submit">' +
         (ticket.status === 'payment_check' ? 'Verify payment status' : 'Save fields') + '</button>' : '') +
-      (edges.length ? masterSelect('master-next', Object.fromEntries(edges.map(function (key) {
-        return [key, ticketStatusName(key, 'master')];
-      }))) + '<button class="btn btn-primary" type="submit" value="transition">Change status</button>' : '') +
       (ticket.status === 'open' && editable ? '<button type="button" class="btn" id="master-request-info">Request information</button>' : '') +
       (ticket.status === 'rejected' && editable ? '<button type="button" class="btn" id="master-rejection-email">Prepare rejection email</button>' : '') +
       '</div></form>';
@@ -3274,12 +3291,15 @@
     box.querySelector('form').onsubmit = async function (event) {
       event.preventDefault();
       var submission = event.submitter;
-      var errorBox = box.querySelector('[role="alert"]');
-      errorBox.hidden = true;
+      var isTransition = submission && submission.value === 'transition';
+      var inlineError = box.querySelector('[role="alert"]');
+      var statusError = document.getElementById('ticket-status-error');
+      var errorBox = isTransition ? statusError : inlineError;
+      inlineError.hidden = statusError.hidden = true;
       if (submission) submission.disabled = true;
       try {
-        var next = submission && submission.value === 'transition' ? box.querySelector('#master-next').value : '';
-        if (submission && submission.value === 'transition' && !next) throw new Error('Select a destination state.');
+        var next = isTransition ? document.getElementById('ticket-status-next').value : '';
+        if (isTransition && !edges.includes(next)) return;
         var patch = {};
         var custom = Object.assign({}, values);
         if (canEditFields) {
@@ -3390,6 +3410,14 @@
     var externalTechnician = !isCustomer && ticket.assigned_subcontractor_contact_id &&
       state.contacts.find(function (person) { return person.id === ticket.assigned_subcontractor_contact_id; });
     var projectResolution = ((ticketSite || {}).plant_sla || {}).resolution_types || {};
+    var showResolution = ['warranty_statement', 'pending_customer', 'resolved', 'closed'].includes(ticket.status);
+    var lastResolutionEvent = ticket.workflow_key === 'master' && showResolution
+      ? events.slice().reverse().find(function (event) {
+          return event.kind === 'status' && (event.detail === 'solution_check → warranty_statement' ||
+            / → (troubleshooting|open|verification)$/.test(event.detail || ''));
+        }) : null;
+    var resolutionReached = ticket.resolved_at ||
+      (lastResolutionEvent?.detail === 'solution_check → warranty_statement' ? lastResolutionEvent.created_at : null);
     var resolutionOptions = Object.fromEntries(Object.entries(resolutionTypes()).filter(function (entry) {
       return projectResolution[entry[0]];
     }));
@@ -3402,7 +3430,7 @@
     function clockCard(key) {
       var c = clocks[key];
       var stopped = key === 'response' ? L.responseStoppedAt(ticket) :
-                    key === 'onsite' ? ticket.visited_at : ticket.resolved_at;
+                    key === 'onsite' ? ticket.visited_at : resolutionReached;
       var cls = c.state === 'breached' ? 'sla-breached' :
                 c.state === 'warning' ? 'sla-warning' : 'sla-ok';
       var label = c.state === 'breached' ? t('detail.sla.breached') :
@@ -3435,6 +3463,12 @@
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
         (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
       '<h1 class="detail-title">' + esc(ticketHeading(ticket, state.sites.find(function (site) { return site.id === ticket.site_id; }))) + '</h1>' +
+      '<form class="ticket-status-control" id="ticket-status-form"><label for="ticket-status-next">' +
+        esc(t('detail.transitions')) + '</label><div class="mail-actions">' +
+        '<select id="ticket-status-next" disabled>' + ticketStatusOptions(ticket, []) + '</select>' +
+        '<button class="btn btn-primary btn-sm" type="submit" id="ticket-status-apply" value="transition"' +
+        (ticket.workflow_key === 'master' && !isCustomer ? ' form="master-workflow-form"' : '') + ' disabled>' +
+        esc(t('common.save')) + '</button></div><div class="inline-err" id="ticket-status-error" role="alert" hidden></div></form>' +
       (!ticket.site_id && ticket.intake_zone_id ? '<p class="muted">' +
         esc([zonePath(state.zones.find(function (zone) { return zone.id === ticket.intake_zone_id; })),
           ticket.intake_segment ? segmentLabel(ticket.intake_segment) : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
@@ -3458,8 +3492,10 @@
             esc(fmtDate(ticket.event_started_at)) + '</p>' : '') +
           (state.v15 ? ('<p>' + esc(t('ui.first.response')) + ' <strong id="first-response-elapsed"></strong>') +
             (ticket.sla_response_at ? ' ' + t('ui.due') + ' ' + esc(fmtDate(ticket.sla_response_at)) : '') + '</p>' : '') +
-          '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + clockCard('resolution') + '</div>' +
-          (state.v33 && Object.keys(resolutionOptions).length ? '<div class="field"><label for="ticket-resolution-type">' +
+          '<div class="sla-clocks">' + clockCard('response') + clockCard('onsite') + (showResolution ? clockCard('resolution') : '') + '</div>' +
+          (showResolution && resolutionReached ? '<p>' + esc(t('ui.resolution.time')) + ' · <strong>' +
+            esc(L.elapsedHHMM(ticket.first_notified_at || ticket.created_at, resolutionReached)) + '</strong></p>' : '') +
+          (showResolution && state.v33 && Object.keys(resolutionOptions).length ? '<div class="field"><label for="ticket-resolution-type">' +
             esc(t('plant.resolutionType')) + '</label><select id="ticket-resolution-type"' +
             (canSetResolution ? '' : ' disabled') + '>' +
             selectOptions(Object.assign({ '': t('ui.select') }, resolutionOptions), ticket.sla_resolution_type) +
@@ -3467,12 +3503,13 @@
           /* v7.9: contract SLA terms driving these clocks (LTSA tickets). */
           (ticket.is_ltsa && ticket.sla_reaction_minutes == null && state.contracts[ticket.site_id]
             ? '<div class="hint" style="margin-top:8px">' + esc(t('ticket.contractReq')) + '： ' +
-              esc(t('ticket.contractReqLine', {
+              (showResolution ? esc(t('ticket.contractReqLine', {
                 resp: state.contracts[ticket.site_id].response_hours != null
                   ? state.contracts[ticket.site_id].response_hours : '—',
                 res: state.contracts[ticket.site_id].resolve_hours != null
                   ? state.contracts[ticket.site_id].resolve_hours : '—'
-              })) +
+              })) : esc(t('ui.first.response')) + ' · ' +
+                esc(state.contracts[ticket.site_id].response_hours ?? '—') + ' ' + esc(t('ui.hours'))) +
               (state.contracts[ticket.site_id].availability_pct != null
                 ? ' · ' + esc(t('contract.availability')) + ' ' +
                   esc(String(state.contracts[ticket.site_id].availability_pct)) + '%'
@@ -3591,13 +3628,6 @@
             '<div class="sf-row"><span class="k">' + esc(t('detail.plannedCheckAt')) + '</span>' +
               '<span class="v">' + esc(fmtDate(ticket.planned_check_at)) + '</span></div>' +
             '</div>') +
-        (transitions.length
-          ? '<div class="card"><h2>' + esc(t('detail.transitions')) + '</h2>' +
-            '<div class="status-btns">' + transitions.map(function (to) {
-              return '<button class="btn btn-sm" data-transition="' + to + '">' +
-                esc(t('detail.transition.to')) + ' “' + esc(ticketStatusName(to, ticket.workflow_key)) + '”</button>';
-            }).join('') + '</div></div>'
-          : '') +
         '<div class="card"><h2>' + esc(t('detail.timeline')) + '</h2><ul class="timeline" id="timeline"></ul></div>' +
         (state.v3 && !isCustomer
           ? '<div class="card"><h2>' + esc(t('detail.relatedTickets')) + '</h2>' +
@@ -3716,13 +3746,17 @@
     };
 
     /* ----- transitions ----- */
-    view.querySelectorAll('[data-transition]').forEach(function (btn) {
-      btn.onclick = async function () {
-        var to = btn.getAttribute('data-transition');
-        // Re-check permission at click time (never trust the rendered button).
+    if (ticket.workflow_key !== 'master' || isCustomer) {
+      bindTicketStatusControl(view, ticket, transitions);
+      view.querySelector('#ticket-status-form').onsubmit = async function (event) {
+        event.preventDefault();
+        var btn = view.querySelector('#ticket-status-apply');
+        var select = view.querySelector('#ticket-status-next');
+        var to = select.value;
         var allowed = ticketTransitions(ticket, role, L.transitionCtx(ticket, state.profile));
-        if (allowed.indexOf(to) === -1) { toast(t('common.noPermission'), 'error'); return; }
+        if (allowed.indexOf(to) === -1) return;
         btn.disabled = true;
+        select.disabled = true;
         try {
           /* v7.11: close gate — a service report (with customer signature)
              must be uploaded before the ticket can be closed.
@@ -3813,7 +3847,7 @@
              notifications — that path never reaches here). */
           notifyTicketEvent('status_changed', Object.assign({}, ticket, { status: to }), null);
           /* v8.2: audit event so the timeline shows every transition. */
-          logTicketEvent(ticket.id, 'status', ticket.status + ' → ' + to);
+          await logTicketEvent(ticket.id, 'status', ticket.status + ' → ' + to);
           /* v3 F7: reopening a closed ticket leaves an internal timeline note
              (internal ⇒ does not stop the response clock). */
           if (ticket.status === 'closed' && to === 'open') {
@@ -3828,9 +3862,16 @@
           if (invErr) toast(t('parts.approval.inventoryFailed'), 'error');
           else toast(t('detail.transition.done'), 'ok');
           render();
-        } catch (e) { apiError(e); btn.disabled = false; }
+        } catch (e) {
+          var errorBox = view.querySelector('#ticket-status-error');
+          errorBox.textContent = translateRpcError(e.message || t('common.error'));
+          errorBox.hidden = false;
+        } finally {
+          select.disabled = false;
+          btn.disabled = select.value === ticket.status;
+        }
       };
-    });
+    }
 
     /* ----- photos ----- */
     renderGallery(photos, ticket);
@@ -4690,7 +4731,8 @@
     add(L.responseStoppedAt(ticket), t('detail.tl.responded'), 'responded');
     add(ticket.visited_at, t('detail.tl.visited'), 'visited');
     add(ticket.escalated_at, t('detail.tl.escalated'), 'escalated');
-    add(ticket.resolved_at || (ticket.status === 'closed' ? ticket.updated_at : null), t('detail.tl.resolved'), 'resolved');
+    add(ticket.resolved_at || (ticket.workflow_key !== 'master' && ticket.status === 'closed' ? ticket.updated_at : null),
+      t('detail.tl.resolved'), 'resolved');
     add(ticket.closed_at, t('detail.tl.closed'), 'closed');
     /* v8.2: audit events (status transitions + assignments). */
     (events || []).forEach(function (e) {
@@ -5288,15 +5330,9 @@
       add(t('ui.boot.on.site'), Array.isArray(sla.onsite_bands) ? bandText(sla.onsite_bands) : termText(sla.onsite));
       if (sla.working_schedule) add(t('plant.workingSchedule'), sla.working_schedule.start + '–' + sla.working_schedule.end);
       if (sla.availability) add(t('ui.availability.guarantee'), sla.availability_pct + '%');
-      Object.entries(resolutionTypes()).forEach(function (entry) {
-        var term = (sla.resolution_types || {})[entry[0]];
-        if (term) add(entry[1], termText(Object.assign({ enabled: true }, term)));
-      });
-      if (!Object.keys(sla.resolution_types || {}).length) add(t('ui.resolution.time'), termText(sla.resolution));
     } else if (L.isContractActive(contract)) {
       add(t('ui.first.response'), contract.response_hours != null ? formatHours(contract.response_hours) : '');
       add(t('ui.boot.on.site'), contract.onsite_hours != null ? formatHours(contract.onsite_hours) : '');
-      add(t('ui.resolution.time'), contract.resolve_hours != null ? formatHours(contract.resolve_hours) : '');
     }
     return rows.length ? '<h3>' + esc(t('ui.support.and.sla')) + '</h3><dl class="kv">' + rows.join('') + '</dl>' : '';
   }
@@ -5410,8 +5446,6 @@
         '<div class="field span2"><label for="nt-desc">' + esc(t('new.field.description')) + star('nt-desc') + '</label>' +
           '<textarea id="nt-desc"' + reqAttr('nt-desc') + '></textarea></div>' +
         '<section class="span2" id="nt-project-sla" hidden></section>' +
-        (state.v33 && !isCustomer ? '<div class="field" hidden><label for="nt-resolution-type">' +
-          esc(t('plant.resolutionType')) + '</label><select id="nt-resolution-type"></select></div>' : '') +
         (state.v36 && L.can('ticket.assign', state.profile.role) ?
           '<div class="field" hidden><label for="nt-subcontractor-tech">' + esc(t('company.technician')) +
           '</label><select id="nt-subcontractor-tech"></select></div>' : '') +
@@ -5634,15 +5668,6 @@
       var summary = document.getElementById('nt-project-sla');
       summary.innerHTML = newTicketProjectSla(selectedSite);
       summary.hidden = !summary.innerHTML;
-      var resolutionSelect = document.getElementById('nt-resolution-type');
-      if (resolutionSelect) {
-        var types = ((selectedSite || {}).plant_sla || {}).resolution_types || {};
-        var available = Object.entries(resolutionTypes()).filter(function (entry) { return types[entry[0]]; });
-        var previousResolution = resolutionSelect.value;
-        resolutionSelect.innerHTML = selectOptions(Object.assign({ '': t('ui.select') },
-          Object.fromEntries(available)), previousResolution);
-        resolutionSelect.closest('.field').hidden = !available.length;
-      }
       /* v6.1: route to the site's default support group. */
       var gsel = document.getElementById('nt-group');
       var st = state.sites.filter(function (x) { return x.id === siteSel.value; })[0];
@@ -5773,8 +5798,6 @@
           insData.intake_zone_id = zoneField.value;
           insData.intake_segment = categoryField.value;
         }
-        var resolution = document.getElementById('nt-resolution-type');
-        if (resolution && resolution.value) insData.sla_resolution_type = resolution.value;
         if (state.v7) {
           insData.tracker = trackerVal;
           /* v8 (#22): tracker binding wins, then segment binding. */
@@ -6503,7 +6526,8 @@
       if (read.error) throw read.error;
       await resolveNames(mail.map(function (m) { return m.author_id; }).concat(chat.flatMap(function (m) {
         return [m.author_id, m.recipient_id];
-      }), tasks.map(function (task) { return task.assignee_id; })).filter(Boolean));
+      }), tasks.map(function (task) { return task.assignee_id; }),
+      (events || []).map(function (event) { return event.actor_id; })).filter(Boolean));
       if (!container.isConnected) return;
 
       var milestones = [];
@@ -6522,7 +6546,8 @@
           var label = event.kind === 'status' ? statusLabelPair(event.detail, ticket.workflow_key) :
             event.detail && event.detail.indexOf('u:') === 0 ? displayName(event.detail.slice(2)) :
             event.detail && event.detail.indexOf('g:') === 0 ? groupName(event.detail.slice(2)) : event.detail;
-          add(event.created_at, t(event.kind === 'status' ? 'detail.tl.status' : 'detail.tl.assigned') + ' · ' + (label || ''), '');
+          var actor = event.actor_id ? ' · ' + displayName(event.actor_id) : '';
+          add(event.created_at, t(event.kind === 'status' ? 'detail.tl.status' : 'detail.tl.assigned') + ' · ' + (label || '') + actor, '');
         });
 
       var emailSections = threads.map(function (thread) {
