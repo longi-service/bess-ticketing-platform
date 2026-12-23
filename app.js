@@ -3426,7 +3426,7 @@
         (ctx.isAssignee && ['engineer', 'tech_manager'].includes(role)));
 
     /* ----- SLA badges ----- */
-    var clocks = L.ticketSla(ticket);
+    var clocks = L.ticketSla(resolutionReached ? Object.assign({}, ticket, { resolved_at: resolutionReached }) : ticket);
     function clockCard(key) {
       var c = clocks[key];
       var stopped = key === 'response' ? L.responseStoppedAt(ticket) :
