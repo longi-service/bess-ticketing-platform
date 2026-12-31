@@ -3,6 +3,10 @@
   'use strict';
   var catalogs = {
   "en": {
+    "assign.internalStaff": "Internal assignees",
+    "assign.noInternalStaff": "No eligible internal assignees for this project.",
+    "assign.noVendorTechnicians": "Mark the eligible contacts at {company} as subcontractor technicians so they appear here.",
+    "project.watchers.addDefaults": "Add project default watchers",
     "ticket.tab.communications": "Communications",
     "ticket.fields.currentStage": "Workflow fields",
     "project.watchers.default": "Default watcher",
@@ -513,6 +517,10 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "assign.internalStaff": "Assegnatari interni",
+    "assign.noInternalStaff": "Nessun assegnatario interno disponibile per questo progetto.",
+    "assign.noVendorTechnicians": "Contrassegna i contatti idonei di {company} come tecnici del subcontractor per visualizzarli qui.",
+    "project.watchers.addDefaults": "Aggiungi watcher di default del progetto",
     "ticket.tab.communications": "Comunicazioni",
     "ticket.fields.currentStage": "Campi del workflow",
     "project.watchers.default": "Watcher di default",
@@ -2083,6 +2091,10 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "assign.internalStaff": "Responsables internes",
+    "assign.noInternalStaff": "Aucun responsable interne éligible pour ce projet.",
+    "assign.noVendorTechnicians": "Marquez les contacts éligibles de {company} comme techniciens sous-traitants pour les afficher ici.",
+    "project.watchers.addDefaults": "Ajouter les abonnés par défaut du projet",
     "ticket.tab.communications": "Communications",
     "ticket.fields.currentStage": "Champs du workflow",
     "project.watchers.default": "Abonné par défaut",
@@ -3652,6 +3664,10 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "assign.internalStaff": "Interne Bearbeiter",
+    "assign.noInternalStaff": "Keine verfügbaren internen Bearbeiter für dieses Projekt.",
+    "assign.noVendorTechnicians": "Markieren Sie geeignete Kontakte von {company} als Subunternehmer-Techniker, damit sie hier erscheinen.",
+    "project.watchers.addDefaults": "Standardbeobachter des Projekts hinzufügen",
     "ticket.tab.communications": "Kommunikation",
     "ticket.fields.currentStage": "Workflow-Felder",
     "project.watchers.default": "Standardbeobachter",
@@ -5222,6 +5238,10 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "assign.internalStaff": "Responsables internos",
+    "assign.noInternalStaff": "No hay responsables internos disponibles para este proyecto.",
+    "assign.noVendorTechnicians": "Marca los contactos aptos de {company} como técnicos del subcontratista para que aparezcan aquí.",
+    "project.watchers.addDefaults": "Añadir observadores predeterminados del proyecto",
     "ticket.tab.communications": "Comunicaciones",
     "ticket.fields.currentStage": "Campos del flujo de trabajo",
     "project.watchers.default": "Observador predeterminado",
@@ -6792,6 +6812,10 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "assign.internalStaff": "Responsáveis internos",
+    "assign.noInternalStaff": "Não há responsáveis internos disponíveis para este projeto.",
+    "assign.noVendorTechnicians": "Marque os contactos elegíveis de {company} como técnicos do subcontratado para que apareçam aqui.",
+    "project.watchers.addDefaults": "Adicionar observadores padrão do projeto",
     "ticket.tab.communications": "Comunicações",
     "ticket.fields.currentStage": "Campos do fluxo de trabalho",
     "project.watchers.default": "Observador padrão",
@@ -8362,6 +8386,10 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "assign.internalStaff": "内部分配对象",
+    "assign.noInternalStaff": "此项目没有符合条件的内部人员。",
+    "assign.noVendorTechnicians": "将 {company} 中符合条件的联系人标记为分包商技术人员后，他们会显示在这里。",
+    "project.watchers.addDefaults": "添加项目默认关注者",
     "ticket.tab.communications": "沟通记录",
     "ticket.fields.currentStage": "流程字段",
     "project.watchers.default": "默认关注者",

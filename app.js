@@ -453,6 +453,13 @@
         state.zoneMembers = zoneMembers.data || [];
       } catch (e) {}
     }
+    state.v52 = false;
+    if (state.v44) {
+      try {
+        var staffProbe = await sb.rpc('ticket_project_staff', { p_site: null });
+        state.v52 = !staffProbe.error;
+      } catch (e) {}
+    }
     state.v42 = false;
     if (state.v15) {
       try {
@@ -3608,12 +3615,12 @@
         '</div>' +
         (canAssign
           ? '<details class="card ticket-assignment" id="ticket-assignment"><summary>' + esc(t('detail.assignment')) +
-            '<span class="muted"> · ' + esc(ticket.assigned_to ? displayName(ticket.assigned_to) : t('common.none')) +
+            '<span class="muted"> · ' + esc(ticketAssigneeName(ticket)) +
             '</span></summary><div id="assign-box"><div class="empty">' +
             esc(t('common.loading')) + '</div></div></details>'
           : '<div class="card"><h2>' + esc(t('detail.assignment')) + '</h2>' +
             '<div class="sf-row"><span class="k">' + esc(t('detail.assignee')) + '</span>' +
-              '<span class="v">' + esc(displayName(ticket.assigned_to)) + '</span></div>' +
+              '<span class="v">' + esc(ticketAssigneeName(ticket)) + '</span></div>' +
             '<div class="sf-row"><span class="k">' + esc(t('detail.plannedCheckAt')) + '</span>' +
               '<span class="v">' + esc(fmtDate(ticket.planned_check_at)) + '</span></div>' +
             '</div>') +
@@ -3649,6 +3656,8 @@
               '<button class="btn btn-sm" id="tk-contact-new-btn">+ ' + esc(t('contacts.new')) + '</button></div>' +
             '<div class="muted" style="margin-bottom:4px">' + esc(t('detail.watchers')) + '</div>' +
             '<div id="tk-watchers"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
+            (state.v52 && ticketSite && !inboxTicket ? '<button type="button" class="btn btn-sm" id="tk-add-project-watchers">' +
+              esc(t('project.watchers.addDefaults')) + '</button>' : '') +
             '<div style="display:flex;gap:6px;margin-top:8px">' +
               '<select id="tk-watcher-add" style="flex:1"></select>' +
               '<button class="btn btn-sm" id="tk-watcher-add-btn">+ ' + esc(t('common.add')) + '</button></div>' +
@@ -4387,6 +4396,17 @@
       var wr = await sb.from('ticket_watchers').select('*').eq('ticket_id', ticket.id);
       var watchers = wr.error ? [] : (wr.data || []);
       await resolveNames(watchers.map(function (w) { return w.user_id; }));
+      var addDefaults = document.getElementById('tk-add-project-watchers');
+      if (addDefaults) addDefaults.onclick = async function () {
+        addDefaults.disabled = true;
+        try {
+          var result = await sb.rpc('add_ticket_project_watchers', { p_ticket: ticket.id });
+          if (result.error) throw result.error;
+          toast(t('common.saved'), 'ok');
+          if (wBox.isConnected) await loadTicketPeople(ticket);
+        } catch (error) { apiError(error); }
+        finally { addDefaults.disabled = false; }
+      };
       var linkedW = {};
       watchers.forEach(function (w) { linkedW[w.user_id] = true; });
       var watcherRows = watchers.map(function (w) {
@@ -4534,14 +4554,23 @@
     }
   }
 
+  function ticketAssigneeName(ticket) {
+    var contact = ticket.assigned_subcontractor_contact_id &&
+      state.contacts.find(function (person) { return person.id === ticket.assigned_subcontractor_contact_id; });
+    if (ticket.assigned_to) return displayName(ticket.assigned_to);
+    return contact ? [contact.first_name, contact.last_name].filter(Boolean).join(' ') || contact.email : t('common.none');
+  }
+
   async function renderAssignBox(ticket, done) {
     var box = document.getElementById('assign-box');
     var res;
+    var eligibleRoles = state.v52 ? ['admin','dispatcher','pm','engineer','tech_manager'] : ['engineer','tech_manager'];
     try {
       /* v4: extra columns feed the assignment recommendation. */
       res = await sb.from('profiles').select('id,display_name,email,country,country_code,regions,skills,remote_capable')
-        .in('role', ['engineer', 'tech_manager']).eq('is_active', true).order('display_name');
+        .in('role', eligibleRoles).eq('is_active', true).order('display_name');
     } catch (e) { res = { error: e }; }
+    if (!box || !box.isConnected) return;
     if (res.error) {
       box.innerHTML = '<div class="inline-err">' + esc(res.error.message || t('common.error')) + '</div>';
       return;
@@ -4555,20 +4584,24 @@
     var teamIds = dedicated ? new Set(teamMemberIds(dedicated.id, 'profile')) : null;
     if (state.v44) {
       var candidates = await sb.rpc('ticket_assignment_candidates', { p_ticket: ticket.id });
+      if (!box.isConnected) return;
       if (candidates.error) {
         box.innerHTML = '<div class="inline-err">' + esc(candidates.error.message) + '</div>';
         return;
       }
-      var allowed = new Set(candidates.data.map(function (candidate) { return candidate.id; }));
+      var allowed = new Set((candidates.data || []).map(function (candidate) { return candidate.id; }));
       engs = engs.filter(function (engineer) { return allowed.has(engineer.id); });
     } else if (teamIds) {
       engs = engs.filter(function (engineer) { return teamIds.has(engineer.id); });
     }
     var ranked = L.rankEngineers(engs, site.country);
-    var subcontractorAssignment = state.v36 && (subcontractorTechnicians(site).length || ticket.assigned_subcontractor_contact_id);
+    var technicians = state.v36 ? subcontractorTechnicians(site) : [];
+    var subcontractorAssignment = state.v36 && (technicians.length || ticket.assigned_subcontractor_contact_id);
+    var vendor = state.v36 && state.subcontractors.find(function (company) { return company.id === site.subcontractor_id; });
+    var assigned = Boolean(ticket.assigned_to || ticket.assigned_subcontractor_contact_id);
     box.innerHTML =
       '<dl class="kv" style="margin-bottom:12px">' +
-        '<dt>' + esc(t('detail.assignee')) + '</dt><dd>' + esc(displayName(ticket.assigned_to)) + '</dd>' +
+        '<dt>' + esc(t('detail.assignee')) + '</dt><dd>' + esc(ticketAssigneeName(ticket)) + '</dd>' +
         '<dt>' + esc(t('detail.plannedCheckAt')) + '</dt><dd>' + esc(fmtDate(ticket.planned_check_at)) + '</dd>' +
         /* v6.1: routed support group on the assignee card. */
         (state.v61
@@ -4584,20 +4617,23 @@
               ((dedicated ? dedicated.id : ticket.assigned_group_id) === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>';
           }).join('') + '</select></div>'
         : '') +
-      '<div class="field"><label>' + esc(t('assign.ranked')) +
+      '<div class="field"><label>' + esc(t(state.v52 ? 'assign.internalStaff' : 'assign.ranked')) +
         (siteRegion ? ' <span class="muted">· ' + esc(t('assign.siteRegion')) + ': ' +
           esc(regionName(siteRegion)) + '</span>' : '') + '</label>' +
-        candidateListHtml(ranked, ticket.assigned_to, 'assign-eng') + '</div>' +
+        (ranked.length ? candidateListHtml(ranked, ticket.assigned_to, 'assign-eng') :
+          '<p class="hint">' + esc(t('assign.noInternalStaff')) + '</p>') + '</div>' +
       '<div class="field"><label>' + esc(t('detail.plannedCheckAt')) + '</label>' +
         '<input type="datetime-local" id="assign-planned" value="' + fmtInputDateTime(ticket.planned_check_at) + '"></div>' +
       (subcontractorAssignment ? '<div class="field"><label for="assign-subcontractor-tech">' +
-        esc(t('company.technician')) + '</label><select id="assign-subcontractor-tech">' +
+        esc(t('company.technician')) + (vendor ? ' · ' + esc(vendor.company_name) : '') +
+        '</label><select id="assign-subcontractor-tech">' +
         subcontractorTechnicianOptions(site, ticket.assigned_subcontractor_contact_id || '') +
         '</select><button class="btn btn-sm" id="assign-subcontractor-save">' + esc(t('common.save')) +
-        '</button></div>' : '') +
+        '</button></div>' : vendor && state.v52
+          ? '<p class="hint">' + esc(t('assign.noVendorTechnicians', { company: vendor.company_name })) + '</p>' : '') +
       '<div class="form-actions">' +
         '<button class="btn btn-primary btn-sm" id="assign-btn">' +
-          esc(ticket.assigned_to ? t('detail.reassign') : t('detail.assign')) + '</button>' +
+          esc(assigned ? t('detail.reassign') : t('detail.assign')) + '</button>' +
         (ticket.assigned_to ? '<button class="btn btn-sm" id="unassign-btn">' + esc(t('detail.unassign')) + '</button>' : '') +
       '</div>';
     var saveTechnician = document.getElementById('assign-subcontractor-save');
@@ -4610,6 +4646,11 @@
         var result = await sb.from('tickets').update(patch)
           .eq('id', ticket.id).select('id').single();
         if (result.error) throw result.error;
+        if (id) {
+          var person = technicians.find(function (contact) { return contact.id === id; });
+          if (person) await logTicketEvent(ticket.id, 'assigned',
+            [person.first_name, person.last_name].filter(Boolean).join(' ') || person.email);
+        }
         await render();
       } catch (error) { apiError(error); saveTechnician.disabled = false; }
     };
@@ -5713,7 +5754,8 @@
     var teamProfiles = [];
     var teamAssignee = document.getElementById('nt-team-assignee');
     if (teamAssignee) {
-      sb.from('profiles').select('id,display_name,email').in('role', ['engineer', 'tech_manager'])
+      sb.from('profiles').select('id,display_name,email')
+        .in('role', state.v52 ? ['admin','dispatcher','pm','engineer','tech_manager'] : ['engineer','tech_manager'])
         .eq('is_active', true).order('display_name').then(function (result) {
           if (!teamAssignee.isConnected || result.error) return;
           teamProfiles = result.data || [];
@@ -9120,7 +9162,7 @@
   function subcontractorTechnicians(site) {
     if (!site || !site.subcontractor_id) return [];
     var group = dedicatedProjectGroup(site);
-    var eligible = group ? new Set(teamMemberIds(group.id, 'contact')) : null;
+    var eligible = group && !state.v52 ? new Set(teamMemberIds(group.id, 'contact')) : null;
     return companyPeople(site.subcontractor_id, 'subcontractor').filter(function (person) {
       return person.is_active !== false && person.is_subcontractor_technician && (!eligible || eligible.has(person.id));
     });
