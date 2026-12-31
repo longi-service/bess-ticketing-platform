@@ -1356,7 +1356,8 @@
       viewLogin(false); return;
     }
     if (!requireAuth(route)) return;
-    renderShell(route.name === 'site' ? 'sites' : route.name);
+    if (route.name !== 'detail') ticketWorkspace = null;
+    renderShell(route.name === 'site' ? 'sites' : ['new', 'detail'].includes(route.name) ? 'tickets' : route.name);
     var view = document.getElementById('view');
     view.innerHTML = '<div class="empty">' + esc(t('common.loading')) + '</div>';
     try {
@@ -1411,7 +1412,6 @@
           ? [{ id: 'inbox', href: '#/inbox', label: 'Inbox', perm: 'site.view' }] : [])
       ] },
       { title: t('nav.group.work'), links: [
-        { id: 'new',       href: '#/new',       label: t('nav.newTicket'), perm: 'ticket.create' },
         { id: 'tickets',   href: '#/tickets',   label: t('nav.tickets'),   perm: null },
         ...(state.v29 && p.role !== 'customer' ? [{ id: 'tasks', href: '#/tasks', label: t('task.mine') }] : []),
         { id: 'parts',     href: '#/parts',     label: t('nav.parts'),     perm: 'part.view' },
@@ -2521,8 +2521,9 @@
     }
 
     var role = state.profile.role;
-    var filtersActive = !!(f.status || f.priority || f.source || f.site || f.segment || f.assignee ||
-                           f.q || f.tag || f.customer || f.unassignedOnly || f.contractOnly || f.group);
+    var extraFilterCount = [f.status, f.tracker, f.priority, f.source, f.segment, f.assignee,
+      f.group, f.tag, f.customer, f.unassignedOnly, f.contractOnly, f.site && f.subtree].filter(Boolean).length;
+    var filtersActive = Boolean(extraFilterCount || f.site || f.q);
     var scopeLimited = role === 'customer';
     /* v3 D7: "Showing X of Y" = loaded rows vs. filter matches (all pages). */
     function scopeLineInner(loaded) {
@@ -2576,8 +2577,12 @@
         '"><div class="filters">' +
         '<div class="f search"><label for="f-q">' + esc(t('common.search')) + '</label>' +
           '<input type="text" id="f-q" placeholder="' + esc(t('list.searchPh')) + '" value="' + esc(f.q) + '"></div>' +
+        '<div class="f ticket-filter-project"><label for="f-site">' + esc(t('list.filter.site')) + '</label>' +
+          '<select id="f-site">' + siteOpts + '</select></div>' +
         '<button class="btn ticket-filter-toggle" id="ticket-filter-toggle" aria-controls="ticket-filter-options" aria-expanded="' +
-          Boolean(state.ticketFiltersExpanded) + '">' + esc(t('list.mobileFilters')) + '</button>' +
+          Boolean(state.ticketFiltersExpanded) + '">' + esc(t('list.mobileFilters')) +
+          (extraFilterCount ? ' <span class="tab-count">' + extraFilterCount + '</span>' : '') + '</button>' +
+        '<button class="btn" id="f-clear"' + (filtersActive ? '' : ' hidden') + '>' + esc(t('common.clear')) + '</button>' +
         '<div class="ticket-filter-options" id="ticket-filter-options">' +
         '<div class="f ticket-mobile-sort"><label for="ticket-mobile-sort">' + esc(t('list.mobileSort')) + '</label>' +
           '<select id="ticket-mobile-sort">' + selectOptions(sortChoices, sort.key + ':' + sort.dir) + '</select></div>' +
@@ -2600,8 +2605,6 @@
             return '<option value="' + esc(s.key) + '"' + (f.source === s.key ? ' selected' : '') + '>' +
               esc(sourceLabel(s.key)) + '</option>';
           }).join('') + '</select></div>' +
-        '<div class="f"><label>' + esc(t('list.filter.site')) + '</label>' +
-          '<select id="f-site">' + siteOpts + '</select></div>' +
         /* v9 (#25): include subprojects in the project filter */
         ('<div class="f"><label>&nbsp;</label><label class="checkbox" style="padding-top:6px">') +
           '<input type="checkbox" id="f-subtree"' + (f.subtree ? ' checked' : '') + '> ' +
@@ -2651,7 +2654,6 @@
         '</div></div>' +
       '</div></div>' +
       '<div class="ticket-filter-actions">' +
-        '<button class="btn btn-sm" id="f-clear">' + esc(t('common.clear')) + '</button>' +
         (canExport ? '<button class="btn btn-sm" id="export-csv">' + esc(t('list.exportCsv')) + '</button>' : '') +
         viewsSel +
         '<button class="btn btn-sm" id="view-save">' + esc(t('list.saveView')) + '</button>' +
@@ -3073,8 +3075,9 @@
       Object.assign({ '': 'Select tracker' }, MASTER_TRACKERS);
   }
 
-  function masterField(label, name, control) {
-    return '<div class="field"><label for="' + name + '">' + esc(label) + '</label>' + control + '</div>';
+  function masterField(label, name, control, required) {
+    return '<div class="field"><label for="' + name + '">' + esc(label) +
+      (required ? '<span class="req"> *</span>' : '') + '</label>' + control + '</div>';
   }
 
   function masterSelect(name, options, value, multiple) {
@@ -3103,9 +3106,9 @@
     return matches[0].id;
   }
 
-  function masterProductFields(prefix) {
+  function masterProductFields(prefix, required) {
     return masterField('Product category', prefix + '-product-category', masterSelect(prefix + '-product-category', {})) +
-      masterField('Product code', prefix + '-product', masterSelect(prefix + '-product', {}));
+      masterField('Product code', prefix + '-product', masterSelect(prefix + '-product', {}), required);
   }
 
   function bindMasterProducts(prefix, products, selected, segment, initialCategory) {
@@ -3191,11 +3194,11 @@
       var rule = lookup[key];
       var name = 'master-' + key;
       var value = values[key];
-      if (key === 'tracker') return masterField(rule.label, name, masterSelect(name, masterTrackerOptions(plant), ticket.tracker));
+      if (key === 'tracker') return masterField(rule.label, name, masterSelect(name, masterTrackerOptions(plant), ticket.tracker), rule.required);
       if (key === 'site_id') return masterField(rule.label, name, masterSelect(name, Object.fromEntries(state.sites
-        .filter(function (site) { return !site.is_inbox; }).map(function (site) { return [site.id, site.name]; })), ticket.site_id));
+        .filter(function (site) { return !site.is_inbox; }).map(function (site) { return [site.id, site.name]; })), ticket.site_id), rule.required);
       if (key === 'customer_id') return masterCustomerField('master', ticket.customer_id);
-      if (key === 'product_id') return masterProductFields('master');
+      if (key === 'product_id') return masterProductFields('master', rule.required);
       if (key === 'payment_status' && plant && plant.support_type === 'ltsa') {
         return '<p>Payment status · ' + esc(MASTER_ENUMS.payment_status[plant.payment_status] || 'Not recorded in project settings') + '</p>';
       }
@@ -3207,14 +3210,14 @@
       if (key === 'solution' || key === 'tests_performed') choices = Object.fromEntries(options.filter(function (item) {
         return item.field === key;
       }).map(function (item) { return [item.value, item.value]; }));
-      if (choices) return masterField(rule.label, name, masterSelect(name, choices, value, key === 'tests_performed'));
+      if (choices) return masterField(rule.label, name, masterSelect(name, choices, value, key === 'tests_performed'), rule.required);
       if (key === 'description' || key === 'serial_number') value = ticket[key];
       if (key === 'warranty_years') value = value ?? 5;
       var control = ['description','troubleshooting_notes','approval_note'].includes(key)
         ? '<textarea id="' + name + '">' + esc(value || '') + '</textarea>'
         : '<input id="' + name + '" type="' + (key === 'sale_date' ? 'date' : key === 'warranty_years' ? 'number' : 'text') +
           '"' + (key === 'warranty_years' ? ' min="0" max="100"' : '') + ' value="' + esc(value ?? '') + '">';
-      return masterField(rule.label, name, control);
+      return masterField(rule.label, name, control, rule.required);
     }
 
     var edges = (state.wfTrans.master || {})[ticket.status] || [];
@@ -3230,13 +3233,13 @@
           ({ltsa:'LTSA',std_sla:'SLA'})[plant.support_type] || 'No contract',
           ({ standard: 'Standard support', sla: 'SLA coverage' })[ticket.support_coverage]].filter(Boolean).join(' · ') : '';
     bindTicketStatusControl(box.closest('#view'), ticket, edges);
-    box.innerHTML = '<h2>Master workflow · ' + esc(ticketStatusName(ticket.status, 'master')) + '</h2>' +
+    box.innerHTML = '<h2>' + esc(t('ticket.fields.currentStage')) + '</h2>' +
       (metadata ? '<p class="muted">' + esc(metadata) + '</p>' : '') +
       (ticket.tracker === 'quotation_request' ? '<p>Quotation workflow pending configuration.</p>' : '') +
       (plant && plant.is_inbox ? '<p>Route the email to a project before starting verification.</p>' : '') +
-      '<form id="master-workflow-form"><fieldset class="nt-grid"' + (canEditFields ? '' : ' disabled') + '>' +
+      '<form id="master-workflow-form"><fieldset class="ticket-field-grid"' + (canEditFields ? '' : ' disabled') + '>' +
       fields.map(field).join('') + '</fieldset><div class="inline-err" role="alert" hidden></div>' +
-      '<div class="form-actions">' +
+      '<div class="form-actions ticket-stage-actions">' +
       (canEditFields && fields.length ? '<button class="btn" type="submit">' +
         (ticket.status === 'payment_check' ? 'Verify payment status' : 'Save fields') + '</button>' : '') +
       (ticket.status === 'open' && editable ? '<button type="button" class="btn" id="master-request-info">Request information</button>' : '') +
@@ -3334,6 +3337,49 @@
         errorBox.hidden = false;
       } finally { if (submission) submission.disabled = false; }
     };
+  }
+
+  var ticketWorkspace = null;
+
+  function ticketWorkspacePanel(key, content) {
+    return '<section id="ticket-panel-' + key + '" role="tabpanel" aria-labelledby="ticket-tab-' +
+      key + '" tabindex="0" data-ticket-panel="' + key + '">' + content + '</section>';
+  }
+
+  function bindTicketWorkspace(view, tabs, active) {
+    var buttons = Array.from(tabs.querySelectorAll('[role="tab"]'));
+    var panels = Array.from(view.querySelectorAll('[data-ticket-panel]'));
+    function show(key) {
+      buttons.forEach(function (button) {
+        var selected = button.dataset.ticketTab === key;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        button.classList.toggle('active', selected);
+      });
+      panels.forEach(function (panel) { panel.hidden = panel.dataset.ticketPanel !== key; });
+      active.tab = key;
+    }
+    tabs.onclick = function (event) {
+      var button = event.target.closest('[data-ticket-tab]');
+      if (button) show(button.dataset.ticketTab);
+    };
+    tabs.onkeydown = function (event) {
+      var index = buttons.indexOf(event.target);
+      if (index < 0) return;
+      var next;
+      switch (event.key) {
+        case 'ArrowLeft': next = (index + buttons.length - 1) % buttons.length; break;
+        case 'ArrowRight': next = (index + 1) % buttons.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = buttons.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      show(buttons[next].dataset.ticketTab);
+      buttons[next].focus();
+    };
+    show(active.tab);
+    return show;
   }
 
   async function viewTicketDetail(view, id, target, item) {
@@ -3443,38 +3489,41 @@
         '<span class="clock-time">' + esc(sub) + '</span></div></div>';
     }
 
+    if (!view.isConnected) return;
     /* ----- header ----- */
-    var html =
-      '<button class="btn btn-sm" id="back-btn" style="margin-bottom:12px">← ' + esc(t('detail.backToList')) + '</button>' +
+    var header =
+      '<header class="ticket-header">' +
+      '<div class="ticket-header-tools">' +
+      '<button class="btn btn-sm" id="back-btn">← ' + esc(t('detail.backToList')) + '</button>' +
       /* v4: print icon is inline SVG (no emoji). */
       /* v5: customers can print their own ticket's service report too —
          the report body filters to public comments only and skips the
          parts section for customers (no part.view). */
-      ' <button class="btn btn-sm" id="print-report-btn" style="margin-bottom:12px">' +
+      ' <button class="btn btn-sm" id="print-report-btn">' +
         '<span class="note-ic">' + icon('printer', 12) + '</span> ' +
         esc(t('detail.printReport')) + '</button>' +
-      (role === 'admin' ? ' <button class="btn btn-sm btn-danger" id="delete-ticket-btn" style="margin-bottom:12px">' +
+      (role === 'admin' ? ' <button class="btn btn-sm btn-danger" id="delete-ticket-btn">' +
         esc(t('ticket.delete')) + '</button>' : '') +
-      '<div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
+      '</div><div class="detail-head"><span class="tnum">' + esc(L.formatTicketNo(ticket.ticket_no)) + '</span>' +
         (ticket.status === 'open' ? badge('status-open', t('ui.statusNew')) : statusBadge(ticket.status, ticket.workflow_key)) + priBadge(ticket.priority) +
         trackerBadge(ticket.tracker) +
-        badge('status-open', ticketSourceLabel(ticket)) +
         (ticket.is_ltsa ? badge('escalated', t('detail.contractTicket')) : '') +
         (ticket.escalated ? badge('escalated', t('detail.escalated')) : '') +
-        (state.v3 ? tagPills(ticket.tags) : '') + '</div>' +
+        '</div>' +
       '<h1 class="detail-title">' + esc(ticketHeading(ticket, state.sites.find(function (site) { return site.id === ticket.site_id; }))) + '</h1>' +
-      '<form class="ticket-status-control" id="ticket-status-form"><label for="ticket-status-next">' +
+      (!ticket.site_id && ticket.intake_zone_id ? '<p class="ticket-header-meta muted">' +
+        esc([zonePath(state.zones.find(function (zone) { return zone.id === ticket.intake_zone_id; })),
+          ticket.intake_segment ? segmentLabel(ticket.intake_segment) : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
+      (externalTechnician ? '<p class="ticket-header-meta">' + esc(t('company.technician')) + ' · <strong>' +
+        esc([externalTechnician.first_name, externalTechnician.last_name].filter(Boolean).join(' ')) + '</strong></p>' : '') +
+      (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
+      '<div class="ticket-header-actions"><form class="ticket-status-control" id="ticket-status-form"><label for="ticket-status-next">' +
         esc(t('detail.transitions')) + '</label><div class="mail-actions">' +
         '<select id="ticket-status-next" disabled>' + ticketStatusOptions(ticket, []) + '</select>' +
         '<button class="btn btn-primary btn-sm" type="submit" id="ticket-status-apply" value="transition"' +
         (ticket.workflow_key === 'master' && !isCustomer ? ' form="master-workflow-form"' : '') + ' disabled>' +
         esc(t('common.save')) + '</button></div><div class="inline-err" id="ticket-status-error" role="alert" hidden></div></form>' +
-      (!ticket.site_id && ticket.intake_zone_id ? '<p class="muted">' +
-        esc([zonePath(state.zones.find(function (zone) { return zone.id === ticket.intake_zone_id; })),
-          ticket.intake_segment ? segmentLabel(ticket.intake_segment) : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
-      (externalTechnician ? '<p>' + esc(t('company.technician')) + ' · <strong>' +
-        esc([externalTechnician.first_name, externalTechnician.last_name].filter(Boolean).join(' ')) + '</strong></p>' : '') +
-      (state.v26 && !isCustomer ? '<div id="ticket-communication-heading"></div>' : '') +
+      '<div class="ticket-header-secondary">' +
       (canTriageEmail ? '<button class="btn btn-primary btn-sm" id="link-inbox-email">' +
         esc(t('ticketMail.linkToTicket')) + '</button> ' : '') +
       (canRoute ? '<button class="btn btn-sm" id="route-ticket">' +
@@ -3482,9 +3531,34 @@
       (canTakeCharge ? ('<button class="btn btn-primary btn-sm" id="take-charge">' + esc(t('ui.take.charge')) + '</button>') : '') +
       (state.v28 && !isCustomer ? '<button class="btn btn-sm" id="ticket-overview-btn">' +
         esc(t('ticketReader.timeline')) + '</button>' : '') +
-      '<div class="t-detail">' +
-      '<div>' + // left column: work area
-        (ticket.workflow_key === 'master' && !isCustomer ? '<section class="card" id="master-workflow"></section>' : '') +
+      '</div></div></header>';
+    var masterCard = ticket.workflow_key === 'master' && !isCustomer
+      ? '<section class="card" id="master-workflow"></section>' : '';
+    var overview = '<div class="t-detail"><div class="ticket-panel-stack">' + masterCard +
+        '<div class="card"><div class="ticket-card-heading"><h2>' + esc(t('detail.description')) + '</h2>' +
+          (canEditCore ? '<button class="btn btn-sm" id="edit-core-btn">' +
+            esc(t('detail.editTicket')) + '</button>' : '') + '</div>' +
+          '<div class="ticket-description">' + esc(ticket.description || '—') + '</div>' +
+          '<dl class="ticket-field-values">' +
+            '<div><dt>' + esc(t('detail.serialNumber')) + '</dt><dd>' + esc(ticket.serial_number || '—') + '</dd></div>' +
+            (ticket.firmware_version ? '<div><dt>' + esc(t('detail.firmwareVersion')) + '</dt><dd>' + esc(ticket.firmware_version) + '</dd></div>' : '') +
+            (ticket.error_code ? '<div><dt>' + esc(t('detail.errorCode')) + '</dt><dd>' + esc(ticket.error_code) + '</dd></div>' : '') +
+            (ticket.actions_taken ? '<div><dt>' + esc(t('detail.actionsTaken')) + '</dt><dd>' + esc(ticket.actions_taken) + '</dd></div>' : '') +
+            /* v9.1 (#4, R4): tags are a visible, labelled field — the header
+               pills only render when tags exist, so an untagged ticket
+               showed no tags field at all. */
+            (state.v3 ? '<div><dt>' + esc(t('new.field.tags')) + '</dt><dd>' +
+              (ticket.tags && ticket.tags.length ? tagPills(ticket.tags) : '—') + '</dd></div>' : '') +
+          '</dl>' +
+        '</div>' +
+        (state.v7 && ticket.workflow_key !== 'master'
+          ? '<div class="card"><h2>' + esc(t('cf.title')) + '</h2>' +
+          '<div id="cf-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
+          (canEditCore ? '<div style="margin-top:10px"><button class="btn btn-sm" id="cf-edit-btn">' +
+            esc(t('common.edit')) + '</button></div>' : '') +
+        '</div>'
+          : '') +
+      '</div><aside class="ticket-panel-stack">' +
         '<div class="card"><h2>' + esc(t('detail.sla')) + '</h2>' +
           (!isCustomer && ticket.first_notified_at ? '<p>' + esc(t('new.notificationTime')) + ' · ' +
             esc(fmtDate(ticket.first_notified_at)) + '</p>' : '') +
@@ -3518,93 +3592,6 @@
               '</div>'
             : '') +
         '</div>' +
-        '<div class="card"><h2>' + esc(t('detail.requiredFields')) + '</h2>' +
-          '<dl class="kv">' +
-            '<dt>' + esc(t('detail.serialNumber')) + '</dt><dd>' + esc(ticket.serial_number || '—') + '</dd>' +
-            (ticket.firmware_version ? '<dt>' + esc(t('detail.firmwareVersion')) + '</dt><dd>' + esc(ticket.firmware_version) + '</dd>' : '') +
-            (ticket.error_code ? '<dt>' + esc(t('detail.errorCode')) + '</dt><dd>' + esc(ticket.error_code) + '</dd>' : '') +
-            (ticket.actions_taken ? '<dt>' + esc(t('detail.actionsTaken')) + '</dt><dd>' + esc(ticket.actions_taken) + '</dd>' : '') +
-            /* v9.1 (#4, R4): tags are a visible, labelled field — the header
-               pills only render when tags exist, so an untagged ticket
-               showed no tags field at all. */
-            (state.v3 ? '<dt>' + esc(t('new.field.tags')) + '</dt><dd>' +
-              (ticket.tags && ticket.tags.length ? tagPills(ticket.tags) : '—') + '</dd>' : '') +
-          '</dl></div>' +
-        '<div class="card"><h2>' + esc(t('detail.description')) + '</h2>' +
-          '<div style="white-space:pre-wrap">' + esc(ticket.description || '—') + '</div>' +
-          (canEditCore ? '<div style="margin-top:10px"><button class="btn btn-sm" id="edit-core-btn">' +
-            esc(t('detail.editTicket')) + '</button></div>' : '') +
-        '</div>' +
-        '<div class="card"><h2>' + esc(t('detail.fieldReport')) + '</h2>' +
-          '<dl class="kv">' +
-            '<dt>' + esc(t('detail.visitedAt')) + '</dt><dd>' + esc(fmtDate(ticket.visited_at)) + '</dd>' +
-            '<dt>' + esc(t('detail.problemCategory')) + '</dt><dd>' + esc(ticket.problem_category || '—') + '</dd>' +
-            '<dt>' + esc(t('detail.resolution')) + '</dt><dd style="white-space:pre-wrap">' + esc(ticket.resolution || '—') + '</dd>' +
-          '</dl>' +
-          (canFieldReport ? '<div style="margin-top:10px"><button class="btn btn-sm" id="fieldreport-btn">' +
-            esc(t('common.edit')) + '</button></div>' : '') +
-        '</div>' +
-        (state.v37 ? '<section class="card" id="ticket-repository"></section>' : '') +
-        /* v7.11: service reports (mandatory before close, with signature). */
-        (!isCustomer && state.v7
-          ? '<div class="card"><h2>' + esc(t('ticket.serviceReport')) + '</h2>' +
-            '<div id="report-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
-            '<div style="margin-top:10px"><button class="btn btn-sm btn-primary" id="report-upload-btn">' +
-              esc(t('ticket.uploadReport')) + '</button></div></div>'
-          : '') +
-        /* v7.14: custom fields bound to this ticket's tracker. */
-        (state.v7 && ticket.workflow_key !== 'master'
-          ? '<div class="card"><h2>' + esc(t('cf.title')) + '</h2>' +
-          '<div id="cf-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
-          (canEditCore ? '<div style="margin-top:10px"><button class="btn btn-sm" id="cf-edit-btn">' +
-            esc(t('common.edit')) + '</button></div>' : '') +
-        '</div>'
-          : '') +
-        '<div class="card"><h2>' + esc(t('detail.photos')) + '</h2>' +
-          '<div id="photo-gallery"></div>' +
-          (canUpload
-            ? '<div style="margin-top:10px"><input type="file" id="photo-input" accept="image/*,video/*" multiple>' +
-              '<div class="hint" style="font-size:12px;color:var(--text-muted);margin:6px 0">' +
-              esc(t('detail.photos.hint')) + '</div>' +
-              '<button class="btn btn-sm btn-primary" id="photo-upload-btn">' + esc(t('common.upload')) + '</button></div>'
-            : '') +
-        '</div>' +
-        '<div id="parts-block"></div>' +
-        (state.v3 && !isCustomer
-          ? '<div class="card"><h2 class="section-title">' + esc(t('detail.fieldActivity')) + '</h2>' +
-            '<div class="fact-grid">' +
-              '<div class="fact"><span class="fact-label">' + esc(t('detail.onsiteFrom')) + '</span>' +
-                '<span class="fact-value">' + esc(ticket.onsite_from ? fmtDate(ticket.onsite_from) : '—') + '</span></div>' +
-              '<div class="fact"><span class="fact-label">' + esc(t('detail.onsiteTo')) + '</span>' +
-                '<span class="fact-value">' + esc(ticket.onsite_to ? fmtDate(ticket.onsite_to) : '—') + '</span></div>' +
-            '</div>' +
-            '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">' +
-              '<button class="btn btn-sm" id="onsite-edit-btn">' + esc(t('detail.setOnsiteDates')) + '</button>' +
-              (canAssign ? '<button class="btn btn-sm btn-primary" id="book-resource-btn">' +
-                esc(t('detail.bookResource')) + '</button>' : '') +
-            '</div></div>'
-          : '') +
-        '<div class="card"><h2>' + esc(t('detail.comments')) + '</h2>' +
-          '<div class="tabs" id="comment-tabs">' +
-            '<button data-tab="public" class="active">' + esc(t('detail.comments.public')) + '</button>' +
-            (isCustomer ? '' : '<button data-tab="internal">' + esc(t('detail.comments.internal')) + '</button>') +
-          '</div>' +
-          (isCustomer ? '' : '<div class="hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">' +
-            esc(t('detail.comments.internalOnly')) + '</div>') +
-          '<div id="comment-list"></div>' +
-          '<div class="field" style="margin-top:10px"><textarea id="comment-input" placeholder="' +
-            esc(t('detail.comments.addPh')) + '"></textarea></div>' +
-          (state.v29 && !isCustomer ? '<div id="task-mention" class="task-mention" hidden><label>' + esc(t('task.mention')) +
-            '<select id="task-person"><option value="">—</option></select></label>' +
-            '<label><input type="checkbox" id="task-assign" disabled> ' + esc(t('task.assign')) + '</label></div>' : '') +
-          '<div class="form-actions" style="margin-top:0"><button class="btn btn-primary btn-sm" id="comment-post">' +
-            esc(t('detail.comments.post')) + '</button></div>' +
-        '</div>' +
-        (state.v29 && !isCustomer ? '<section class="card" id="ticket-task-panel"></section>' : '') +
-        (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
-        (state.v26 && !isCustomer ? '<section class="card" id="ticket-chat-panel"></section>' : '') +
-      '</div>' +
-      '<div>' + // right column: facts rail
         '<div class="card"><h2>' + esc(t('common.details')) + '</h2>' +
           '<div class="sf-row"><span class="k">' + esc(t('detail.source')) + '</span>' +
             '<span class="v">' + esc(ticketSourceLabel(ticket)) + '</span></div>' +
@@ -3620,32 +3607,39 @@
             '<span class="v">' + esc(fmtDate(ticket.escalated_at)) + '</span></div>' : '') +
         '</div>' +
         (canAssign
-          ? '<div class="card"><h2>' + esc(t('detail.assignment')) + '</h2>' +
-            '<div id="assign-box"><div class="empty">' + esc(t('common.loading')) + '</div></div></div>'
+          ? '<details class="card ticket-assignment" id="ticket-assignment"><summary>' + esc(t('detail.assignment')) +
+            '<span class="muted"> · ' + esc(ticket.assigned_to ? displayName(ticket.assigned_to) : t('common.none')) +
+            '</span></summary><div id="assign-box"><div class="empty">' +
+            esc(t('common.loading')) + '</div></div></details>'
           : '<div class="card"><h2>' + esc(t('detail.assignment')) + '</h2>' +
             '<div class="sf-row"><span class="k">' + esc(t('detail.assignee')) + '</span>' +
               '<span class="v">' + esc(displayName(ticket.assigned_to)) + '</span></div>' +
             '<div class="sf-row"><span class="k">' + esc(t('detail.plannedCheckAt')) + '</span>' +
               '<span class="v">' + esc(fmtDate(ticket.planned_check_at)) + '</span></div>' +
             '</div>') +
-        '<div class="card"><h2>' + esc(t('detail.timeline')) + '</h2><ul class="timeline" id="timeline"></ul></div>' +
-        (state.v3 && !isCustomer
-          ? '<div class="card"><h2>' + esc(t('detail.relatedTickets')) + '</h2>' +
-            '<div id="related-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
-            '<div style="margin-top:10px"><button class="btn btn-sm" id="link-ticket-btn">+ ' +
-              esc(t('detail.linkTicket')) + '</button></div></div>'
-          : '') +
-        /* v7.10: master/sub-tickets (parent_ticket_id hierarchy). */
-        (!isCustomer && state.v7
-          ? '<div class="card"><h2>' + esc(t('ticket.subTickets')) + '</h2>' +
-            '<div id="sub-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
-            '<div style="margin-top:10px;display:flex;gap:8px">' +
-              (ticket.workflow_key !== 'master' || ticket.status === 'resolution'
-                ? '<button class="btn btn-sm" id="new-sub-btn">+ ' + esc(t('ticket.newSub')) + '</button>' : '') +
-            '</div></div>'
-          : '') +
-        /* v8: related contacts + internal watchers (staff only). */
-        (!isCustomer && state.v8tc
+        '<details class="card ticket-history" id="ticket-history"><summary>' + esc(t('detail.timeline')) +
+          '</summary><ul class="timeline" id="timeline"></ul></details>' +
+      '</aside></div>';
+    var communication = '<div class="ticket-panel-stack">' +
+        (state.v24 && !isCustomer ? '<section class="card" id="ticket-mail-panel"></section>' : '') +
+        (state.v26 && !isCustomer ? '<section class="card" id="ticket-chat-panel"></section>' : '') +
+        '<div class="card"><h2>' + esc(t('detail.comments')) + '</h2>' +
+          '<div class="tabs" id="comment-tabs">' +
+            '<button data-tab="public" class="active">' + esc(t('detail.comments.public')) + '</button>' +
+            (isCustomer ? '' : '<button data-tab="internal">' + esc(t('detail.comments.internal')) + '</button>') +
+          '</div>' +
+          (isCustomer ? '' : '<div class="hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">' +
+            esc(t('detail.comments.internalOnly')) + '</div>') +
+          '<div id="comment-list"></div>' +
+          '<div class="field" style="margin-top:10px"><textarea id="comment-input" placeholder="' +
+            esc(t('detail.comments.addPh')) + '"></textarea></div>' +
+          (state.v29 && !isCustomer ? '<div id="task-mention" class="task-mention" hidden><label>' + esc(t('task.mention')) +
+            '<select id="task-person"><option value="">—</option></select></label>' +
+            '<label><input type="checkbox" id="task-assign" disabled> ' + esc(t('task.assign')) + '</label></div>' : '') +
+          '<div class="form-actions" style="margin-top:0"><button class="btn btn-primary btn-sm" id="comment-post">' +
+            esc(t('detail.comments.post')) + '</button></div>' +
+        '</div>' + '</div>';
+    var people = !isCustomer && state.v8tc
           ? '<div class="card"><h2>' + esc(t('detail.people')) + '</h2>' +
             '<div class="muted" style="margin-bottom:4px">' + esc(t('detail.contacts')) + '</div>' +
             '<div id="tk-contacts"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
@@ -3662,10 +3656,104 @@
               esc(t('project.watchers.addContact')) + '</label><div class="mail-actions">' +
               '<select id="tk-contact-watcher-add"></select><button class="btn btn-sm" id="tk-contact-watcher-btn">+ ' +
               esc(t('common.add')) + '</button></div></div>' : '') + '</div>'
+          : '';
+    if (people) communication = '<div class="t-detail">' + communication +
+      '<aside class="ticket-panel-stack">' + people + '</aside></div>';
+    var work = '<div class="ticket-panel-stack">' +
+      (state.v29 && !isCustomer ? '<section class="card" id="ticket-task-panel"></section>' : '') +
+        (state.v3 && !isCustomer
+          ? '<div class="card"><h2>' + esc(t('detail.relatedTickets')) + '</h2>' +
+            '<div id="related-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
+            '<div style="margin-top:10px"><button class="btn btn-sm" id="link-ticket-btn">+ ' +
+              esc(t('detail.linkTicket')) + '</button></div></div>'
           : '') +
-      '</div></div>';
-
-    view.innerHTML = html;
+        /* v7.10: master/sub-tickets (parent_ticket_id hierarchy). */
+        (!isCustomer && state.v7
+          ? '<div class="card"><h2>' + esc(t('ticket.subTickets')) + '</h2>' +
+            '<div id="sub-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
+            '<div style="margin-top:10px;display:flex;gap:8px">' +
+              (ticket.workflow_key !== 'master' || ticket.status === 'resolution'
+                ? '<button class="btn btn-sm" id="new-sub-btn">+ ' + esc(t('ticket.newSub')) + '</button>' : '') +
+            '</div></div>'
+          : '') +
+        '<div class="card"><h2>' + esc(t('detail.fieldReport')) + '</h2>' +
+          '<dl class="kv">' +
+            '<dt>' + esc(t('detail.visitedAt')) + '</dt><dd>' + esc(fmtDate(ticket.visited_at)) + '</dd>' +
+            '<dt>' + esc(t('detail.problemCategory')) + '</dt><dd>' + esc(ticket.problem_category || '—') + '</dd>' +
+            '<dt>' + esc(t('detail.resolution')) + '</dt><dd style="white-space:pre-wrap">' + esc(ticket.resolution || '—') + '</dd>' +
+          '</dl>' +
+          (canFieldReport ? '<div style="margin-top:10px"><button class="btn btn-sm" id="fieldreport-btn">' +
+            esc(t('common.edit')) + '</button></div>' : '') +
+        '</div>' +
+        '<div id="parts-block"></div>' +
+        (state.v3 && !isCustomer
+          ? '<div class="card"><h2 class="section-title">' + esc(t('detail.fieldActivity')) + '</h2>' +
+            '<div class="fact-grid">' +
+              '<div class="fact"><span class="fact-label">' + esc(t('detail.onsiteFrom')) + '</span>' +
+                '<span class="fact-value">' + esc(ticket.onsite_from ? fmtDate(ticket.onsite_from) : '—') + '</span></div>' +
+              '<div class="fact"><span class="fact-label">' + esc(t('detail.onsiteTo')) + '</span>' +
+                '<span class="fact-value">' + esc(ticket.onsite_to ? fmtDate(ticket.onsite_to) : '—') + '</span></div>' +
+            '</div>' +
+            '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">' +
+              '<button class="btn btn-sm" id="onsite-edit-btn">' + esc(t('detail.setOnsiteDates')) + '</button>' +
+              (canAssign ? '<button class="btn btn-sm btn-primary" id="book-resource-btn">' +
+                esc(t('detail.bookResource')) + '</button>' : '') +
+            '</div></div>'
+          : '') +
+      '</div>';
+    var documents = '<div class="ticket-panel-stack">' +
+        (state.v37 ? '<section class="card" id="ticket-repository"></section>' : '') +
+        /* v7.11: service reports (mandatory before close, with signature). */
+        (!isCustomer && state.v7
+          ? '<div class="card"><h2>' + esc(t('ticket.serviceReport')) + '</h2>' +
+            '<div id="report-list"><div class="empty">' + esc(t('common.loading')) + '</div></div>' +
+            '<div style="margin-top:10px"><button class="btn btn-sm btn-primary" id="report-upload-btn">' +
+              esc(t('ticket.uploadReport')) + '</button></div></div>'
+          : '') +
+        '<div class="card"><h2>' + esc(t('detail.photos')) + '</h2>' +
+          '<div id="photo-gallery"></div>' +
+          (canUpload
+            ? '<div style="margin-top:10px"><input type="file" id="photo-input" accept="image/*,video/*" multiple>' +
+              '<div class="hint" style="font-size:12px;color:var(--text-muted);margin:6px 0">' +
+              esc(t('detail.photos.hint')) + '</div>' +
+              '<button class="btn btn-sm btn-primary" id="photo-upload-btn">' + esc(t('common.upload')) + '</button></div>'
+            : '') +
+        '</div>' +
+      '</div>';
+    var location = window.location.hash;
+    if (ticketWorkspace?.id === id && ticketWorkspace.location === location) {
+      target = item = null;
+    } else {
+      ticketWorkspace = { id: id, location: location,
+        tab: target === 'task' ? 'work' : ['email', 'chat'].includes(target) ? 'communication' : 'overview' };
+    }
+    var sections = [
+      ['overview', t('sites.tabOverview'), overview],
+      ['communication', t('ticket.tab.communications'), communication],
+      ['work', t('nav.group.work'), work],
+      ['documents', t('repository.documents'), documents]
+    ];
+    view.classList.add('ticket-detail-page');
+    view.innerHTML = header + '<div class="tabs ticket-workspace-tabs" role="tablist" aria-label="' +
+      esc(t('common.details')) + '">' + sections.map(function (entry) {
+        return '<button type="button" id="ticket-tab-' + entry[0] + '" role="tab" data-ticket-tab="' + entry[0] +
+          '" aria-controls="ticket-panel-' + entry[0] + '">' + esc(entry[1]) + '</button>';
+      }).join('') + '</div>' + sections.map(function (entry) {
+        return ticketWorkspacePanel(entry[0], entry[2]);
+      }).join('');
+    var showTab = bindTicketWorkspace(view, view.querySelector('.ticket-workspace-tabs'), ticketWorkspace);
+    var communicationLink = view.querySelector('#ticket-communication-heading');
+    if (communicationLink) communicationLink.onclick = function () {
+      showTab('communication');
+      view.querySelector('#ticket-tab-communication').focus();
+    };
+    if (ticket.workflow_key === 'master' && !isCustomer) {
+      var statusInput = view.querySelector('#ticket-status-next');
+      statusInput.addEventListener('change', function () {
+        if (statusInput.value !== ticket.status) showTab('overview');
+      });
+      view.querySelector('#ticket-status-apply').addEventListener('click', function () { showTab('overview'); });
+    }
     renderTicketRepository(view.querySelector('#ticket-repository'), ticket).catch(apiError);
     var resolutionSelect = document.getElementById('ticket-resolution-type');
     if (resolutionSelect && canSetResolution) resolutionSelect.onchange = async function () {
@@ -4142,10 +4230,10 @@
       return L.fieldDepVisible(field, values);
     });
     if (!fields.length) {
-      box.innerHTML = '<div class="empty muted">—</div>';
+      box.closest('.card').hidden = true;
       return;
     }
-    box.innerHTML = '<dl class="kv">' + fields.map(function (f) {
+    box.innerHTML = '<dl class="ticket-field-values">' + fields.map(function (f) {
       var v = values[f.key];
       var label = customFieldLabel(f);
       var disp;
@@ -4153,7 +4241,8 @@
       else if (f.type === 'checklist') disp = Array.isArray(v) ? esc(v.join(', ')) : '—';
       else if (f.type === 'signature') disp = v ? '✓' : '—';
       else disp = v == null || v === '' ? '—' : esc(String(v));
-      return '<dt>' + esc(label) + (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd>';
+      return '<div' + (f.type === 'textarea' ? ' class="ticket-field-wide"' : '') + '><dt>' + esc(label) +
+        (L.fieldRequiredIn(f, ticket.status) ? '<span class="req">*</span>' : '') + '</dt><dd>' + disp + '</dd></div>';
     }).join('') + '</dl>';
   }
 
@@ -4237,7 +4326,7 @@
   function promptCustomTicketValues(ticket, status, onSave, onCancel) {
     var fields = fieldsForTicketState(ticket, status);
     var values = ticket.custom_values || {};
-    var close = openModal(t('cf.title'), '<div id="cf-editor">' + fields.map(function (field) {
+    var close = openModal(t('cf.title'), '<div id="cf-editor" class="ticket-field-grid">' + fields.map(function (field) {
       return customFieldInput(field, values, status, '');
     }).join('') + '</div>',
     '<button class="btn" id="m-cancel">' + esc(t('common.cancel')) + '</button>' +
@@ -6070,7 +6159,9 @@
     var header = document.getElementById('ticket-communication-heading');
     if (!header) return;
     var updates = await communicationUpdates([ticket.id]);
-    if (header.isConnected) header.innerHTML = communicationBadge(updates[0]);
+    if (!header.isConnected) return;
+    var summary = communicationBadge(updates[0]);
+    header.innerHTML = summary ? '<button type="button" class="ticket-communication-shortcut">' + summary + '</button>' : '';
   }
 
   function communicationClock(start, stop) {

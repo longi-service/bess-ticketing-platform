@@ -3,6 +3,8 @@
   'use strict';
   var catalogs = {
   "en": {
+    "ticket.tab.communications": "Communications",
+    "ticket.fields.currentStage": "Workflow fields",
     "project.watchers.default": "Default watcher",
     "project.watchers.for": "Default watcher for {name}",
     "project.watchers.hint": "Applies to new tickets in this project.",
@@ -511,6 +513,8 @@
     "plant.bandOverlap": "Response time bands must not overlap."
   },
   "it": {
+    "ticket.tab.communications": "Comunicazioni",
+    "ticket.fields.currentStage": "Campi del workflow",
     "project.watchers.default": "Watcher di default",
     "project.watchers.for": "Watcher di default per {name}",
     "project.watchers.hint": "Si applica ai nuovi ticket di questo progetto.",
@@ -2079,6 +2083,8 @@
     "plant.bandOverlap": "Le fasce di risposta non possono sovrapporsi."
   },
   "fr": {
+    "ticket.tab.communications": "Communications",
+    "ticket.fields.currentStage": "Champs du workflow",
     "project.watchers.default": "Abonné par défaut",
     "project.watchers.for": "Abonné par défaut pour {name}",
     "project.watchers.hint": "S’applique aux nouveaux tickets de ce projet.",
@@ -3646,6 +3652,8 @@
     "plant.bandOverlap": "Les plages de réponse ne doivent pas se chevaucher."
   },
   "de": {
+    "ticket.tab.communications": "Kommunikation",
+    "ticket.fields.currentStage": "Workflow-Felder",
     "project.watchers.default": "Standardbeobachter",
     "project.watchers.for": "Standardbeobachter für {name}",
     "project.watchers.hint": "Gilt für neue Tickets in diesem Projekt.",
@@ -5214,6 +5222,8 @@
     "plant.bandOverlap": "Antwortzeitfenster dürfen sich nicht überschneiden."
   },
   "es": {
+    "ticket.tab.communications": "Comunicaciones",
+    "ticket.fields.currentStage": "Campos del flujo de trabajo",
     "project.watchers.default": "Observador predeterminado",
     "project.watchers.for": "Observador predeterminado para {name}",
     "project.watchers.hint": "Se aplica a los nuevos tickets de este proyecto.",
@@ -6782,6 +6792,8 @@
     "plant.bandOverlap": "Las franjas de respuesta no pueden solaparse."
   },
   "pt": {
+    "ticket.tab.communications": "Comunicações",
+    "ticket.fields.currentStage": "Campos do fluxo de trabalho",
     "project.watchers.default": "Observador padrão",
     "project.watchers.for": "Observador padrão para {name}",
     "project.watchers.hint": "Aplica-se aos novos tickets deste projeto.",
@@ -8350,6 +8362,8 @@
     "plant.bandOverlap": "As faixas de resposta não podem sobrepor-se."
   },
   "zh": {
+    "ticket.tab.communications": "沟通记录",
+    "ticket.fields.currentStage": "流程字段",
     "project.watchers.default": "默认关注者",
     "project.watchers.for": "将 {name} 设为默认关注者",
     "project.watchers.hint": "适用于此项目的新工单。",
