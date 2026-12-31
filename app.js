@@ -4365,7 +4365,24 @@
     });
   }
 
-  /* v7.10: load child tickets (parent_ticket_id) + show their status. */
+  function ticketContactRow(contact, id, open, actions) {
+    var name = [contact.first_name, contact.last_name].filter(Boolean).join(' ') || t('groups.type.contact');
+    var company = (state.subcontractors || []).find(function (entry) { return entry.id === contact.subcontractor_id; }) ||
+      (state.customers || []).find(function (entry) { return entry.id === contact.customer_id; });
+    var companyName = company?.company_name || contact.company;
+    var fields = [
+      ['contacts.email', contact.email], ['contacts.phone', contact.phone], ['contacts.role', contact.role]
+    ].filter(function (field) { return field[1]; });
+    return '<details class="ticket-contact-row" id="' + esc(id) + '"' + (open ? ' open' : '') + '>' +
+      '<summary><span class="ticket-contact-identity"><strong>' + esc(name) + '</strong>' +
+      (companyName ? '<span class="muted">' + esc(companyName) + '</span>' : '') + '</span></summary>' +
+      '<div class="ticket-contact-details">' +
+      (fields.length ? '<dl>' + fields.map(function (field) {
+        return '<div><dt>' + esc(t(field[0])) + '</dt><dd>' + esc(field[1]) + '</dd></div>';
+      }).join('') + '</dl>' : '<span class="muted">' + esc(t('common.none')) + '</span>') +
+      actions + '</div></details>';
+  }
+
   /* v8: related contacts + watchers on the ticket detail page. */
   async function loadTicketPeople(ticket) {
     var cBox = document.getElementById('tk-contacts');
@@ -4373,17 +4390,19 @@
     if (!cBox || !wBox) return;
     try {
       var cr = await sb.from('ticket_contacts').select('*').eq('ticket_id', ticket.id);
+      if (!cBox.isConnected) return;
       var links = cr.error ? [] : (cr.data || []);
+      var expanded = new Set(Array.from(cBox.parentElement.querySelectorAll('.ticket-contact-row[open]'), function (row) {
+        return row.id;
+      }));
       var linkedC = {};
       links.forEach(function (l) { linkedC[l.contact_id] = true; });
-      cBox.innerHTML = links.map(function (l) {
-        var c = (state.contacts || []).filter(function (x) { return x.id === l.contact_id; })[0];
-        if (!c) return '';
-        var nm = ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || '—';
-        return '<div class="related-row"><b>' + esc(nm) + '</b> ' +
-          (c.company ? '<span class="muted">(' + esc(c.company) + ')</span> ' : '') +
-          (c.email ? '<span class="muted">' + esc(c.email) + '</span>' : '') +
-          ' <button class="btn-link danger" data-tcdel="' + l.id + '">✕</button></div>';
+      cBox.innerHTML = links.map(function (link) {
+        var contact = state.contacts.find(function (person) { return person.id === link.contact_id; });
+        if (!contact) return '';
+        var id = 'ticket-contact-' + link.id;
+        return ticketContactRow(contact, id, expanded.has(id),
+          '<button type="button" class="btn btn-sm" data-tcdel="' + esc(link.id) + '">' + esc(t('common.remove')) + '</button>');
       }).join('') || '<div class="empty">—</div>';
       var cSel = document.getElementById('tk-contact-add');
       if (cSel) {
@@ -4396,6 +4415,7 @@
       var wr = await sb.from('ticket_watchers').select('*').eq('ticket_id', ticket.id);
       var watchers = wr.error ? [] : (wr.data || []);
       await resolveNames(watchers.map(function (w) { return w.user_id; }));
+      if (!wBox.isConnected) return;
       var addDefaults = document.getElementById('tk-add-project-watchers');
       if (addDefaults) addDefaults.onclick = async function () {
         addDefaults.disabled = true;
@@ -4416,10 +4436,10 @@
       var externalWatchers = links.filter(function (link) { return link.team_watcher || link.manual_watcher; }).map(function (link) {
         var contact = state.contacts.find(function (person) { return person.id === link.contact_id; });
         if (!contact) return '';
-        return '<div class="related-row">' + esc([contact.first_name, contact.last_name].filter(Boolean).join(' ')) +
-          ' <span class="muted">· ' + esc(t(contact.subcontractor_id ? 'company.subcontractors' : 'groups.type.contact')) + '</span>' +
-          (link.manual_watcher ? ' <button class="btn-link danger" data-contact-watcher-remove="' + esc(link.id) +
-            '" aria-label="' + esc(t('common.remove')) + '">✕</button>' : '') + '</div>';
+        var id = 'ticket-contact-watcher-' + link.id;
+        return ticketContactRow(contact, id, expanded.has(id), link.manual_watcher
+          ? '<button type="button" class="btn btn-sm" data-contact-watcher-remove="' + esc(link.id) + '">' +
+            esc(t('common.remove')) + '</button>' : '');
       }).join('');
       wBox.innerHTML = watcherRows + externalWatchers || '<div class="empty">—</div>';
       var pr = await sb.from('profiles').select('id,display_name,email,role')
@@ -4506,6 +4526,7 @@
     }
   }
 
+  /* v7.10: load child tickets (parent_ticket_id) + show their status. */
   async function loadSubTickets(ticket) {
     var box = document.getElementById('sub-list');
     if (!box) return;
